@@ -3,14 +3,23 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/endpoints"
+
+	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/api"
+	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/session"
+	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/store"
 )
 
 func main() {
@@ -35,7 +44,40 @@ func run() error {
 		return err
 	}
 
+	ropt, err := redis.ParseURL(os.Getenv("REDIS_URL"))
+	if err != nil {
+		return fmt.Errorf("REDIS_URL: %w", err)
+	}
+	rdb := redis.NewClient(ropt)
+	defer rdb.Close()
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		return err
+	}
+
+	publicURL := strings.TrimSuffix(os.Getenv("PUBLIC_URL"), "/")
+	clientID, clientSecret := os.Getenv("GITHUB_CLIENT_ID"), os.Getenv("GITHUB_CLIENT_SECRET")
+	if publicURL == "" || clientID == "" || clientSecret == "" {
+		return errors.New("PUBLIC_URL, GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must be set (see docs/architecture/auth.md)")
+	}
+	gw := &api.Server{
+		DB:       pool,
+		Q:        store.New(pool),
+		Sessions: session.New(rdb),
+		OAuth: &oauth2.Config{
+			ClientID:     clientID,
+			ClientSecret: clientSecret,
+			Endpoint:     endpoints.GitHub,
+			RedirectURL:  publicURL + "/api/auth/github/callback",
+		},
+		GitHubAPI: "https://api.github.com",
+		HTTP:      &http.Client{Timeout: 10 * time.Second},
+	}
+	if gw.App, err = loadGitHubApp(); err != nil {
+		return err
+	}
+
 	mux := http.NewServeMux()
+	mux.Handle("/", gw.Routes())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := pool.Ping(r.Context()); err != nil {
 			http.Error(w, "db down", http.StatusServiceUnavailable)
@@ -71,4 +113,27 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// loadGitHubApp enables repo access. Unset GITHUB_APP_ID keeps login-only
+// mode; set but incomplete is a startup error.
+func loadGitHubApp() (*api.GitHubApp, error) {
+	id := os.Getenv("GITHUB_APP_ID")
+	if id == "" {
+		slog.Warn("GITHUB_APP_ID not set: GitHub installs and repo access disabled")
+		return nil, nil
+	}
+	slug, secret, keyFile := os.Getenv("GITHUB_APP_SLUG"), os.Getenv("GITHUB_WEBHOOK_SECRET"), os.Getenv("GITHUB_APP_PRIVATE_KEY_FILE")
+	if slug == "" || secret == "" || keyFile == "" {
+		return nil, errors.New("GITHUB_APP_ID set: GITHUB_APP_SLUG, GITHUB_WEBHOOK_SECRET and GITHUB_APP_PRIVATE_KEY_FILE must be set too")
+	}
+	pemBytes, err := os.ReadFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("GITHUB_APP_PRIVATE_KEY_FILE: %w", err)
+	}
+	key, err := api.ParseAppKey(pemBytes)
+	if err != nil {
+		return nil, fmt.Errorf("GITHUB_APP_PRIVATE_KEY_FILE: %w", err)
+	}
+	return &api.GitHubApp{ID: id, Slug: slug, Key: key, WebhookSecret: []byte(secret)}, nil
 }

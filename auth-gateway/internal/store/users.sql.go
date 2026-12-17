@@ -11,60 +11,146 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const createIdentity = `-- name: CreateIdentity :exec
+INSERT INTO identities (provider, provider_user_id, user_id, login)
+VALUES ($1, $2, $3, $4)
+`
+
+type CreateIdentityParams struct {
+	Provider       string      `json:"provider"`
+	ProviderUserID string      `json:"provider_user_id"`
+	UserID         pgtype.UUID `json:"user_id"`
+	Login          string      `json:"login"`
+}
+
+func (q *Queries) CreateIdentity(ctx context.Context, arg CreateIdentityParams) error {
+	_, err := q.db.Exec(ctx, createIdentity,
+		arg.Provider,
+		arg.ProviderUserID,
+		arg.UserID,
+		arg.Login,
+	)
+	return err
+}
+
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (email, password_hash)
-VALUES ($1, $2)
-RETURNING id, email, password_hash, created_at, updated_at
+INSERT INTO users (email, name, avatar_url)
+VALUES ($1, $2, $3)
+RETURNING id, email, name, avatar_url, created_at, updated_at
 `
 
 type CreateUserParams struct {
-	Email        string `json:"email"`
-	PasswordHash string `json:"password_hash"`
+	Email     pgtype.Text `json:"email"`
+	Name      string      `json:"name"`
+	AvatarUrl pgtype.Text `json:"avatar_url"`
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
-	row := q.db.QueryRow(ctx, createUser, arg.Email, arg.PasswordHash)
+	row := q.db.QueryRow(ctx, createUser, arg.Email, arg.Name, arg.AvatarUrl)
 	var i User
 	err := row.Scan(
 		&i.ID,
 		&i.Email,
-		&i.PasswordHash,
+		&i.Name,
+		&i.AvatarUrl,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
-const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, password_hash, created_at, updated_at FROM users
-WHERE email = $1
+const getMe = `-- name: GetMe :one
+SELECT u.id, u.email, u.name, u.avatar_url, u.created_at, u.updated_at, i.login AS github_login
+FROM users u
+JOIN identities i ON i.user_id = u.id AND i.provider = 'github'
+WHERE u.id = $1
 `
 
-func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error) {
-	row := q.db.QueryRow(ctx, getUserByEmail, email)
-	var i User
+type GetMeRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	Email       pgtype.Text        `json:"email"`
+	Name        string             `json:"name"`
+	AvatarUrl   pgtype.Text        `json:"avatar_url"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	GithubLogin string             `json:"github_login"`
+}
+
+func (q *Queries) GetMe(ctx context.Context, id pgtype.UUID) (GetMeRow, error) {
+	row := q.db.QueryRow(ctx, getMe, id)
+	var i GetMeRow
 	err := row.Scan(
 		&i.ID,
 		&i.Email,
-		&i.PasswordHash,
+		&i.Name,
+		&i.AvatarUrl,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.GithubLogin,
 	)
 	return i, err
 }
 
-const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, password_hash, created_at, updated_at FROM users
+const getUserIDByIdentity = `-- name: GetUserIDByIdentity :one
+SELECT user_id FROM identities
+WHERE provider = $1 AND provider_user_id = $2
+`
+
+type GetUserIDByIdentityParams struct {
+	Provider       string `json:"provider"`
+	ProviderUserID string `json:"provider_user_id"`
+}
+
+func (q *Queries) GetUserIDByIdentity(ctx context.Context, arg GetUserIDByIdentityParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getUserIDByIdentity, arg.Provider, arg.ProviderUserID)
+	var user_id pgtype.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const updateIdentityLogin = `-- name: UpdateIdentityLogin :exec
+UPDATE identities SET login = $3
+WHERE provider = $1 AND provider_user_id = $2
+`
+
+type UpdateIdentityLoginParams struct {
+	Provider       string `json:"provider"`
+	ProviderUserID string `json:"provider_user_id"`
+	Login          string `json:"login"`
+}
+
+func (q *Queries) UpdateIdentityLogin(ctx context.Context, arg UpdateIdentityLoginParams) error {
+	_, err := q.db.Exec(ctx, updateIdentityLogin, arg.Provider, arg.ProviderUserID, arg.Login)
+	return err
+}
+
+const updateUserProfile = `-- name: UpdateUserProfile :one
+UPDATE users
+SET email = $2, name = $3, avatar_url = $4, updated_at = now()
 WHERE id = $1
+RETURNING id, email, name, avatar_url, created_at, updated_at
 `
 
-func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error) {
-	row := q.db.QueryRow(ctx, getUserByID, id)
+type UpdateUserProfileParams struct {
+	ID        pgtype.UUID `json:"id"`
+	Email     pgtype.Text `json:"email"`
+	Name      string      `json:"name"`
+	AvatarUrl pgtype.Text `json:"avatar_url"`
+}
+
+func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUserProfile,
+		arg.ID,
+		arg.Email,
+		arg.Name,
+		arg.AvatarUrl,
+	)
 	var i User
 	err := row.Scan(
 		&i.ID,
 		&i.Email,
-		&i.PasswordHash,
+		&i.Name,
+		&i.AvatarUrl,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

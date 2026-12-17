@@ -8,10 +8,50 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-type User struct {
-	ID           pgtype.UUID        `json:"id"`
-	Email        string             `json:"email"`
-	PasswordHash string             `json:"password_hash"`
+type GithubInstallation struct {
+	ID           int64              `json:"id"`
+	AccountLogin string             `json:"account_login"`
+	AccountType  string             `json:"account_type"`
+	SuspendedAt  pgtype.Timestamptz `json:"suspended_at"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type Identity struct {
+	Provider       string             `json:"provider"`
+	ProviderUserID string             `json:"provider_user_id"`
+	UserID         pgtype.UUID        `json:"user_id"`
+	Login          string             `json:"login"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+type InstallationRepo struct {
+	InstallationID  int64       `json:"installation_id"`
+	RepoID          int64       `json:"repo_id"`
+	FullName        string      `json:"full_name"`
+	Private         bool        `json:"private"`
+	Description     pgtype.Text `json:"description"`
+	StargazersCount int32       `json:"stargazers_count"`
+	ForksCount      int32       `json:"forks_count"`
+	Language        pgtype.Text `json:"language"`
+	Languages       []byte      `json:"languages"`
+}
+
+type User struct {
+	ID        pgtype.UUID        `json:"id"`
+	Email     pgtype.Text        `json:"email"`
+	Name      string             `json:"name"`
+	AvatarUrl pgtype.Text        `json:"avatar_url"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type UserInstallation struct {
+	UserID         pgtype.UUID `json:"user_id"`
+	InstallationID int64       `json:"installation_id"`
+}
+
+type UserSetting struct {
+	UserID    pgtype.UUID        `json:"user_id"`
+	Theme     string             `json:"theme"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
