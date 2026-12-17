@@ -1,0 +1,25 @@
+# env / secrets
+.env
+.env.*
+!.env.example
+
+# go
+auth-gateway/tmp/
+auth-gateway/bin/
+*.test
+*.out
+coverage.*
+
+# node / next
+node_modules/
+storefront/.next/
+storefront/out/
+storefront/next-env.d.ts
+*.tsbuildinfo
+npm-debug.log*
+
+# editor / os
+.idea/
+.vscode/
+*.swp
+.DS_Store
