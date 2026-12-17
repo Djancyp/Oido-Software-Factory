@@ -23,3 +23,6 @@ npm-debug.log*
 .vscode/
 *.swp
 .DS_Store
+
+# dev TLS certs (make certs)
+docker/traefik/certs/

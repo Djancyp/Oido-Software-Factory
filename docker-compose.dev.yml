@@ -2,6 +2,28 @@
 name: ${PROJECT_NAME:-oido}
 
 services:
+  traefik:
+    image: traefik:v3.6.5
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--entrypoints.websecure.http.tls=true"
+      - "--providers.file.filename=/etc/traefik/dynamic.yml"
+      - "--api.dashboard=true"
+      - "--api.insecure=true" # dashboard on :8090, dev only
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8090:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./docker/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ./docker/traefik/certs:/certs:ro
+
   postgres:
     image: postgres:17-alpine
     environment:
@@ -67,8 +89,13 @@ services:
       AMQP_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
     volumes:
       - ./auth-gateway:/app
-    ports:
-      - "8080:8080"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.gateway.rule=Host(`${DOMAIN}`) && PathPrefix(`/api`)"
+      - "traefik.http.routers.gateway.entrypoints=websecure"
+      - "traefik.http.routers.gateway.middlewares=gateway-strip"
+      - "traefik.http.middlewares.gateway-strip.stripprefix.prefixes=/api"
+      - "traefik.http.services.gateway.loadbalancer.server.port=8080"
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -80,13 +107,17 @@ services:
       target: dev
     environment:
       API_URL: http://auth-gateway:8080
-      NEXT_PUBLIC_API_URL: http://localhost:8080
+      NEXT_PUBLIC_API_URL: https://${DOMAIN}/api
+      DOMAIN: ${DOMAIN}
     volumes:
       - ./storefront:/app
       - /app/node_modules
       - /app/.next
-    ports:
-      - "3000:3000"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.storefront.rule=Host(`${DOMAIN}`)"
+      - "traefik.http.routers.storefront.entrypoints=websecure"
+      - "traefik.http.services.storefront.loadbalancer.server.port=3000"
     depends_on:
       - auth-gateway
 
