@@ -15,3 +15,10 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## UI components
+
+- Build all UI from shadcn components (`components/ui/*`, style `base-nova`, Base UI primitives). Before hand-rolling markup for a control, check the registry: `npx shadcn@4 add <name>` (e.g. `input`, `field`, `native-select`, `empty`, `item`, `dialog`).
+- Forms: `Field` + `FieldLabel` + `FieldError` around `Input` / `NativeSelect` / etc. Links styled as buttons: `<Button render={<a href="…" />} nativeButton={false}>`.
+- Don't restyle raw `<input>`, `<select>`, `<button>` or hand-build empty states/lists; extend through `className` on the shadcn component instead. Generated files in `components/ui` may be edited, but keep them shadcn-shaped.
+- `ItemGroup` renders `role="list"`: give each child `role="listitem"` (wrap in a `div` when the `Item` renders as a link).
