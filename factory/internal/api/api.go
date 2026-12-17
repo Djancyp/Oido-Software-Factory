@@ -1,0 +1,234 @@
+// Package api is the factory's HTTP surface. Paths here are as the service
+// sees them; Traefik serves them publicly under /api/factory, behind
+// forwardAuth to auth-gateway's /auth/verify.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+)
+
+type Server struct {
+	Q *store.Queries
+}
+
+func (s *Server) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /me", requireUser(s.me))
+	mux.Handle("GET /projects", requireUser(s.listProjects))
+	mux.Handle("POST /projects", requireUser(s.createProject))
+	mux.Handle("GET /projects/{id}", requireUser(s.getProject))
+	mux.Handle("PATCH /projects/{id}", requireUser(s.renameProject))
+	mux.Handle("DELETE /projects/{id}", requireUser(s.deleteProject))
+	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.allocateRepo))
+	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
+	// forwardAuth always checks with GET, so cross-origin writes are
+	// rejected here, not by the gateway.
+	return http.NewCrossOriginProtection().Handler(mux)
+}
+
+type ctxKey struct{}
+
+func userID(ctx context.Context) pgtype.UUID { return ctx.Value(ctxKey{}).(pgtype.UUID) }
+
+// requireUser trusts X-User-Id: Traefik's forwardAuth overwrites it from
+// auth-gateway, and this service is reachable only through Traefik.
+func requireUser(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var uid pgtype.UUID
+		if uid.Scan(r.Header.Get("X-User-Id")) != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, uid)))
+	})
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"user_id": userID(r.Context())})
+}
+
+func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
+	ps, err := s.Q.ListProjects(r.Context(), userID(r.Context()))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if ps == nil {
+		ps = []store.Project{}
+	}
+	writeJSON(w, http.StatusOK, ps)
+}
+
+func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
+	name, ok := readName(w, r)
+	if !ok {
+		return
+	}
+	p, err := s.Q.CreateProject(r.Context(), store.CreateProjectParams{OwnerID: userID(r.Context()), Name: name})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusCreated, p)
+}
+
+func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	uid := userID(r.Context())
+	p, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: id, OwnerID: uid})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	repos, err := s.Q.ListProjectRepos(r.Context(), store.ListProjectReposParams{ProjectID: id, OwnerID: uid})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if repos == nil {
+		repos = []store.ListProjectReposRow{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"project": p, "repos": repos})
+}
+
+func (s *Server) renameProject(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	name, ok := readName(w, r)
+	if !ok {
+		return
+	}
+	p, err := s.Q.RenameProject(r.Context(), store.RenameProjectParams{ID: id, OwnerID: userID(r.Context()), Name: name})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	n, err := s.Q.DeleteProject(r.Context(), store.DeleteProjectParams{ID: id, OwnerID: userID(r.Context())})
+	s.writeRows(w, r, n, err)
+}
+
+// allocateRepo is idempotent. 404 covers both "no such project" and "repo not
+// granted to you", so it doesn't reveal which repos exist.
+func (s *Server) allocateRepo(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	repoID, ok := pathRepoID(w, r)
+	if !ok {
+		return
+	}
+	n, err := s.Q.AllocateRepo(r.Context(), store.AllocateRepoParams{RepoID: repoID, ProjectID: id, OwnerID: userID(r.Context())})
+	s.writeRows(w, r, n, err)
+}
+
+func (s *Server) unallocateRepo(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	repoID, ok := pathRepoID(w, r)
+	if !ok {
+		return
+	}
+	n, err := s.Q.UnallocateRepo(r.Context(), store.UnallocateRepoParams{ID: id, OwnerID: userID(r.Context()), GithubRepoID: repoID})
+	s.writeRows(w, r, n, err)
+}
+
+// readName decodes {"name": "..."}; unknown fields → 400.
+func readName(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return "", false
+	}
+	name := strings.TrimSpace(body.Name)
+	if n := utf8.RuneCountInString(name); n < 1 || n > 100 {
+		http.Error(w, "name must be 1-100 characters", http.StatusBadRequest)
+		return "", false
+	}
+	return name, true
+}
+
+func pathUUID(w http.ResponseWriter, r *http.Request) (pgtype.UUID, bool) {
+	var id pgtype.UUID
+	if id.Scan(r.PathValue("id")) != nil {
+		http.NotFound(w, r)
+		return id, false
+	}
+	return id, true
+}
+
+func pathRepoID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("repo_id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.NotFound(w, r)
+		return 0, false
+	}
+	return id, true
+}
+
+// writeErr maps store errors to responses; reports whether one was written.
+func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) bool {
+	var pgErr *pgconn.PgError
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, pgx.ErrNoRows):
+		http.NotFound(w, r)
+	case errors.As(err, &pgErr) && pgErr.Code == "23505": // unique (owner_id, name)
+		http.Error(w, "project name already used", http.StatusConflict)
+	default:
+		s.fail(w, r, err)
+	}
+	return true
+}
+
+func (s *Server) writeRows(w http.ResponseWriter, r *http.Request, n int64, err error) {
+	if s.writeErr(w, r, err) {
+		return
+	}
+	if n == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	slog.Error("request failed", "path", r.URL.Path, "err", err)
+	http.Error(w, "internal error", http.StatusInternalServerError)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}

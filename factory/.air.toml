@@ -1,0 +1,11 @@
+root = "."
+tmp_dir = "/tmp"
+
+[build]
+  cmd = "go build -o /tmp/factory ./cmd/factory"
+  entrypoint = ["/tmp/factory"]
+  include_ext = ["go"]
+  exclude_dir = ["db"]
+  delay = 500
+  kill_delay = "5s"
+  send_interrupt = true

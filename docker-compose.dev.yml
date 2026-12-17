@@ -78,6 +78,16 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
+  # factory's own migrations; separate version table in the shared DB (ADR-F02)
+  factory-migrate:
+    image: migrate/migrate:v4.19.1
+    volumes:
+      - ./factory/db/migrations:/migrations
+    entrypoint: ["migrate", "-path", "/migrations", "-database", "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable&x-migrations-table=factory_schema_migrations"]
+    command: ["up"]
+    depends_on:
+      migrate: { condition: service_completed_successfully } # FKs into gateway tables
+
   auth-gateway:
     build:
       context: ./auth-gateway
@@ -87,8 +97,17 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       AMQP_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      PUBLIC_URL: https://${DOMAIN}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET}
+      # empty GITHUB_APP_ID → login only, no installs/repo access
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github-app.pem
     volumes:
       - ./auth-gateway:/app
+      - ./secrets:/run/secrets:ro # github-app.pem (gitignored)
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.gateway.rule=Host(`${DOMAIN}`) && PathPrefix(`/api`)"
@@ -101,12 +120,38 @@ services:
       redis: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
 
+  factory:
+    build:
+      context: ./factory
+      target: dev
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+    volumes:
+      - ./factory:/app
+    labels:
+      - "traefik.enable=true"
+      # longer rule → higher priority than the gateway's /api router
+      - "traefik.http.routers.factory.rule=Host(`${DOMAIN}`) && PathPrefix(`/api/factory`)"
+      - "traefik.http.routers.factory.entrypoints=websecure"
+      - "traefik.http.routers.factory.middlewares=factory-auth,factory-strip"
+      - "traefik.http.middlewares.factory-strip.stripprefix.prefixes=/api/factory"
+      # session check: gateway returns X-User-Id (overwrites any client value) or 401
+      - "traefik.http.middlewares.factory-auth.forwardauth.address=http://auth-gateway:8080/auth/verify"
+      - "traefik.http.middlewares.factory-auth.forwardauth.authResponseHeaders=X-User-Id"
+      - "traefik.http.middlewares.factory-auth.forwardauth.addAuthCookiesToResponse=sid"
+      - "traefik.http.services.factory.loadbalancer.server.port=8080"
+    depends_on:
+      factory-migrate: { condition: service_completed_successfully }
+      auth-gateway: { condition: service_started }
+
   storefront:
     build:
       context: ./storefront
       target: dev
     environment:
       API_URL: http://auth-gateway:8080
+      FACTORY_URL: http://factory:8080 # called with a gateway-verified X-User-Id (lib/auth.js)
       NEXT_PUBLIC_API_URL: https://${DOMAIN}/api
       DOMAIN: ${DOMAIN}
     volumes:
@@ -120,6 +165,7 @@ services:
       - "traefik.http.services.storefront.loadbalancer.server.port=3000"
     depends_on:
       - auth-gateway
+      - factory
 
 volumes:
   pgdata:

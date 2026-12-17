@@ -1,11 +1,14 @@
 # env / secrets
 .env
+secrets/
 .env.*
 !.env.example
 
 # go
 auth-gateway/tmp/
 auth-gateway/bin/
+factory/tmp/
+factory/bin/
 *.test
 *.out
 coverage.*

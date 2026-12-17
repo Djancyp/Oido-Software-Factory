@@ -1,0 +1,132 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+)
+
+func TestRequireUser(t *testing.T) {
+	h := (&Server{}).Routes()
+	for _, uid := range []string{"", "not-a-uuid"} {
+		req := httptest.NewRequest("GET", "/me", nil)
+		req.Header.Set("X-User-Id", uid)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("X-User-Id %q: got %d, want 401", uid, rec.Code)
+		}
+	}
+}
+
+// Projects + repo allocation against the real dev Postgres (both services'
+// migrations applied): DATABASE_URL=... go test ./internal/api
+func TestProjectsFlow(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	// Seed what the gateway owns: two users, one installation the first can
+	// use with one granted repo, plus a repo in an installation they can't use.
+	n := time.Now().UnixNano()
+	var alice, bob string
+	mustExec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range []*string{&alice, &bob} {
+		if err := pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(u); err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", *u)
+	}
+	myInst, otherInst, myRepo, otherRepo := n, n+1, n+2, n+3
+	defer pool.Exec(ctx, "DELETE FROM github_installations WHERE id IN ($1, $2)", myInst, otherInst)
+	mustExec("INSERT INTO github_installations (id, account_login, account_type) VALUES ($1,'a','User'), ($2,'b','User')", myInst, otherInst)
+	mustExec("INSERT INTO user_installations (user_id, installation_id) VALUES ($1, $2)", alice, myInst)
+	mustExec(`INSERT INTO installation_repos (installation_id, repo_id, full_name, private, stargazers_count, languages)
+		VALUES ($1,$2,'a/mine',true,7,'{"Go":10}'), ($3,$4,'b/theirs',false,0,'{}')`, myInst, myRepo, otherInst, otherRepo)
+
+	h := (&Server{Q: store.New(pool)}).Routes()
+	do := func(user, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-User-Id", user)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	expect := func(rec *httptest.ResponseRecorder, code int, what string) {
+		t.Helper()
+		if rec.Code != code {
+			t.Fatalf("%s: got %d %s, want %d", what, rec.Code, rec.Body, code)
+		}
+	}
+
+	expect(do(alice, "POST", "/projects", `{"name":"  "}`), 400, "blank name")
+	expect(do(alice, "POST", "/projects", `{"name":"x","owner_id":"`+bob+`"}`), 400, "unknown field")
+	rec := do(alice, "POST", "/projects", `{"name":"Shop"}`)
+	expect(rec, 201, "create")
+	var p struct{ ID string }
+	json.Unmarshal(rec.Body.Bytes(), &p)
+	expect(do(alice, "POST", "/projects", `{"name":"Shop"}`), 409, "duplicate name")
+
+	proj := "/projects/" + p.ID
+	repo := func(id int64) string { return fmt.Sprintf("%s/repos/%d", proj, id) }
+
+	expect(do(alice, "PUT", repo(myRepo), ""), 204, "allocate granted repo")
+	expect(do(alice, "PUT", repo(myRepo), ""), 204, "allocate again (idempotent)")
+	expect(do(alice, "PUT", repo(otherRepo), ""), 404, "allocate repo of foreign installation")
+	expect(do(bob, "PUT", repo(myRepo), ""), 404, "allocate into someone else's project")
+	expect(do(bob, "GET", proj, ""), 404, "read someone else's project")
+
+	rec = do(alice, "GET", proj, "")
+	expect(rec, 200, "get")
+	if !strings.Contains(rec.Body.String(), `"full_name":"a/mine"`) || strings.Contains(rec.Body.String(), "b/theirs") ||
+		!strings.Contains(rec.Body.String(), `"languages":{"Go":`) || !strings.Contains(rec.Body.String(), `"stargazers_count":7`) {
+		t.Fatalf("project repos: %s", rec.Body)
+	}
+
+	// Suspended installation → no new allocations.
+	mustExec("UPDATE github_installations SET suspended_at = now() WHERE id = $1", myInst)
+	expect(do(alice, "DELETE", repo(myRepo), ""), 204, "unallocate")
+	expect(do(alice, "PUT", repo(myRepo), ""), 404, "allocate on suspended installation")
+	mustExec("UPDATE github_installations SET suspended_at = NULL WHERE id = $1", myInst)
+
+	// Repo removed from the installation (gateway sync) → allocation cascades away.
+	expect(do(alice, "PUT", repo(myRepo), ""), 204, "re-allocate")
+	mustExec("DELETE FROM installation_repos WHERE repo_id = $1", myRepo)
+	if rec := do(alice, "GET", proj, ""); strings.Contains(rec.Body.String(), "a/mine") {
+		t.Fatalf("revoked repo still allocated: %s", rec.Body)
+	}
+
+	req := httptest.NewRequest("DELETE", proj, nil)
+	req.Header.Set("X-User-Id", alice)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	expect(rec, 403, "cross-site delete")
+
+	expect(do(alice, "PATCH", proj, `{"name":"Store"}`), 200, "rename")
+	expect(do(alice, "DELETE", proj, ""), 204, "delete")
+	expect(do(alice, "DELETE", proj, ""), 404, "delete again")
+}
