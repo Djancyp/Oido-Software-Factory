@@ -56,6 +56,20 @@ ORDER BY t.number
 LIMIT sqlc.arg(max_tasks)
 ON CONFLICT (task_id) DO NOTHING;
 
+-- Queue (or re-queue) every open task in one column. Re-runs are safe:
+-- triage fills blanks only and skips dismissed suggestions.
+-- name: EnqueueStatus :execrows
+INSERT INTO triage_jobs (task_id)
+SELECT t.id FROM tasks t
+JOIN projects p ON p.id = t.project_id
+JOIN project_triage pt ON pt.project_id = p.id
+JOIN board_statuses s ON s.id = t.status_id
+WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id) AND s.id = sqlc.arg(status_id)
+  AND t.archived_at IS NULL AND s.category <> 'done'
+ORDER BY t.number
+LIMIT sqlc.arg(max_tasks)
+ON CONFLICT (task_id) DO UPDATE SET next_attempt = now(), attempts = 0, last_error = NULL, enqueued_at = now();
+
 -- Leases one due job for 2 min (SKIP LOCKED: several workers are safe).
 -- name: LeaseTriage :one
 UPDATE triage_jobs SET next_attempt = now() + interval '2 minutes', attempts = attempts + 1

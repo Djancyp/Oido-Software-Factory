@@ -25,6 +25,7 @@ func (s *Server) triageRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /projects/{id}/triage-key", requireUser(s.setTriageKey))
 	mux.Handle("DELETE /projects/{id}/triage-key", requireUser(s.deleteTriageKey))
 	mux.Handle("POST /projects/{id}/triage", requireUser(s.triageUntriaged))
+	mux.Handle("POST /projects/{id}/statuses/{sid}/triage", requireUser(s.triageStatus))
 	mux.Handle("POST /projects/{id}/tasks/{tid}/triage", requireUser(s.triageTask))
 	mux.Handle("GET /projects/{id}/tasks/{tid}/triage", requireUser(s.getTaskTriage))
 	mux.Handle("POST /projects/{id}/triage-runs/{rid}/suggestions/{i}/{op}", requireUser(s.editSuggestion))
@@ -154,6 +155,19 @@ func (s *Server) triageUntriaged(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := s.Q.EnqueueUntriaged(r.Context(), store.EnqueueUntriagedParams{ProjectID: pid, OwnerID: userID(r.Context()), MaxTasks: maxBulkTriage})
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]int64{"queued": n})
+}
+
+// triageStatus queues every open task in one column, triaged or not.
+func (s *Server) triageStatus(w http.ResponseWriter, r *http.Request) {
+	pid, sid, ok := pathIDs(w, r, "sid")
+	if !ok || !s.needTriage(w, r, pid) {
+		return
+	}
+	n, err := s.Q.EnqueueStatus(r.Context(), store.EnqueueStatusParams{ProjectID: pid, OwnerID: userID(r.Context()), StatusID: sid, MaxTasks: maxBulkTriage})
 	if s.boardErr(w, r, err, "") {
 		return
 	}

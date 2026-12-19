@@ -96,6 +96,7 @@ two-peaked answers. A suggestion that was dismissed is never made again for that
 | PATCH | `/projects/{id}/statuses/{sid}` and `/tags/{tag_id}` | `triage_hint` (≤ 500 chars). `""` or `null` clears it. |
 | POST | `/projects/{id}/tasks/{tid}/triage` | Queues the task again. 202. 409 if there's no key. |
 | POST | `/projects/{id}/triage` | Queues open, never-triaged tasks, at most 500. Returns 202 `{queued}`. |
+| POST | `/projects/{id}/statuses/{sid}/triage` | Queues every open task in the column again, triaged or not, at most 500. Skips done columns. Returns 202 `{queued}`. |
 | GET | `/projects/{id}/tasks/{tid}/triage` | `{run: {id, applied, suggested, …}, job: {attempts, error, gave_up}}` |
 | POST | `/projects/{id}/triage-runs/{rid}/suggestions/{i}/accept\|dismiss` | 204. 409 if no longer open. |
 | POST | `/projects/{id}/triage-runs/{rid}/undo` | Reverts the run's applied actions, each only if a person hasn't changed that field since. 204. 409 if already undone. |

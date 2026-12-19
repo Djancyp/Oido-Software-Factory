@@ -30,6 +30,7 @@ import {
   PencilIcon,
   Settings2Icon,
   PlusIcon,
+  SparklesIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -44,6 +45,8 @@ import {
   moveStatus,
   moveTask,
   renameStatus,
+  triageStatus,
+  triageUntriaged,
   updateStatus,
 } from "@/app/factory/projects/[id]/board/actions";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -84,6 +87,8 @@ export function Board({ board, openTask, syncedRepos = [] }) {
   const [view, apply] = useOptimistic(base, reduce);
   const [drag, setDrag] = useState(null); // { activeId, columns }
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const triageOn = Boolean(board.triage?.enabled);
   const collapsed = useCollapsed(board.project.id);
 
   const pid = board.project.id;
@@ -123,6 +128,15 @@ export function Board({ board, openTask, syncedRepos = [] }) {
       apply(action);
       const res = await call();
       if (res?.error) setError(res.error);
+    });
+
+  const queueTriage = (call, empty) =>
+    startTransition(async () => {
+      setError(null);
+      setNotice(null);
+      const res = await call();
+      if (res.error) setError(res.error);
+      else setNotice(res.queued ? `${res.queued} ${res.queued === 1 ? "task" : "tasks"} queued for triage.` : empty);
     });
 
   const move = (taskId, statusId, afterId) =>
@@ -231,13 +245,30 @@ export function Board({ board, openTask, syncedRepos = [] }) {
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{view.project.name} board</h1>
-        <FilterBar
-          filters={filters}
-          tags={view.tags}
-          archived={params.get("archived") === "1"}
-          onChange={setFilter}
-          onArchived={setArchived}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {notice && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {notice}
+            </p>
+          )}
+          {triageOn && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => queueTriage(() => triageUntriaged(pid), "Every open task is already triaged.")}
+            >
+              <SparklesIcon data-icon="inline-start" />
+              Triage untriaged
+            </Button>
+          )}
+          <FilterBar
+            filters={filters}
+            tags={view.tags}
+            archived={params.get("archived") === "1"}
+            onChange={setFilter}
+            onArchived={setArchived}
+          />
+        </div>
       </div>
 
       {/* default variant: some themes (e.g. solitude) set --destructive to a low-contrast grey */}
@@ -295,6 +326,11 @@ export function Board({ board, openTask, syncedRepos = [] }) {
                 onRename={(name) =>
                   mutate({ type: "renameStatus", statusId: s.id, name }, () => renameStatus(pid, s.id, name))
                 }
+                onTriage={
+                  triageOn && s.category !== "done"
+                    ? () => queueTriage(() => triageStatus(pid, s.id), `No open tasks in “${s.name}”.`)
+                    : null
+                }
                 onDelete={() =>
                   (columns[s.id] ?? []).length > 0
                     ? setError(`Move the tasks out of “${s.name}” before deleting it.`)
@@ -344,7 +380,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
         statuses={view.statuses}
         tags={view.tags}
         syncedRepos={syncedRepos}
-        triageEnabled={Boolean(board.triage?.enabled)}
+        triageEnabled={triageOn}
         onMove={(sid) => openTask?.id && moveToEnd(openTask.id, sid)}
         onClose={closeTask}
       />
@@ -391,6 +427,7 @@ function Column({
   onMoveColumn,
   onRename,
   onDelete,
+  onTriage,
   onCreate,
 }) {
   const pending = status.id.startsWith("tmp-");
@@ -481,6 +518,12 @@ function Column({
                 <ArrowRightIcon />
                 Move right
               </DropdownMenuItem>
+              {onTriage && (
+                <DropdownMenuItem onClick={onTriage}>
+                  <SparklesIcon />
+                  Triage column
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onClick={onDelete}>
                 <Trash2Icon />

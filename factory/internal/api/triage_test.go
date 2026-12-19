@@ -215,6 +215,11 @@ func TestTriageFlow(t *testing.T) {
 	if q.Queued != 0 {
 		t.Fatalf("bulk queued %d", q.Queued)
 	}
+	// Column triage re-queues triaged tasks too; the archived duplicate is skipped.
+	must(do(alice, "POST", base+"/statuses/"+cur.StatusID+"/triage", ""), 202, "column triage", &q)
+	if q.Queued != 1 {
+		t.Fatalf("column queued %d", q.Queued)
+	}
 	must(do(alice, "DELETE", base+"/triage-key", ""), 204, "delete key")
 	must(do(alice, "POST", base+"/tasks/"+task.ID+"/triage", ""), 409, "triage after key removed")
 }

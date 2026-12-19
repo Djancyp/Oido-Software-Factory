@@ -156,9 +156,18 @@ export async function triageTask(projectId, taskId) {
 }
 
 export async function triageUntriaged(projectId) {
+  return queue(`${p(projectId)}/triage`);
+}
+
+// Re-queues every open task in the column, triaged before or not.
+export async function triageStatus(projectId, statusId) {
+  return queue(`${p(projectId)}/statuses/${seg(statusId)}/triage`);
+}
+
+async function queue(path) {
   let res;
   try {
-    res = await factory(`${p(projectId)}/triage`, { method: "POST" });
+    res = await factory(path, { method: "POST" });
   } catch {
     return { error: "The server had a problem. Try again." };
   }

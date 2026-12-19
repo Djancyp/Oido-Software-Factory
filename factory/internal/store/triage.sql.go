@@ -145,6 +145,41 @@ func (q *Queries) DuplicateCandidates(ctx context.Context, arg DuplicateCandidat
 	return items, nil
 }
 
+const enqueueStatus = `-- name: EnqueueStatus :execrows
+INSERT INTO triage_jobs (task_id)
+SELECT t.id FROM tasks t
+JOIN projects p ON p.id = t.project_id
+JOIN project_triage pt ON pt.project_id = p.id
+JOIN board_statuses s ON s.id = t.status_id
+WHERE p.id = $1 AND p.owner_id = $2 AND s.id = $3
+  AND t.archived_at IS NULL AND s.category <> 'done'
+ORDER BY t.number
+LIMIT $4
+ON CONFLICT (task_id) DO UPDATE SET next_attempt = now(), attempts = 0, last_error = NULL, enqueued_at = now()
+`
+
+type EnqueueStatusParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	OwnerID   pgtype.UUID `json:"owner_id"`
+	StatusID  pgtype.UUID `json:"status_id"`
+	MaxTasks  int32       `json:"max_tasks"`
+}
+
+// Queue (or re-queue) every open task in one column. Re-runs are safe:
+// triage fills blanks only and skips dismissed suggestions.
+func (q *Queries) EnqueueStatus(ctx context.Context, arg EnqueueStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, enqueueStatus,
+		arg.ProjectID,
+		arg.OwnerID,
+		arg.StatusID,
+		arg.MaxTasks,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const enqueueTriage = `-- name: EnqueueTriage :execrows
 
 INSERT INTO triage_jobs (task_id)
