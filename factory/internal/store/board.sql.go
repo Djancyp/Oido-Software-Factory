@@ -53,7 +53,7 @@ func (q *Queries) CountStatuses(ctx context.Context, projectID pgtype.UUID) (int
 const createStatus = `-- name: CreateStatus :one
 INSERT INTO board_statuses (project_id, name, color, category, wip_limit, position)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, project_id, name, color, category, wip_limit, position
+RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint
 `
 
 type CreateStatusParams struct {
@@ -83,6 +83,7 @@ func (q *Queries) CreateStatus(ctx context.Context, arg CreateStatusParams) (Boa
 		&i.Category,
 		&i.WipLimit,
 		&i.Position,
+		&i.TriageHint,
 	)
 	return i, err
 }
@@ -91,7 +92,7 @@ const createTag = `-- name: CreateTag :one
 INSERT INTO tags (project_id, name, color)
 SELECT p.id, $1, $2 FROM projects p
 WHERE p.id = $3 AND p.owner_id = $4
-RETURNING id, project_id, name, color
+RETURNING id, project_id, name, color, triage_hint
 `
 
 type CreateTagParams struct {
@@ -114,6 +115,7 @@ func (q *Queries) CreateTag(ctx context.Context, arg CreateTagParams) (Tag, erro
 		&i.ProjectID,
 		&i.Name,
 		&i.Color,
+		&i.TriageHint,
 	)
 	return i, err
 }
@@ -257,7 +259,7 @@ func (q *Queries) DetachTag(ctx context.Context, arg DetachTagParams) (int64, er
 }
 
 const getStatus = `-- name: GetStatus :one
-SELECT id, project_id, name, color, category, wip_limit, position FROM board_statuses WHERE id = $1 AND project_id = $2
+SELECT id, project_id, name, color, category, wip_limit, position, triage_hint FROM board_statuses WHERE id = $1 AND project_id = $2
 `
 
 type GetStatusParams struct {
@@ -276,6 +278,7 @@ func (q *Queries) GetStatus(ctx context.Context, arg GetStatusParams) (BoardStat
 		&i.Category,
 		&i.WipLimit,
 		&i.Position,
+		&i.TriageHint,
 	)
 	return i, err
 }
@@ -453,7 +456,7 @@ func (q *Queries) ListBoardTasks(ctx context.Context, arg ListBoardTasksParams) 
 
 const listStatuses = `-- name: ListStatuses :many
 
-SELECT s.id, s.project_id, s.name, s.color, s.category, s.wip_limit, s.position FROM board_statuses s
+SELECT s.id, s.project_id, s.name, s.color, s.category, s.wip_limit, s.position, s.triage_hint FROM board_statuses s
 JOIN projects p ON p.id = s.project_id
 WHERE s.project_id = $1 AND p.owner_id = $2
 ORDER BY s.position
@@ -482,6 +485,7 @@ func (q *Queries) ListStatuses(ctx context.Context, arg ListStatusesParams) ([]B
 			&i.Category,
 			&i.WipLimit,
 			&i.Position,
+			&i.TriageHint,
 		); err != nil {
 			return nil, err
 		}
@@ -495,7 +499,7 @@ func (q *Queries) ListStatuses(ctx context.Context, arg ListStatusesParams) ([]B
 
 const listTags = `-- name: ListTags :many
 
-SELECT g.id, g.project_id, g.name, g.color FROM tags g
+SELECT g.id, g.project_id, g.name, g.color, g.triage_hint FROM tags g
 JOIN projects p ON p.id = g.project_id
 WHERE g.project_id = $1 AND p.owner_id = $2
 ORDER BY g.name
@@ -521,6 +525,7 @@ func (q *Queries) ListTags(ctx context.Context, arg ListTagsParams) ([]Tag, erro
 			&i.ProjectID,
 			&i.Name,
 			&i.Color,
+			&i.TriageHint,
 		); err != nil {
 			return nil, err
 		}
@@ -582,7 +587,7 @@ func (q *Queries) LockProject(ctx context.Context, arg LockProjectParams) (LockP
 }
 
 const moveStatus = `-- name: MoveStatus :one
-UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING id, project_id, name, color, category, wip_limit, position
+UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint
 `
 
 type MoveStatusParams struct {
@@ -602,6 +607,7 @@ func (q *Queries) MoveStatus(ctx context.Context, arg MoveStatusParams) (BoardSt
 		&i.Category,
 		&i.WipLimit,
 		&i.Position,
+		&i.TriageHint,
 	)
 	return i, err
 }
@@ -763,7 +769,7 @@ func (q *Queries) TaskPosition(ctx context.Context, arg TaskPositionParams) (str
 const updateStatus = `-- name: UpdateStatus :one
 UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6
 WHERE id = $1 AND project_id = $2
-RETURNING id, project_id, name, color, category, wip_limit, position
+RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint
 `
 
 type UpdateStatusParams struct {
@@ -793,6 +799,7 @@ func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (Boa
 		&i.Category,
 		&i.WipLimit,
 		&i.Position,
+		&i.TriageHint,
 	)
 	return i, err
 }
@@ -801,7 +808,7 @@ const updateTag = `-- name: UpdateTag :one
 UPDATE tags g SET name = COALESCE($1, g.name), color = COALESCE($2, g.color)
 FROM projects p
 WHERE g.project_id = p.id AND g.id = $3 AND p.id = $4 AND p.owner_id = $5
-RETURNING g.id, g.project_id, g.name, g.color
+RETURNING g.id, g.project_id, g.name, g.color, g.triage_hint
 `
 
 type UpdateTagParams struct {
@@ -827,6 +834,7 @@ func (q *Queries) UpdateTag(ctx context.Context, arg UpdateTagParams) (Tag, erro
 		&i.ProjectID,
 		&i.Name,
 		&i.Color,
+		&i.TriageHint,
 	)
 	return i, err
 }

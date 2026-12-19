@@ -1,0 +1,180 @@
+package triage
+
+// All question wording and thresholds live here (docs/architecture/triage.md):
+// they are what gets audited and tuned. Jev answers judgments; decide.go maps
+// them to actions.
+
+import (
+	"fmt"
+	"unicode/utf8"
+)
+
+// Model is pinned: aliases move, and thresholds are tuned per version.
+const Model = "jev-1.16.0"
+
+// Thresholds. Noul starting points 0.7 / 0.3 (TypeSafe docs), Choice gated on
+// the chosen option's probability, not confidence.
+const (
+	StatusApply   = 0.8 // P(chosen column) to move…
+	StatusFit     = 0.7 // …and P(some column fits)
+	StatusSuggest = 0.5
+	FitNo         = 0.3 // below: no column fits, say nothing
+
+	TagApply   = 0.8
+	TagSuggest = 0.5
+
+	PriorityApply   = 0.6 // P(top level)
+	PrioritySuggest = 0.4
+
+	DupArchive = 0.9 // local tasks only; linked tasks are only flagged
+	DupSuggest = 0.6
+)
+
+// Priority levels, least to most urgent; index = Score level.
+var priorityLevels = []string{"low", "normal", "high", "urgent"}
+
+var priorityCriteria = []string{
+	"Nice to have: a cosmetic issue, an idea or a small improvement, and nobody is blocked",
+	"Ordinary work: a feature request, or a bug with an easy workaround",
+	"An important feature is broken or many users are affected, but there is a workaround and no data is at risk",
+	"Production is down, data is being lost or corrupted, or a security hole is exposed",
+}
+
+// Clip limits keep a request well under the 32k-token per-question limit.
+const (
+	descRunes    = 8000
+	dupDescRunes = 1000
+)
+
+// Ticket is the task as the model sees it: what a person triaging would read.
+type Ticket struct {
+	Key         string `json:"key"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Source      string `json:"source"`
+}
+
+// Option is a hinted status or tag (ADR-T03).
+type Option struct {
+	ID, Name, Hint string
+}
+
+// Candidate is an older open task that may be the same ticket.
+type Candidate struct {
+	ID, Key, Title, Description string
+}
+
+type Input struct {
+	Ticket   Ticket
+	Statuses []Option
+	Tags     []Option
+	Dups     []Candidate
+}
+
+// Request/response of POST /v1/systemone (https://api.typesafe.ai/openapi.json).
+type Request struct {
+	Model     string              `json:"model"`
+	State     any                 `json:"state"`
+	Questions map[string]Question `json:"questions"`
+}
+
+type Question struct {
+	Type         string `json:"type"`
+	Instructions any    `json:"instructions"`
+	Criteria     any    `json:"criteria,omitempty"`
+}
+
+type Response struct {
+	Model   string            `json:"model"`
+	Answers map[string]Answer `json:"answers"`
+}
+
+type Answer struct {
+	Type          string             `json:"type"`
+	Noul          *float64           `json:"noul,omitempty"`
+	Choice        string             `json:"choice,omitempty"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+}
+
+// Question ids (not sent to the model).
+const (
+	qStatus    = "status"
+	qStatusFit = "status_fits"
+	qPriority  = "priority"
+)
+
+func qTag(id string) string { return "tag_" + id }
+func qDup(id string) string { return "dup_" + id }
+
+// BuildRequest asks everything in one call (shared state, speculative
+// fan-out): decide.go ignores what it doesn't need.
+func BuildRequest(in Input) Request {
+	t := in.Ticket
+	t.Description = clip(t.Description, descRunes)
+	qs := map[string]Question{
+		qPriority: {
+			Type:         "score",
+			Instructions: "How urgent is the work `ticket` asks for?",
+			Criteria:     priorityCriteria,
+		},
+	}
+	if len(in.Statuses) > 0 {
+		cols := map[string]string{}
+		for _, o := range in.Statuses {
+			cols[o.Name] = o.Hint
+		}
+		qs[qStatus] = Question{
+			Type:         "choice",
+			Instructions: "Which board column does `ticket` belong in?",
+			Criteria:     cols,
+		}
+		// Companion Noul: a Choice always picks something (ADR-T04).
+		qs[qStatusFit] = Question{
+			Type: "noul",
+			Instructions: map[string]any{
+				"question": "Does `ticket` match the description of any column in `columns`?",
+				"columns":  cols,
+			},
+		}
+	}
+	for _, o := range in.Tags {
+		qs[qTag(o.ID)] = Question{
+			Type: "noul",
+			Instructions: map[string]any{
+				"question": "Does `label.applies_to` describe `ticket`?",
+				"label":    map[string]string{"name": o.Name, "applies_to": o.Hint},
+			},
+		}
+	}
+	for _, c := range in.Dups {
+		qs[qDup(c.ID)] = Question{
+			Type: "noul",
+			Instructions: map[string]any{
+				"question": "Does `ticket` report the same problem or request as `existing_ticket`?",
+				"existing_ticket": Ticket{
+					Key: c.Key, Title: c.Title, Description: clip(c.Description, dupDescRunes), Source: "already on the board",
+				},
+			},
+			Criteria: map[string]string{
+				"true":  "Fixing one ticket would also resolve the other",
+				"false": "The tickets are about different problems, even if they touch the same part of the product",
+			},
+		}
+	}
+	return Request{Model: Model, State: map[string]any{"ticket": t}, Questions: qs}
+}
+
+func clip(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "…"
+}
+
+// Source describes where a ticket came from, for the state.
+func Source(repo string) string {
+	if repo == "" {
+		return "created on the project board"
+	}
+	return fmt.Sprintf("GitHub issue in %s", repo)
+}

@@ -1,0 +1,135 @@
+package triage
+
+import (
+	"bytes"
+	"encoding/json"
+	"testing"
+)
+
+func n(p float64) Answer { return Answer{Type: "noul", Noul: &p} }
+
+func prio(ps ...float64) Answer {
+	m := map[string]float64{}
+	for i, p := range ps {
+		m[string(rune('0'+i))] = p
+	}
+	return Answer{Type: "score", Probabilities: m}
+}
+
+func choice(name string, p float64) Answer {
+	return Answer{Type: "choice", Choice: name, Probabilities: map[string]float64{name: p}}
+}
+
+func TestDecide(t *testing.T) {
+	in := Input{
+		Statuses: []Option{{ID: "s-todo", Name: "To do", Hint: "x"}, {ID: "s-info", Name: "Needs info", Hint: "y"}},
+		Tags:     []Option{{ID: "g-bug", Name: "bug", Hint: "b"}},
+		Dups:     []Candidate{{ID: "d1", Key: "OSF-1"}},
+	}
+	fresh := Current{StatusID: "s-todo", StatusCategory: "todo", Priority: "none", TagIDs: map[string]bool{}}
+	base := func() map[string]Answer {
+		return map[string]Answer{
+			qStatus: choice("Needs info", 0.9), qStatusFit: n(0.9),
+			qTag("g-bug"): n(0.95), qDup("d1"): n(0.1),
+			qPriority: prio(0.05, 0.1, 0.8, 0.05),
+		}
+	}
+	kinds := func(as []Action) (s string) {
+		for _, a := range as {
+			s += a.Kind + "=" + a.Value + " "
+		}
+		return s
+	}
+	cases := []struct {
+		name               string
+		cur                Current
+		edit               func(map[string]Answer)
+		dismissed          map[string]bool
+		applied, suggested string
+	}{
+		{"all clear", fresh, nil, nil, "status=Needs info tag=bug priority=high ", ""},
+		{"unsure column → suggest", fresh, func(a map[string]Answer) { a[qStatus] = choice("Needs info", 0.6) }, nil,
+			"tag=bug priority=high ", "status=Needs info "},
+		{"no column fits → nothing", fresh, func(a map[string]Answer) { a[qStatusFit] = n(0.2) }, nil,
+			"tag=bug priority=high ", ""},
+		{"fit unsettled → suggest", fresh, func(a map[string]Answer) { a[qStatusFit] = n(0.5) }, nil,
+			"tag=bug priority=high ", "status=Needs info "},
+		{"already in chosen column", fresh, func(a map[string]Answer) { a[qStatus] = choice("To do", 0.9) }, nil,
+			"tag=bug priority=high ", ""},
+		{"active task keeps its column, priority set by a person", Current{StatusID: "s-x", StatusCategory: "active", Priority: "low", TagIDs: map[string]bool{"g-bug": true}},
+			nil, nil, "", ""},
+		{"tag unsure, priority two-peaked", fresh, func(a map[string]Answer) {
+			a[qTag("g-bug")] = n(0.6)
+			a[qPriority] = prio(0.45, 0.05, 0.05, 0.45)
+		}, nil, "status=Needs info ", "tag=bug priority=low "},
+		{"dismissed stays dismissed", fresh, func(a map[string]Answer) { a[qStatus] = choice("Needs info", 0.6) },
+			map[string]bool{"status:s-info:Needs info": true}, "tag=bug priority=high ", ""},
+		{"sure duplicate → archive only", fresh, func(a map[string]Answer) { a[qDup("d1")] = n(0.95) }, nil,
+			"duplicate=OSF-1 ", ""},
+		{"sure duplicate of a linked task → flag", Current{StatusID: "s-todo", StatusCategory: "todo", Priority: "none", TagIDs: map[string]bool{}, Linked: true},
+			func(a map[string]Answer) { a[qDup("d1")] = n(0.95) }, nil, "status=Needs info tag=bug priority=high ", "duplicate=OSF-1 "},
+		{"possible duplicate → flag", fresh, func(a map[string]Answer) { a[qDup("d1")] = n(0.7) }, nil,
+			"status=Needs info tag=bug priority=high ", "duplicate=OSF-1 "},
+	}
+	for _, c := range cases {
+		ans := base()
+		if c.edit != nil {
+			c.edit(ans)
+		}
+		applied, suggested, err := Decide(in, c.cur, ans, c.dismissed)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if kinds(applied) != c.applied || kinds(suggested) != c.suggested {
+			t.Errorf("%s: applied %q suggested %q, want %q / %q", c.name, kinds(applied), kinds(suggested), c.applied, c.suggested)
+		}
+	}
+
+	// A missing answer is an error, never a "no".
+	ans := base()
+	delete(ans, qTag("g-bug"))
+	if _, _, err := Decide(in, fresh, ans, nil); err == nil {
+		t.Error("missing answer: want error")
+	}
+}
+
+func TestBuildRequest(t *testing.T) {
+	req := BuildRequest(Input{
+		Ticket:   Ticket{Key: "OSF-2", Title: "Login broken"},
+		Statuses: []Option{{ID: "s", Name: "Needs info", Hint: "h"}},
+		Tags:     []Option{{ID: "g", Name: "bug", Hint: "b"}},
+		Dups:     []Candidate{{ID: "d", Key: "OSF-1", Title: "Can't log in"}},
+	})
+	for _, id := range []string{qPriority, qStatus, qStatusFit, qTag("g"), qDup("d")} {
+		if _, ok := req.Questions[id]; !ok {
+			t.Errorf("missing question %s", id)
+		}
+	}
+	if req.Model != Model {
+		t.Error("model not pinned")
+	}
+	// No hinted statuses: no column questions.
+	if _, ok := BuildRequest(Input{}).Questions[qStatus]; ok {
+		t.Error("status question without hinted statuses")
+	}
+	if _, err := json.Marshal(req); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSealer(t *testing.T) {
+	s, err := NewSealer(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := s.Seal("ts_secret", []byte("project-a"))
+	if bytes.Contains(sealed, []byte("ts_secret")) {
+		t.Fatal("plaintext in sealed key")
+	}
+	if got, err := s.Open(sealed, []byte("project-a")); err != nil || got != "ts_secret" {
+		t.Fatalf("open: %q %v", got, err)
+	}
+	if _, err := s.Open(sealed, []byte("project-b")); err == nil {
+		t.Fatal("sealed key opened under another project")
+	}
+}

@@ -29,3 +29,6 @@ npm-debug.log*
 
 # dev TLS certs (make certs)
 docker/traefik/certs/
+
+# live TypeSafe probe output (may hold real responses)
+factory/internal/triage/testdata/live/

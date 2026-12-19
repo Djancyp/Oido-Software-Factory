@@ -21,12 +21,14 @@ import (
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/syncer"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/triage"
 )
 
 type Server struct {
-	Q    *store.Queries
-	DB   *pgxpool.Pool  // for transactions
-	Sync *syncer.Syncer // nil → issue sync endpoints answer 503
+	Q      *store.Queries
+	DB     *pgxpool.Pool   // for transactions
+	Sync   *syncer.Syncer  // nil → issue sync endpoints answer 503
+	Triage *triage.Service // nil → triage endpoints answer 503
 }
 
 func (s *Server) Routes() http.Handler {
@@ -41,6 +43,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
 	s.boardRoutes(mux)
 	s.syncRoutes(mux)
+	s.triageRoutes(mux)
 	// forwardAuth always checks with GET, so cross-origin writes are
 	// rejected here, not by the gateway.
 	return http.NewCrossOriginProtection().Handler(mux)

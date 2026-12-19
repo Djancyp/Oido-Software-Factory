@@ -2,7 +2,7 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArchiveIcon, CalendarIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, TriangleAlertIcon } from "lucide-react";
+import { ArchiveIcon, CalendarIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -54,7 +54,7 @@ export function TaskKey({ projectKey, number }) {
 }
 
 // Presentational card; SortableTaskCard adds drag behaviour, DragOverlay uses it bare.
-export function TaskCard({ task, github, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
+export function TaskCard({ task, github, suggestions, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -132,6 +132,15 @@ export function TaskCard({ task, github, projectKey, tags, statuses, onMove, onA
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <TaskKey projectKey={projectKey} number={task.number} />
         {github && <IssueRef github={github} />}
+        {suggestions > 0 && (
+          <span className="inline-flex items-center gap-1 text-primary">
+            <SparklesIcon className="size-3" aria-hidden />
+            <span>
+              {suggestions}
+              <span className="sr-only"> triage suggestion{suggestions === 1 ? "" : "s"} to review</span>
+            </span>
+          </span>
+        )}
         {prio && (
           <span className={cn("inline-flex items-center gap-1", prio.className)}>
             <FlagIcon className="size-3" aria-hidden />

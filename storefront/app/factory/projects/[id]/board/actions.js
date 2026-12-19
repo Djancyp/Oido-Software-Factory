@@ -130,3 +130,51 @@ export async function createIssue(projectId, taskId, repoId) {
   const detail = typeof res.data === "string" ? res.data : "";
   return { error: detail ? cap(detail) : "Couldn't create the issue." };
 }
+
+// ---- triage (docs/architecture/triage.md)
+
+// The key goes to the factory once, is checked with TypeSafe and stored
+// sealed; it is never sent back to the browser.
+export async function setTriageKey(projectId, key) {
+  return call(`${p(projectId)}/triage-key`, "PUT", { key: String(key ?? "") });
+}
+
+export async function deleteTriageKey(projectId) {
+  return call(`${p(projectId)}/triage-key`, "DELETE");
+}
+
+export async function setStatusHint(projectId, statusId, hint) {
+  return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", { triage_hint: String(hint ?? "") });
+}
+
+export async function setTagHint(projectId, tagId, hint) {
+  return call(`${p(projectId)}/tags/${seg(tagId)}`, "PATCH", { triage_hint: String(hint ?? "") });
+}
+
+export async function triageTask(projectId, taskId) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/triage`, "POST");
+}
+
+export async function triageUntriaged(projectId) {
+  let res;
+  try {
+    res = await factory(`${p(projectId)}/triage`, { method: "POST" });
+  } catch {
+    return { error: "The server had a problem. Try again." };
+  }
+  if (res.status === 401) redirect("/");
+  refresh();
+  if (res.status === 202) return { error: null, queued: res.data.queued };
+  return { error: typeof res.data === "string" && res.data ? cap(res.data) : "Couldn't start triage." };
+}
+
+export async function answerSuggestion(projectId, runId, index, accept) {
+  return call(
+    `${p(projectId)}/triage-runs/${seg(runId)}/suggestions/${seg(Number(index))}/${accept ? "accept" : "dismiss"}`,
+    "POST",
+  );
+}
+
+export async function undoTriage(projectId, runId) {
+  return call(`${p(projectId)}/triage-runs/${seg(runId)}/undo`, "POST");
+}

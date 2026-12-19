@@ -123,13 +123,14 @@ func (e TaskPriority) Valid() bool {
 }
 
 type BoardStatus struct {
-	ID        pgtype.UUID    `json:"id"`
-	ProjectID pgtype.UUID    `json:"project_id"`
-	Name      string         `json:"name"`
-	Color     string         `json:"color"`
-	Category  StatusCategory `json:"category"`
-	WipLimit  pgtype.Int4    `json:"wip_limit"`
-	Position  string         `json:"position"`
+	ID         pgtype.UUID    `json:"id"`
+	ProjectID  pgtype.UUID    `json:"project_id"`
+	Name       string         `json:"name"`
+	Color      string         `json:"color"`
+	Category   StatusCategory `json:"category"`
+	WipLimit   pgtype.Int4    `json:"wip_limit"`
+	Position   string         `json:"position"`
+	TriageHint pgtype.Text    `json:"triage_hint"`
 }
 
 type GithubInstallation struct {
@@ -187,11 +188,18 @@ type ProjectRepo struct {
 	IssuesSyncError pgtype.Text        `json:"issues_sync_error"`
 }
 
+type ProjectTriage struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	KeyEnc    []byte             `json:"key_enc"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
 type Tag struct {
-	ID        pgtype.UUID `json:"id"`
-	ProjectID pgtype.UUID `json:"project_id"`
-	Name      string      `json:"name"`
-	Color     string      `json:"color"`
+	ID         pgtype.UUID `json:"id"`
+	ProjectID  pgtype.UUID `json:"project_id"`
+	Name       string      `json:"name"`
+	Color      string      `json:"color"`
+	TriageHint pgtype.Text `json:"triage_hint"`
 }
 
 type Task struct {
@@ -227,6 +235,27 @@ type TaskTag struct {
 	ProjectID pgtype.UUID `json:"project_id"`
 	TaskID    pgtype.UUID `json:"task_id"`
 	TagID     pgtype.UUID `json:"tag_id"`
+}
+
+type TriageJob struct {
+	TaskID      pgtype.UUID        `json:"task_id"`
+	EnqueuedAt  pgtype.Timestamptz `json:"enqueued_at"`
+	Attempts    int32              `json:"attempts"`
+	NextAttempt pgtype.Timestamptz `json:"next_attempt"`
+	LastError   pgtype.Text        `json:"last_error"`
+}
+
+type TriageRun struct {
+	ID        pgtype.UUID        `json:"id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	Model     string             `json:"model"`
+	Request   json.RawMessage    `json:"request"`
+	Response  json.RawMessage    `json:"response"`
+	Applied   json.RawMessage    `json:"applied"`
+	Suggested json.RawMessage    `json:"suggested"`
+	UndoneAt  pgtype.Timestamptz `json:"undone_at"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type User struct {

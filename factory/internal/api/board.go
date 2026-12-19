@@ -84,6 +84,18 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	for _, l := range links {
 		github[l.TaskID.String()] = toLink(l.FullName, l.IssueNumber, l.PushError)
 	}
+	triageOn, err := s.Q.TriageEnabled(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	badges, err := s.Q.TriageBadges(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	triaged := map[string]int32{} // task id → open suggestions
+	for _, b := range badges {
+		triaged[b.TaskID.String()] = b.OpenSuggestions
+	}
 	if len(tasks) > MaxBoardTasks {
 		http.Error(w, "board too large: archive or delete tasks", http.StatusConflict)
 		return
@@ -94,16 +106,18 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"tags":     orEmpty(tags),
 		"tasks":    orEmpty(tasks),
 		"github":   github, // task id → issue link
+		"triage":   map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})
 }
 
 // ---------- statuses ----------
 
 type statusBody struct {
-	Name     opt[string]               `json:"name"`
-	Color    opt[string]               `json:"color"`
-	Category opt[store.StatusCategory] `json:"category"`
-	WipLimit opt[int32]                `json:"wip_limit"`
+	Name       opt[string]               `json:"name"`
+	Color      opt[string]               `json:"color"`
+	Category   opt[store.StatusCategory] `json:"category"`
+	WipLimit   opt[int32]                `json:"wip_limit"`
+	TriageHint opt[string]               `json:"triage_hint"` // PATCH only; "" / null clears
 }
 
 // apply merges b onto st and validates the result.
@@ -140,6 +154,10 @@ func (s *Server) createStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	var b statusBody
 	if !decode(w, r, &b) {
+		return
+	}
+	if b.TriageHint.set {
+		http.Error(w, "set triage_hint with PATCH", http.StatusBadRequest)
 		return
 	}
 	st := store.BoardStatus{}
@@ -191,6 +209,14 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 		oldCategory := st.Category
 		if invalid = b.apply(&st); invalid != "" {
 			return errRollback
+		}
+		if b.TriageHint.set {
+			if st.TriageHint, invalid = readHint(b.TriageHint); invalid != "" {
+				return errRollback
+			}
+			if _, err = q.SetStatusHint(r.Context(), store.SetStatusHintParams{Hint: st.TriageHint, ID: sid, ProjectID: pid, OwnerID: userID(r.Context())}); err != nil {
+				return err
+			}
 		}
 		st, err = q.UpdateStatus(r.Context(), store.UpdateStatusParams{
 			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit,
@@ -603,8 +629,9 @@ func (s *Server) detachTag(w http.ResponseWriter, r *http.Request) {
 // ---------- tags ----------
 
 type tagBody struct {
-	Name  opt[string] `json:"name"`
-	Color opt[string] `json:"color"`
+	Name       opt[string] `json:"name"`
+	Color      opt[string] `json:"color"`
+	TriageHint opt[string] `json:"triage_hint"` // PATCH only; "" / null clears
 }
 
 func (b tagBody) validate() (name, color pgtype.Text, msg string) {
@@ -630,6 +657,10 @@ func (s *Server) createTag(w http.ResponseWriter, r *http.Request) {
 	}
 	var b tagBody
 	if !decode(w, r, &b) {
+		return
+	}
+	if b.TriageHint.set {
+		http.Error(w, "set triage_hint with PATCH", http.StatusBadRequest)
 		return
 	}
 	if !b.Color.set {
@@ -659,10 +690,20 @@ func (s *Server) updateTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, color, msg := b.validate()
-	if badRequest(w, msg) {
+	hint, hmsg := readHint(b.TriageHint)
+	if badRequest(w, msg) || badRequest(w, hmsg) {
 		return
 	}
-	tag, err := s.Q.UpdateTag(r.Context(), store.UpdateTagParams{Name: name, Color: color, ID: tagID, ProjectID: pid, OwnerID: userID(r.Context())})
+	var tag store.Tag
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		ctx := r.Context()
+		if tag, err = q.UpdateTag(ctx, store.UpdateTagParams{Name: name, Color: color, ID: tagID, ProjectID: pid, OwnerID: userID(ctx)}); err != nil || !b.TriageHint.set {
+			return err
+		}
+		tag.TriageHint = hint
+		_, err = q.SetTagHint(ctx, store.SetTagHintParams{Hint: hint, ID: tagID, ProjectID: pid, OwnerID: userID(ctx)})
+		return err
+	})
 	if s.boardErr(w, r, err, "tag name already used") {
 		return
 	}

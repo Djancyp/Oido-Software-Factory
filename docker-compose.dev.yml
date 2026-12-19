@@ -133,10 +133,12 @@ services:
       AMQP_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/ # github issue events (consumer, sync step 3)
       GATEWAY_INTERNAL_URL: http://auth-gateway:8081
       INTERNAL_TOKEN_FILE: /run/secrets/internal.token
+      TRIAGE_KEY_FILE: /run/secrets/triage.key # seals projects' TypeSafe keys (triage.md)
     volumes:
       - ./factory:/app
       # only the shared secret: the App private key stays in the gateway (ADR-F03)
       - ./secrets/internal.token:/run/secrets/internal.token:ro
+      - ./secrets/triage.key:/run/secrets/triage.key:ro
     labels:
       - "traefik.enable=true"
       # longer rule → higher priority than the gateway's /api router

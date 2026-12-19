@@ -218,6 +218,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
 
   const cardProps = (t) => ({
     github: board.github?.[t.id],
+    suggestions: board.triage?.tasks?.[t.id],
     projectKey: view.project.key,
     tags,
     statuses: view.statuses,
@@ -343,6 +344,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
         statuses={view.statuses}
         tags={view.tags}
         syncedRepos={syncedRepos}
+        triageEnabled={Boolean(board.triage?.enabled)}
         onMove={(sid) => openTask?.id && moveToEnd(openTask.id, sid)}
         onClose={closeTask}
       />

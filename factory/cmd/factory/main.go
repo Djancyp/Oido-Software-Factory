@@ -18,6 +18,7 @@ import (
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/syncer"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/triage"
 )
 
 func main() {
@@ -51,8 +52,16 @@ func run() error {
 		go sync.Consume(ctx, os.Getenv("AMQP_URL"))
 	}
 
+	tri, err := newTriage(pool)
+	if err != nil {
+		return err
+	}
+	if tri != nil {
+		go tri.Run(ctx)
+	}
+
 	mux := http.NewServeMux()
-	mux.Handle("/", (&api.Server{Q: store.New(pool), DB: pool, Sync: sync}).Routes())
+	mux.Handle("/", (&api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri}).Routes())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := pool.Ping(r.Context()); err != nil {
 			http.Error(w, "db down", http.StatusServiceUnavailable)
@@ -108,4 +117,22 @@ func newSyncer(pool *pgxpool.Pool) (*syncer.Syncer, error) {
 		HTTP:   httpc,
 		Tokens: &github.Tokens{GatewayURL: gw, Secret: strings.TrimSpace(string(b)), HTTP: httpc},
 	}), nil
+}
+
+// newTriage enables ticket triage (docs/architecture/triage.md) when
+// TRIAGE_KEY_FILE (master key sealing projects' TypeSafe keys) is set.
+func newTriage(pool *pgxpool.Pool) (*triage.Service, error) {
+	file := os.Getenv("TRIAGE_KEY_FILE")
+	if file == "" {
+		slog.Warn("TRIAGE_KEY_FILE not set: ticket triage disabled")
+		return nil, nil
+	}
+	keys, err := triage.LoadSealer(file)
+	if err != nil {
+		return nil, fmt.Errorf("TRIAGE_KEY_FILE: %w", err)
+	}
+	return &triage.Service{
+		DB: pool, Q: store.New(pool), Keys: keys,
+		TS: &triage.Client{BaseURL: envOr("TYPESAFE_API_URL", "https://api.typesafe.ai"), HTTP: &http.Client{Timeout: 60 * time.Second}},
+	}, nil
 }

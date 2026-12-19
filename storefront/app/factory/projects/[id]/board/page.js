@@ -18,6 +18,8 @@ export default async function BoardPage({ params, searchParams }) {
   ]);
   if (status === 401) redirect("/");
   if (status === 404) notFound();
+  // latest triage run + pending job for the open task (ignored if triage is off)
+  const triage = task?.status === 200 && data.triage?.enabled ? await factory(`${base}/tasks/${task.data.id}/triage`) : null;
   if (status === 409) {
     return (
       <Empty className="mx-auto w-full max-w-4xl border">
@@ -32,7 +34,7 @@ export default async function BoardPage({ params, searchParams }) {
     <Board
       board={data}
       syncedRepos={(proj.status === 200 ? proj.data.repos : []).filter((r) => r.issues_sync).map((r) => ({ id: r.repo_id, name: r.full_name }))}
-      openTask={task && (task.status === 200 ? task.data : { notFound: taskRef })}
+      openTask={task && (task.status === 200 ? { ...task.data, triage: triage?.status === 200 ? triage.data : null } : { notFound: taskRef })}
     />
   );
 }

@@ -7,17 +7,22 @@ import {
   CircleDotIcon,
   ExternalLinkIcon,
   PlusIcon,
+  SparklesIcon,
   Trash2Icon,
+  Undo2Icon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import { useState, useTransition } from "react";
 
 import {
+  answerSuggestion,
   createIssue,
   createTagOnTask,
   deleteTask,
   setTaskTag,
+  triageTask,
+  undoTriage,
   updateTask,
 } from "@/app/factory/projects/[id]/board/actions";
 import { Badge } from "@/components/ui/badge";
@@ -45,7 +50,7 @@ export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6"
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
-export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, onMove, onClose }) {
+export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, onMove, onClose }) {
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="right" className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
@@ -64,6 +69,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
               statuses={statuses}
               tags={tags}
               syncedRepos={syncedRepos}
+              triageEnabled={triageEnabled}
               onMove={onMove}
               onClose={onClose}
             />
@@ -74,7 +80,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
   );
 }
 
-function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, onMove, onClose }) {
+function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, onMove, onClose }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState(null);
   const run = (fn) =>
@@ -217,6 +223,16 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, on
             />
           </div>
         </Field>
+
+        {triageEnabled && (
+          <TriageSection
+            triage={task.triage}
+            disabled={pending}
+            onRun={() => run(() => triageTask(projectId, task.id))}
+            onAnswer={(i, accept) => run(() => answerSuggestion(projectId, task.triage.run.id, i, accept))}
+            onUndo={() => run(() => undoTriage(projectId, task.triage.run.id))}
+          />
+        )}
 
         <GitHubSection
           github={gh}
@@ -417,6 +433,97 @@ function GitHubSection({ github, repos, disabled, onCreate }) {
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
+      </div>
+    </Field>
+  );
+}
+
+const pct = (p) => `${Math.round(p * 100)}%`;
+
+const describe = (a) =>
+  ({
+    status: `Move to ${a.value}`,
+    tag: `Add tag ${a.value}`,
+    priority: `Priority ${PRIORITY[a.value]?.label ?? a.value}`,
+    duplicate: `Duplicate of ${a.value}: archive`,
+  })[a.kind] ?? a.kind;
+
+const describeDone = (a) =>
+  ({
+    status: `Moved to ${a.value}`,
+    tag: `Added tag ${a.value}`,
+    priority: `Set priority ${PRIORITY[a.value]?.label ?? a.value}`,
+    duplicate: `Archived as a duplicate of ${a.value}`,
+  })[a.kind] ?? a.kind;
+
+// Latest triage run: what it changed (undo), what it suggests (accept /
+// dismiss), and the pending job or its error. p = Jev's probability.
+function TriageSection({ triage, disabled, onRun, onAnswer, onUndo }) {
+  const run = triage?.run;
+  const job = triage?.job;
+  const applied = run?.applied ?? [];
+  const open = (run?.suggested ?? []).map((a, i) => ({ ...a, i })).filter((a) => a.state === "open");
+  const canUndo = applied.some((a) => a.state === "applied");
+  return (
+    <Field>
+      <FieldLabel id="triage-label">Triage</FieldLabel>
+      <div role="group" aria-labelledby="triage-label" className="flex flex-col gap-2 text-sm">
+        {job ? (
+          job.gave_up ? (
+            <FieldError className="flex items-start gap-1.5">
+              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              Triage failed: {job.error}
+            </FieldError>
+          ) : (
+            <p role="status" className="text-muted-foreground">
+              {job.error ? `Retrying: ${job.error}` : "Queued, results appear in a few seconds."}
+            </p>
+          )
+        ) : (
+          !run && <p className="text-muted-foreground">Not triaged yet.</p>
+        )}
+        {applied.length > 0 && (
+          <ul className="flex flex-col gap-1" aria-label="Changes triage made">
+            {applied.map((a, i) => (
+              <li key={i} className={a.state === "undone" ? "text-muted-foreground line-through" : undefined}>
+                <SparklesIcon className="mr-1.5 inline size-3.5 text-primary" aria-hidden />
+                {describeDone(a)} <span className="text-muted-foreground">({pct(a.p)})</span>
+                {a.state === "undone" && <span className="sr-only"> (undone)</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {open.length > 0 && (
+          <ul className="flex flex-col gap-1.5" aria-label="Triage suggestions">
+            {open.map((a) => (
+              <li key={a.i} className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1">
+                  {describe(a)} <span className="text-muted-foreground">({pct(a.p)})</span>
+                </span>
+                <Button size="xs" variant="outline" disabled={disabled} onClick={() => onAnswer(a.i, true)}>
+                  <CheckIcon data-icon="inline-start" />
+                  Accept
+                </Button>
+                <Button size="xs" variant="ghost" disabled={disabled} onClick={() => onAnswer(a.i, false)} aria-label={`Dismiss: ${describe(a)}`}>
+                  <XIcon />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {run && !applied.length && !open.length && <p className="text-muted-foreground">Triage found nothing to change.</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" disabled={disabled || Boolean(job && !job.gave_up)} onClick={onRun}>
+            <SparklesIcon data-icon="inline-start" />
+            {run ? "Triage again" : "Triage now"}
+          </Button>
+          {canUndo && (
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={onUndo}>
+              <Undo2Icon data-icon="inline-start" />
+              Undo triage changes
+            </Button>
+          )}
+        </div>
       </div>
     </Field>
   );
