@@ -446,6 +446,7 @@ const describe = (a) =>
     tag: `Add tag ${a.value}`,
     priority: `Priority ${PRIORITY[a.value]?.label ?? a.value}`,
     duplicate: `Duplicate of ${a.value}: archive`,
+    not_ticket: "Not a ticket: archive",
   })[a.kind] ?? a.kind;
 
 const describeDone = (a) =>
@@ -454,6 +455,7 @@ const describeDone = (a) =>
     tag: `Added tag ${a.value}`,
     priority: `Set priority ${PRIORITY[a.value]?.label ?? a.value}`,
     duplicate: `Archived as a duplicate of ${a.value}`,
+    not_ticket: "Archived: not a ticket",
   })[a.kind] ?? a.kind;
 
 // Latest triage run: what it changed (undo), what it suggests (accept /

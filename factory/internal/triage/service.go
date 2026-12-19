@@ -303,7 +303,7 @@ func apply(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID,
 		return err
 	case KindPriority:
 		return q.SetTaskPriority(ctx, store.SetTaskPriorityParams{ID: taskID, Priority: store.TaskPriority(a.Value)})
-	case KindDuplicate:
+	case KindDuplicate, KindNotTicket:
 		return q.SetTaskArchived(ctx, store.SetTaskArchivedParams{ID: taskID, Archived: true})
 	}
 	return fmt.Errorf("triage: unknown action %q", a.Kind)
@@ -335,7 +335,7 @@ func revert(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID
 			return nil
 		}
 		return q.SetTaskPriority(ctx, store.SetTaskPriorityParams{ID: taskID, Priority: store.TaskPriority(a.From)})
-	case KindDuplicate:
+	case KindDuplicate, KindNotTicket:
 		return q.SetTaskArchived(ctx, store.SetTaskArchivedParams{ID: taskID, Archived: false})
 	}
 	return nil

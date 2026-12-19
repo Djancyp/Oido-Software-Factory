@@ -30,6 +30,9 @@ const (
 
 	DupArchive = 0.9 // local tasks only; linked tasks are only flagged
 	DupSuggest = 0.6
+
+	NotTicketArchive = 0.1 // P(work item) at or below: archive (local tasks only)
+	NotTicketSuggest = 0.3 // below: suggest archiving
 )
 
 // Priority levels, least to most urgent; index = Score level.
@@ -104,6 +107,7 @@ const (
 	qStatusFit = "status_fits"
 	qPriority  = "priority"
 	qConcrete  = "concrete"
+	qWorkItem  = "work_item"
 )
 
 func qTag(id string) string { return "tag_" + id }
@@ -119,6 +123,15 @@ func BuildRequest(in Input) Request {
 			Type:         "score",
 			Instructions: "How urgent is the work `ticket` asks for?",
 			Criteria:     priorityCriteria,
+		},
+		// Is it a ticket at all? Vague tickets are; placeholders are not.
+		qWorkItem: {
+			Type:         "noul",
+			Instructions: "Is `ticket` a work item for the project?",
+			Criteria: map[string]string{
+				"true":  "It reports a problem, asks for a change or asks a question about the product, even if vaguely (\"crashes sometimes\", \"export?\")",
+				"false": "It is a placeholder, a test entry or a remark with nothing to do (\"asdf\", \"hello\", \"nice work\")",
+			},
 		},
 		// Companion Noul: a Score always picks a level, even for "test".
 		qConcrete: {

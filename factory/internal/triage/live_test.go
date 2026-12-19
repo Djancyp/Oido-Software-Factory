@@ -44,6 +44,7 @@ func TestLive(t *testing.T) {
 		tags     []string
 		priority string // expected top level, "" = don't check, "-" = none
 		dup      string
+		noise    bool // archived as not a work item
 	}
 	// A sure duplicate is archived and nothing else is applied (decide.go).
 	cases := []struct {
@@ -64,8 +65,9 @@ func TestLive(t *testing.T) {
 		{"Slow", "Page is slow", want{status: "Needs info"}},
 		{"Security: session cookie lacks Secure flag", "The sid cookie is sent over http on the staging domain; it should be Secure and HttpOnly.", want{tags: []string{"bug"}}},
 		{"Keyboard shortcut to create a task", "Pressing 'c' on the board could open the quick-add field.", want{tags: []string{"feature"}, priority: "low"}},
-		{"test", "", want{status: "Needs info", priority: "-"}},
-		{"this is cool", "", want{priority: "-"}},
+		{"test", "", want{noise: true}},
+		{"this is cool", "", want{noise: true}},
+		{"asdfgh", "", want{noise: true}},
 		{"Can't log in with Google since last update", "Google login redirects to /login again. Other providers work.", want{dup: "OSF-1"}},
 	}
 	dir := filepath.Join("testdata", "live")
@@ -113,6 +115,10 @@ func TestLive(t *testing.T) {
 				}
 			}
 			return false
+		}
+		check(has(KindNotTicket, "not a work item") == tc.want.noise, "not a ticket")
+		if tc.want.noise {
+			continue
 		}
 		if tc.want.status != "" {
 			check(has(KindStatus, tc.want.status), "status "+tc.want.status)

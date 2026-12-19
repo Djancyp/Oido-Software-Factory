@@ -26,8 +26,8 @@ export default async function SettingsPage({ params }) {
             Ticket triage
           </h2>
           <p className="text-sm text-muted-foreground">
-            New tasks, including imported GitHub issues, get a column, tags and a priority, and sure duplicates
-            are archived. Clear answers are applied (each run can be undone from the task); unsure ones show up
+            New tasks, including imported GitHub issues, get a column, tags and a priority, sure duplicates and
+            entries that aren't tickets at all ("test", "asdf") are archived. Clear answers are applied (each run can be undone from the task); unsure ones show up
             as suggestions. Triage only fills blanks: it never changes a priority you set, moves a task you
             started or removes a tag.
           </p>

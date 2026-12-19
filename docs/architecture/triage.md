@@ -20,6 +20,9 @@ Decided with the user (2026-12-19):
 - **Targets:** only columns and tags with a `triage_hint`.
 - **Imported issues:** fill blanks only. Labels are never removed.
 - **Duplicates:** archive when sure, otherwise flag.
+- **Not a ticket:** entries such as "test" or "asdf" are archived when sure, otherwise flagged. They
+  are archived, not deleted, so undo brings them back. Vague tickets such as "Slow" are kept and go
+  to "Needs info".
 
 Defaults taken where the user didn't answer:
 - A sure duplicate that is linked to a GitHub issue is **only flagged**. Archiving doesn't close the
@@ -66,6 +69,7 @@ the project board" or "GitHub issue in owner/repo".
 | `status_fits` | noul, columns embedded | Does `ticket` match the description of any column? (the companion Noul, because a Choice always picks one) |
 | `tag_<id>` | noul per hinted tag | Does `label.applies_to` describe `ticket`? |
 | `priority` | score, 4 situational levels (low…urgent) | How urgent is the work `ticket` asks for? |
+| `work_item` | noul | Is `ticket` a work item for the project? Vague tickets count; placeholders, test entries and remarks don't. |
 | `concrete` | noul, companion to `priority` | Does `ticket` describe a concrete problem or request? (A Score always picks a level: "test" came back 96% "low".) |
 | `dup_<id>` | noul per candidate, candidate embedded | Does `ticket` report the same problem or request as `existing_ticket`? |
 
@@ -73,6 +77,7 @@ the project board" or "GitHub issue in owner/repo".
 
 | Field | Applied when | Suggested when | Never |
 |---|---|---|---|
+| Not a ticket | P(work item) ≤ 0.1 and task not linked → archive, nothing else applied | P(work item) < 0.3 | — |
 | Duplicate | best P ≥ 0.9 and task not linked to an issue → archive, nothing else applied | P ≥ 0.6 | — |
 | Column | task in a `todo` column, P(choice) ≥ 0.8 and fit ≥ 0.7 | P ≥ 0.5 and fit ≥ 0.3 | `done` columns, or a task already started |
 | Tag | P ≥ 0.8 | P ≥ 0.5 | removing a tag |

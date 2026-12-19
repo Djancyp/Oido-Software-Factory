@@ -18,6 +18,7 @@ const (
 	KindTag       = "tag"
 	KindPriority  = "priority"
 	KindDuplicate = "duplicate"
+	KindNotTicket = "not_ticket" // archive: a placeholder, not a work item
 
 	StateApplied   = "applied"
 	StateUndone    = "undone"
@@ -66,7 +67,21 @@ func Decide(in Input, cur Current, ans map[string]Answer, dismissed map[string]b
 		}
 	}
 
-	// Duplicate first: an archived duplicate needs nothing else.
+	// Not a ticket at all: archive (or suggest it), nothing else.
+	work, err := noul(ans, qWorkItem)
+	if err != nil {
+		return nil, nil, err
+	}
+	if work < NotTicketSuggest {
+		a := Action{Kind: KindNotTicket, Value: "not a work item", P: 1 - work}
+		archive := work <= NotTicketArchive && !cur.Linked
+		if !dismissed[a.Key()] {
+			add(a, archive)
+			return applied, suggested, nil
+		}
+	}
+
+	// Duplicate next: an archived duplicate needs nothing else.
 	var best *Candidate
 	bestP := 0.0
 	for i, c := range in.Dups {
