@@ -42,15 +42,16 @@ func TestLive(t *testing.T) {
 	type want struct {
 		status   string // "" = no move expected
 		tags     []string
-		priority string // expected top level, "" = don't check
+		priority string // expected top level, "" = don't check, "-" = none
 		dup      string
 	}
+	// A sure duplicate is archived and nothing else is applied (decide.go).
 	cases := []struct {
 		title, desc string
 		want        want
 	}{
-		{"Google sign-in loops back to login", "Since 2.3, SSO with Google just bounces me back to the sign-in screen. No error shown.", want{tags: []string{"bug"}, dup: "OSF-1"}},
-		{"Export reports to CSV", "Please let us download reports as CSV files for Excel.", want{tags: []string{"feature"}, dup: "OSF-2"}},
+		{"Google sign-in loops back to login", "Since 2.3, SSO with Google just bounces me back to the sign-in screen. No error shown.", want{dup: "OSF-1"}},
+		{"Export reports to CSV", "Please let us download reports as CSV files for Excel.", want{dup: "OSF-2"}},
 		{"it doesn't work", "", want{status: "Needs info"}},
 		{"Production database is dropping writes", "Since 09:10 UTC every order insert fails with a constraint error; customers can't check out.", want{tags: []string{"bug"}, priority: "urgent"}},
 		{"Typo on pricing page", "'Anual' should be 'Annual' in the pricing table header.", want{tags: []string{"bug"}, priority: "low"}},
@@ -63,7 +64,9 @@ func TestLive(t *testing.T) {
 		{"Slow", "Page is slow", want{status: "Needs info"}},
 		{"Security: session cookie lacks Secure flag", "The sid cookie is sent over http on the staging domain; it should be Secure and HttpOnly.", want{tags: []string{"bug"}}},
 		{"Keyboard shortcut to create a task", "Pressing 'c' on the board could open the quick-add field.", want{tags: []string{"feature"}, priority: "low"}},
-		{"Can't log in with Google since last update", "Google login redirects to /login again. Other providers work.", want{tags: []string{"bug"}, dup: "OSF-1"}},
+		{"test", "", want{status: "Needs info", priority: "-"}},
+		{"this is cool", "", want{priority: "-"}},
+		{"Can't log in with Google since last update", "Google login redirects to /login again. Other providers work.", want{dup: "OSF-1"}},
 	}
 	dir := filepath.Join("testdata", "live")
 	os.MkdirAll(dir, 0o755)
@@ -117,7 +120,9 @@ func TestLive(t *testing.T) {
 		for _, tag := range tc.want.tags {
 			check(has(KindTag, tag), "tag "+tag)
 		}
-		if tc.want.priority != "" {
+		if tc.want.priority == "-" {
+			check(len(got[KindPriority]) == 0, "no priority")
+		} else if tc.want.priority != "" {
 			check(has(KindPriority, tc.want.priority), "priority "+tc.want.priority)
 		}
 		if tc.want.dup != "" {

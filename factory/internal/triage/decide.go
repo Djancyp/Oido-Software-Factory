@@ -123,6 +123,10 @@ func Decide(in Input, cur Current, ans map[string]Answer, dismissed map[string]b
 	}
 
 	if cur.Priority == "none" {
+		concrete, err := noul(ans, qConcrete)
+		if err != nil {
+			return nil, nil, err
+		}
 		s, ok := ans[qPriority]
 		if !ok || len(s.Probabilities) != len(priorityLevels) {
 			return nil, nil, fmt.Errorf("triage: no answer for %q", qPriority)
@@ -134,8 +138,9 @@ func Decide(in Input, cur Current, ans map[string]Answer, dismissed map[string]b
 				top, topP = i, p
 			}
 		}
-		if topP >= PrioritySuggest {
-			add(Action{Kind: KindPriority, Value: priorityLevels[top], From: cur.Priority, P: topP}, topP >= PriorityApply)
+		if concrete >= ConcreteNo && topP >= PrioritySuggest {
+			add(Action{Kind: KindPriority, Value: priorityLevels[top], From: cur.Priority, P: topP},
+				concrete >= ConcreteYes && topP >= PriorityApply)
 		}
 	}
 	return applied, suggested, nil

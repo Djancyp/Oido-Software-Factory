@@ -31,7 +31,7 @@ func TestDecide(t *testing.T) {
 		return map[string]Answer{
 			qStatus: choice("Needs info", 0.9), qStatusFit: n(0.9),
 			qTag("g-bug"): n(0.95), qDup("d1"): n(0.1),
-			qPriority: prio(0.05, 0.1, 0.8, 0.05),
+			qPriority: prio(0.05, 0.1, 0.8, 0.05), qConcrete: n(0.9),
 		}
 	}
 	kinds := func(as []Action) (s string) {
@@ -64,6 +64,12 @@ func TestDecide(t *testing.T) {
 		}, nil, "status=Needs info ", "tag=bug priority=low "},
 		{"dismissed stays dismissed", fresh, func(a map[string]Answer) { a[qStatus] = choice("Needs info", 0.6) },
 			map[string]bool{"status:s-info:Needs info": true}, "tag=bug priority=high ", ""},
+		{"placeholder ticket → no priority", fresh, func(a map[string]Answer) {
+			a[qConcrete] = n(0.1)
+			a[qPriority] = prio(0.96, 0.04, 0, 0)
+		}, nil, "status=Needs info tag=bug ", ""},
+		{"maybe concrete → priority suggested", fresh, func(a map[string]Answer) { a[qConcrete] = n(0.5) }, nil,
+			"status=Needs info tag=bug ", "priority=high "},
 		{"sure duplicate → archive only", fresh, func(a map[string]Answer) { a[qDup("d1")] = n(0.95) }, nil,
 			"duplicate=OSF-1 ", ""},
 		{"sure duplicate of a linked task → flag", Current{StatusID: "s-todo", StatusCategory: "todo", Priority: "none", TagIDs: map[string]bool{}, Linked: true},
@@ -100,7 +106,7 @@ func TestBuildRequest(t *testing.T) {
 		Tags:     []Option{{ID: "g", Name: "bug", Hint: "b"}},
 		Dups:     []Candidate{{ID: "d", Key: "OSF-1", Title: "Can't log in"}},
 	})
-	for _, id := range []string{qPriority, qStatus, qStatusFit, qTag("g"), qDup("d")} {
+	for _, id := range []string{qPriority, qConcrete, qStatus, qStatusFit, qTag("g"), qDup("d")} {
 		if _, ok := req.Questions[id]; !ok {
 			t.Errorf("missing question %s", id)
 		}

@@ -23,8 +23,10 @@ const (
 	TagApply   = 0.8
 	TagSuggest = 0.5
 
-	PriorityApply   = 0.6 // P(top level)
+	PriorityApply   = 0.6 // P(top level), and only if the ticket is concrete:
 	PrioritySuggest = 0.4
+	ConcreteYes     = 0.7 // P(ticket describes a concrete problem/request)
+	ConcreteNo      = 0.3
 
 	DupArchive = 0.9 // local tasks only; linked tasks are only flagged
 	DupSuggest = 0.6
@@ -101,6 +103,7 @@ const (
 	qStatus    = "status"
 	qStatusFit = "status_fits"
 	qPriority  = "priority"
+	qConcrete  = "concrete"
 )
 
 func qTag(id string) string { return "tag_" + id }
@@ -116,6 +119,15 @@ func BuildRequest(in Input) Request {
 			Type:         "score",
 			Instructions: "How urgent is the work `ticket` asks for?",
 			Criteria:     priorityCriteria,
+		},
+		// Companion Noul: a Score always picks a level, even for "test".
+		qConcrete: {
+			Type:         "noul",
+			Instructions: "Does `ticket` describe a concrete problem or request?",
+			Criteria: map[string]string{
+				"true":  "It says what is wrong or what is wanted, so someone could judge how urgent it is",
+				"false": "It is a placeholder, or too vague to tell what is wrong or wanted",
+			},
 		},
 	}
 	if len(in.Statuses) > 0 {

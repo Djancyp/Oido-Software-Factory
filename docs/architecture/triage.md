@@ -1,6 +1,6 @@
 # Ticket Triage — Design
 
-Status: **Accepted** (2026-12-19). Built: steps 1–3 and 5. Step 4 (live tuning) needs a TypeSafe key.
+Status: **Accepted** (2026-12-19). Built: steps 1–5.
 Builds on board.md (tasks, statuses, tags) and github-issues.md (imported issues, label sync).
 
 Goal: new tickets on a project board get sorted automatically, with a column, tags, a priority and
@@ -66,6 +66,7 @@ the project board" or "GitHub issue in owner/repo".
 | `status_fits` | noul, columns embedded | Does `ticket` match the description of any column? (the companion Noul, because a Choice always picks one) |
 | `tag_<id>` | noul per hinted tag | Does `label.applies_to` describe `ticket`? |
 | `priority` | score, 4 situational levels (low…urgent) | How urgent is the work `ticket` asks for? |
+| `concrete` | noul, companion to `priority` | Does `ticket` describe a concrete problem or request? (A Score always picks a level: "test" came back 96% "low".) |
 | `dup_<id>` | noul per candidate, candidate embedded | Does `ticket` report the same problem or request as `existing_ticket`? |
 
 ## Truth table (internal/triage/decide.go)
@@ -75,7 +76,7 @@ the project board" or "GitHub issue in owner/repo".
 | Duplicate | best P ≥ 0.9 and task not linked to an issue → archive, nothing else applied | P ≥ 0.6 | — |
 | Column | task in a `todo` column, P(choice) ≥ 0.8 and fit ≥ 0.7 | P ≥ 0.5 and fit ≥ 0.3 | `done` columns, or a task already started |
 | Tag | P ≥ 0.8 | P ≥ 0.5 | removing a tag |
-| Priority | priority is `none` and P(top level) ≥ 0.6 | P ≥ 0.4 | overriding a set priority |
+| Priority | priority is `none`, concrete ≥ 0.7 and P(top level) ≥ 0.6 | concrete ≥ 0.3 and P ≥ 0.4 | overriding a set priority, or a placeholder ticket |
 
 The priority rule reads the most likely level rather than the Score mean, because the mean hides
 two-peaked answers. A suggestion that was dismissed is never made again for that task.
@@ -203,6 +204,13 @@ Without `TRIAGE_KEY_FILE` the server answers 503 on writes, and `available` is f
 1. ✅ Migration 000004, key sealing (`seal.go`), key endpoints.
 2. ✅ Client, questions, decide, and their table test (`internal/triage/triage_test.go`).
 3. ✅ Worker, trigger, runs, accept/dismiss/undo, and the API flow test (`internal/api/triage_test.go`).
-4. Live probe: `TYPESAFE_API_KEY=… go test ./internal/triage -run TestLive -v` sends 15 synthetic
-   tickets, then the thresholds are re-checked.
+4. ✅ Live probe, run in the factory container: `go run ./cmd/triage-probe <project-id>`. It uses that
+   project's stored key, so the key never leaves the server, and sends 17 synthetic tickets. Payloads
+   go to the git-ignored `internal/triage/testdata/live/`.
+   - First run on jev-1.16.0, 2026-12-19: every column, tag, priority and duplicate answer pointed the
+     expected way.
+   - Real tickets such as "test" exposed a gap: they were given a priority. The fix was the `concrete`
+     companion Noul.
+   - The 0.7/0.3 and 0.8/0.5 starting thresholds were kept. Clear answers came in at 0.95 or above,
+     and unsure tags at 0.5–0.8 became suggestions.
 5. ✅ Storefront: key and hints in project settings, card badge, triage section in the task panel.
