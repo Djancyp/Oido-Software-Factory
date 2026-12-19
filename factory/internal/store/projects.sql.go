@@ -41,23 +41,49 @@ func (q *Queries) AllocateRepo(ctx context.Context, arg AllocateRepoParams) (int
 }
 
 const createProject = `-- name: CreateProject :one
-INSERT INTO projects (owner_id, name) VALUES ($1, $2) RETURNING id, owner_id, name, created_at, updated_at
+WITH p AS (
+    INSERT INTO projects (owner_id, name, key) VALUES ($1, $2, $3) RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number
+), s AS (
+    INSERT INTO board_statuses (project_id, name, color, category, position)
+    SELECT p.id, d.name, d.color, d.category::status_category, d.position
+    FROM p CROSS JOIN (VALUES
+        ('To do',       '#87909e', 'todo',   'a1'),
+        ('In progress', '#5b8def', 'active', 'a2'),
+        ('Review',      '#f59e0b', 'active', 'a3'),
+        ('Done',        '#22c55e', 'done',   'a4')
+    ) AS d(name, color, category, position)
+)
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM p
 `
 
 type CreateProjectParams struct {
 	OwnerID pgtype.UUID `json:"owner_id"`
 	Name    string      `json:"name"`
+	Key     string      `json:"key"`
 }
 
-func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error) {
-	row := q.db.QueryRow(ctx, createProject, arg.OwnerID, arg.Name)
-	var i Project
+type CreateProjectRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	OwnerID        pgtype.UUID        `json:"owner_id"`
+	Name           string             `json:"name"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Key            string             `json:"key"`
+	NextTaskNumber int32              `json:"next_task_number"`
+}
+
+// Seeds the default board workflow in the same statement (atomic, no tx).
+func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (CreateProjectRow, error) {
+	row := q.db.QueryRow(ctx, createProject, arg.OwnerID, arg.Name, arg.Key)
+	var i CreateProjectRow
 	err := row.Scan(
 		&i.ID,
 		&i.OwnerID,
 		&i.Name,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Key,
+		&i.NextTaskNumber,
 	)
 	return i, err
 }
@@ -80,7 +106,7 @@ func (q *Queries) DeleteProject(ctx context.Context, arg DeleteProjectParams) (i
 }
 
 const getProject = `-- name: GetProject :one
-SELECT id, owner_id, name, created_at, updated_at FROM projects WHERE id = $1 AND owner_id = $2
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM projects WHERE id = $1 AND owner_id = $2
 `
 
 type GetProjectParams struct {
@@ -97,13 +123,16 @@ func (q *Queries) GetProject(ctx context.Context, arg GetProjectParams) (Project
 		&i.Name,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Key,
+		&i.NextTaskNumber,
 	)
 	return i, err
 }
 
 const listProjectRepos = `-- name: ListProjectRepos :many
 SELECT ir.repo_id, ir.full_name, ir.private, ir.installation_id,
-       ir.description, ir.stargazers_count, ir.forks_count, ir.language, ir.languages
+       ir.description, ir.stargazers_count, ir.forks_count, ir.language, ir.languages,
+       pr.issues_sync, pr.issues_synced_at, pr.issues_sync_error
 FROM project_repos pr
 JOIN projects p ON p.id = pr.project_id
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
@@ -117,15 +146,18 @@ type ListProjectReposParams struct {
 }
 
 type ListProjectReposRow struct {
-	RepoID          int64           `json:"repo_id"`
-	FullName        string          `json:"full_name"`
-	Private         bool            `json:"private"`
-	InstallationID  int64           `json:"installation_id"`
-	Description     pgtype.Text     `json:"description"`
-	StargazersCount int32           `json:"stargazers_count"`
-	ForksCount      int32           `json:"forks_count"`
-	Language        pgtype.Text     `json:"language"`
-	Languages       json.RawMessage `json:"languages"`
+	RepoID          int64              `json:"repo_id"`
+	FullName        string             `json:"full_name"`
+	Private         bool               `json:"private"`
+	InstallationID  int64              `json:"installation_id"`
+	Description     pgtype.Text        `json:"description"`
+	StargazersCount int32              `json:"stargazers_count"`
+	ForksCount      int32              `json:"forks_count"`
+	Language        pgtype.Text        `json:"language"`
+	Languages       json.RawMessage    `json:"languages"`
+	IssuesSync      bool               `json:"issues_sync"`
+	IssuesSyncedAt  pgtype.Timestamptz `json:"issues_synced_at"`
+	IssuesSyncError pgtype.Text        `json:"issues_sync_error"`
 }
 
 func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposParams) ([]ListProjectReposRow, error) {
@@ -147,6 +179,9 @@ func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposPara
 			&i.ForksCount,
 			&i.Language,
 			&i.Languages,
+			&i.IssuesSync,
+			&i.IssuesSyncedAt,
+			&i.IssuesSyncError,
 		); err != nil {
 			return nil, err
 		}
@@ -160,7 +195,7 @@ func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposPara
 
 const listProjects = `-- name: ListProjects :many
 
-SELECT id, owner_id, name, created_at, updated_at FROM projects WHERE owner_id = $1 ORDER BY created_at DESC
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM projects WHERE owner_id = $1 ORDER BY created_at DESC
 `
 
 // Every query is scoped by owner_id: a project of another user is "not found".
@@ -179,6 +214,8 @@ func (q *Queries) ListProjects(ctx context.Context, ownerID pgtype.UUID) ([]Proj
 			&i.Name,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Key,
+			&i.NextTaskNumber,
 		); err != nil {
 			return nil, err
 		}
@@ -193,7 +230,7 @@ func (q *Queries) ListProjects(ctx context.Context, ownerID pgtype.UUID) ([]Proj
 const renameProject = `-- name: RenameProject :one
 UPDATE projects SET name = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
-RETURNING id, owner_id, name, created_at, updated_at
+RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number
 `
 
 type RenameProjectParams struct {
@@ -211,6 +248,8 @@ func (q *Queries) RenameProject(ctx context.Context, arg RenameProjectParams) (P
 		&i.Name,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Key,
+		&i.NextTaskNumber,
 	)
 	return i, err
 }

@@ -1,0 +1,176 @@
+package syncer
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	amqp "github.com/rabbitmq/amqp091-go"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
+)
+
+// RabbitMQ topology owned by factory (ADR-I01). The gateway publishes to
+// exchange "github" with routing key "<event>.<action>".
+const (
+	Exchange    = "github"
+	Queue       = "factory.github"
+	RetryQueue  = "factory.github.retry"  // TTL, then dead-letters back to Queue
+	ParkedQueue = "factory.github.parked" // gave up; inspect in the management UI
+	MaxAttempts = 10
+)
+
+// RetryDelay is how long a failed event waits before the next attempt.
+var RetryDelay = 30 * time.Second
+
+// Consume processes issue/label events until ctx ends, redialling on any
+// connection loss.
+func (s *Syncer) Consume(ctx context.Context, url string) {
+	for ctx.Err() == nil {
+		if err := s.consume(ctx, url); err != nil && ctx.Err() == nil {
+			slog.Warn("github events consumer stopped; reconnecting", "err", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}
+}
+
+// Declare sets up exchange, queues and bindings (idempotent).
+func Declare(ch *amqp.Channel) error {
+	if err := ch.ExchangeDeclare(Exchange, "topic", true, false, false, false, nil); err != nil {
+		return err
+	}
+	if _, err := ch.QueueDeclare(Queue, true, false, false, false, amqp.Table{
+		"x-dead-letter-exchange":    "",
+		"x-dead-letter-routing-key": RetryQueue,
+	}); err != nil {
+		return err
+	}
+	if _, err := ch.QueueDeclare(RetryQueue, true, false, false, false, amqp.Table{
+		"x-message-ttl":             RetryDelay.Milliseconds(),
+		"x-dead-letter-exchange":    "",
+		"x-dead-letter-routing-key": Queue,
+	}); err != nil {
+		return err
+	}
+	if _, err := ch.QueueDeclare(ParkedQueue, true, false, false, false, nil); err != nil {
+		return err
+	}
+	for _, key := range []string{"issues.*", "label.*"} {
+		if err := ch.QueueBind(Queue, key, Exchange, false, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) consume(ctx context.Context, url string) error {
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		return err
+	}
+	if err := Declare(ch); err != nil {
+		return err
+	}
+	if err := ch.Qos(10, 0, false); err != nil {
+		return err
+	}
+	msgs, err := ch.ConsumeWithContext(ctx, Queue, "factory-sync", false, false, false, false, nil)
+	if err != nil {
+		return err
+	}
+	slog.Info("github events consumer started", "queue", Queue)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case d, ok := <-msgs:
+			if !ok {
+				return fmt.Errorf("delivery channel closed")
+			}
+			if err := s.settle(ch, d, s.HandleEvent(ctx, d.RoutingKey, d.Body)); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// settle acks, retries (nack → retry queue) or parks a delivery.
+func (s *Syncer) settle(ch *amqp.Channel, d amqp.Delivery, err error) error {
+	if err == nil {
+		return d.Ack(false)
+	}
+	attempts := deaths(d) + 1
+	slog.Warn("github event failed", "key", d.RoutingKey, "delivery", d.MessageId, "attempt", attempts, "err", err)
+	if attempts < MaxAttempts {
+		return d.Nack(false, false)
+	}
+	h := amqp.Table{}
+	for k, v := range d.Headers {
+		h[k] = v
+	}
+	h["x-last-error"] = err.Error()
+	h["x-routing-key"] = d.RoutingKey
+	if perr := ch.PublishWithContext(context.Background(), "", ParkedQueue, false, false, amqp.Publishing{
+		ContentType: d.ContentType, MessageId: d.MessageId, Type: d.Type, Headers: h, Body: d.Body,
+		DeliveryMode: amqp.Persistent,
+	}); perr != nil {
+		return d.Nack(false, false) // keep retrying rather than lose it
+	}
+	return d.Ack(false)
+}
+
+// deaths counts how often this message was dead-lettered out of Queue.
+func deaths(d amqp.Delivery) int {
+	xs, _ := d.Headers["x-death"].([]any)
+	for _, x := range xs {
+		if t, ok := x.(amqp.Table); ok && t["queue"] == Queue {
+			if n, ok := t["count"].(int64); ok {
+				return int(n)
+			}
+		}
+	}
+	return 0
+}
+
+// HandleEvent applies one webhook payload. Exported for tests.
+func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte) error {
+	event, action, _ := strings.Cut(routingKey, ".")
+	var p struct {
+		Issue      *github.Issue `json:"issue"`
+		Repository struct {
+			ID int64 `json:"id"`
+		} `json:"repository"`
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		slog.Warn("github event: bad JSON, dropped", "key", routingKey, "err", err)
+		return nil // retrying won't fix it
+	}
+	switch event {
+	case "issues":
+		if p.Issue == nil {
+			return nil
+		}
+		return s.ApplyIssue(ctx, p.Repository.ID, *p.Issue, action)
+	case "label":
+		// renamed/recoloured/deleted label: issues aren't re-sent, so
+		// reconcile the repo (cheap; merge handles the rename as remove+add)
+		if action == "edited" || action == "deleted" {
+			if err := s.Q.RequestReconcile(ctx, p.Repository.ID); err != nil {
+				return err
+			}
+			s.Kick()
+		}
+	}
+	return nil
+}

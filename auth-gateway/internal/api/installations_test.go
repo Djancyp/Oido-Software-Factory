@@ -137,7 +137,7 @@ func TestInstallationSync(t *testing.T) {
 
 	// 2. factory allocates repo1 (raw insert; factory tables share the DB).
 	var proj string
-	if err := pool.QueryRow(ctx, "INSERT INTO projects (owner_id, name) VALUES ($1, 'p') RETURNING id::text", uid).Scan(&proj); err != nil {
+	if err := pool.QueryRow(ctx, "INSERT INTO projects (owner_id, name, key) VALUES ($1, 'p', 'PP') RETURNING id::text", uid).Scan(&proj); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, "INSERT INTO project_repos (project_id, installation_id, github_repo_id) VALUES ($1, $2, $3)", proj, instA, repo1); err != nil {

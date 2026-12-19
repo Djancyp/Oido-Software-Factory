@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/oauth2/endpoints"
 
 	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/api"
+	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/events"
 	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/session"
 	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/store"
 )
@@ -75,6 +77,26 @@ func run() error {
 	if gw.App, err = loadGitHubApp(); err != nil {
 		return err
 	}
+	// Issue sync (docs/architecture/github-issues.md): webhook events go to
+	// RabbitMQ, and factory mints installation tokens on the internal port.
+	if url := os.Getenv("AMQP_URL"); url != "" && gw.App != nil {
+		gw.Events = &events.Publisher{URL: url}
+		defer gw.Events.Close()
+	}
+	var internalSrv *http.Server
+	if gw.App != nil {
+		secret, err := loadInternalSecret()
+		if err != nil {
+			return err
+		}
+		if secret != nil {
+			internalSrv = &http.Server{
+				Addr:              ":" + envOr("INTERNAL_PORT", "8081"), // no Traefik router: Docker network only
+				Handler:           gw.InternalRoutes(secret),
+				ReadHeaderTimeout: 5 * time.Second,
+			}
+		}
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/", gw.Routes())
@@ -88,11 +110,17 @@ func run() error {
 
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		slog.Info("auth-gateway listening", "addr", addr)
 		errCh <- srv.ListenAndServe()
 	}()
+	if internalSrv != nil {
+		go func() {
+			slog.Info("auth-gateway internal API listening", "addr", internalSrv.Addr)
+			errCh <- internalSrv.ListenAndServe()
+		}()
+	}
 
 	select {
 	case err := <-errCh:
@@ -105,7 +133,29 @@ func run() error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if internalSrv != nil {
+		internalSrv.Shutdown(shutdownCtx)
+	}
 	return srv.Shutdown(shutdownCtx)
+}
+
+// loadInternalSecret reads the shared secret for the internal API. Unset →
+// internal API off (factory can't sync issues); set but weak → startup error.
+func loadInternalSecret() ([]byte, error) {
+	file := os.Getenv("INTERNAL_TOKEN_FILE")
+	if file == "" {
+		slog.Warn("INTERNAL_TOKEN_FILE not set: internal API (installation tokens for factory) disabled")
+		return nil, nil
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("INTERNAL_TOKEN_FILE: %w", err)
+	}
+	secret := bytes.TrimSpace(b)
+	if len(secret) < 32 {
+		return nil, errors.New("INTERNAL_TOKEN_FILE: secret must be at least 32 characters (openssl rand -hex 32)")
+	}
+	return secret, nil
 }
 
 func envOr(key, def string) string {

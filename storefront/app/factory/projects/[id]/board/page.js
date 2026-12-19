@@ -1,15 +1,38 @@
+import { notFound, redirect } from "next/navigation";
+
+import { Board } from "@/components/factory/board/board";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { factory } from "@/lib/auth";
 
 export const metadata = { title: "Project Board | Oido Software Factory" };
 
-// Placeholder until the Project Board page is built.
-export default function Page() {
+export default async function BoardPage({ params, searchParams }) {
+  const [{ id }, sp] = await Promise.all([params, searchParams]);
+  const base = `/projects/${encodeURIComponent(id)}`;
+  const taskRef = typeof sp.task === "string" ? sp.task : null;
+  const [{ status, data }, task, proj] = await Promise.all([
+    factory(`${base}/board${sp.archived === "1" ? "?archived=1" : ""}`),
+    // detail sheet (?task=OSF-42): full task incl. description; 404 → sheet shows "not found"
+    taskRef ? factory(`${base}/tasks/${encodeURIComponent(taskRef)}`) : null,
+    factory(base), // repos: which sync issues (for "Create issue in…")
+  ]);
+  if (status === 401) redirect("/");
+  if (status === 404) notFound();
+  if (status === 409) {
+    return (
+      <Empty className="mx-auto w-full max-w-4xl border">
+        <EmptyHeader>
+          <EmptyTitle>This board is too large to show</EmptyTitle>
+          <EmptyDescription>It has more than 5,000 open tasks. Archive or delete some to continue.</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  }
   return (
-    <Empty className="mx-auto w-full max-w-4xl border">
-      <EmptyHeader>
-        <EmptyTitle>Project Board</EmptyTitle>
-        <EmptyDescription>Coming soon.</EmptyDescription>
-      </EmptyHeader>
-    </Empty>
+    <Board
+      board={data}
+      syncedRepos={(proj.status === 200 ? proj.data.repos : []).filter((r) => r.issues_sync).map((r) => ({ id: r.repo_id, name: r.full_name }))}
+      openTask={task && (task.status === 200 ? task.data : { notFound: taskRef })}
+    />
   );
 }

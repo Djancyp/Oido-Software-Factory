@@ -16,12 +16,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/syncer"
 )
 
 type Server struct {
-	Q *store.Queries
+	Q    *store.Queries
+	DB   *pgxpool.Pool  // for transactions
+	Sync *syncer.Syncer // nil → issue sync endpoints answer 503
 }
 
 func (s *Server) Routes() http.Handler {
@@ -34,6 +39,8 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("DELETE /projects/{id}", requireUser(s.deleteProject))
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.allocateRepo))
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
+	s.boardRoutes(mux)
+	s.syncRoutes(mux)
 	// forwardAuth always checks with GET, so cross-origin writes are
 	// rejected here, not by the gateway.
 	return http.NewCrossOriginProtection().Handler(mux)
@@ -77,7 +84,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.Q.CreateProject(r.Context(), store.CreateProjectParams{OwnerID: userID(r.Context()), Name: name})
+	p, err := s.Q.CreateProject(r.Context(), store.CreateProjectParams{OwnerID: userID(r.Context()), Name: name, Key: board.ProjectKey(name)})
 	if s.writeErr(w, r, err) {
 		return
 	}

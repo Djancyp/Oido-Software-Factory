@@ -3,7 +3,8 @@
 import { refresh, revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { factory } from "@/lib/auth";
+import { factory, updateSettings } from "@/lib/auth";
+import themes from "@/lib/themes.json";
 
 // Each action is a public POST endpoint: factory() re-verifies the session and
 // the factory service scopes every query to that user, so ids from the form
@@ -48,4 +49,36 @@ export async function removeRepo(formData) {
   const { status } = await factory(`/projects/${id}/repos/${seg(formData.get("repo_id"))}`, { method: "DELETE" });
   signedOut(status);
   refresh();
+}
+
+const themeSlugs = new Set(["system", ...themes.map((t) => t.slug)]);
+
+export async function setTheme(theme) {
+  if (!themeSlugs.has(theme)) return { error: "Unknown theme." };
+  const status = await updateSettings({ theme });
+  signedOut(status);
+  if (status !== 200) return { error: "Couldn't save the theme." };
+  revalidatePath("/factory", "layout"); // theme lives on the layout
+  return { error: null };
+}
+
+// GitHub issue sync (docs/architecture/github-issues.md). Return { error }.
+export async function setIssuesSync(projectId, repoId, on) {
+  const { status, data } = await factory(`/projects/${seg(projectId)}/repos/${seg(repoId)}`, {
+    method: "PATCH",
+    body: { issues_sync: Boolean(on) },
+  });
+  signedOut(status);
+  refresh();
+  if (status === 202 || status === 204) return { error: null };
+  if (status === 409) return { error: "Another project already syncs this repository's issues." };
+  if (status === 503) return { error: "Issue sync isn't set up on this server." };
+  return { error: typeof data === "string" && data ? data : "Couldn't change issue sync." };
+}
+
+export async function resyncRepo(projectId, repoId) {
+  const { status } = await factory(`/projects/${seg(projectId)}/repos/${seg(repoId)}/resync`, { method: "POST" });
+  signedOut(status);
+  refresh();
+  return status === 202 ? { error: null } : { error: "Couldn't start a resync. Is issue sync on?" };
 }

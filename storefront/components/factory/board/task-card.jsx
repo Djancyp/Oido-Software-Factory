@@ -1,0 +1,194 @@
+"use client";
+
+import { useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { ArchiveIcon, CalendarIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, TriangleAlertIcon } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { cn } from "cn";
+
+import { isOverdue } from "./model";
+
+export const PRIORITY = {
+  urgent: { label: "Urgent", className: "text-destructive" },
+  high: { label: "High", className: "text-orange-500" },
+  normal: { label: "Normal", className: "text-blue-500" },
+  low: { label: "Low", className: "text-muted-foreground" },
+};
+
+const fmtDate = (d) =>
+  new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+
+const fmtEstimate = (m) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`);
+
+// owner/repo#12 with a warning when the last push to GitHub failed. Not a
+// link on the card (the card itself is the click/drag target); the panel links.
+export function IssueRef({ github }) {
+  return (
+    <span className={cn("inline-flex items-center gap-1", github.push_error && "text-destructive")}>
+      {github.push_error ? <TriangleAlertIcon className="size-3" aria-hidden /> : <CircleDotIcon className="size-3" aria-hidden />}
+      <span>
+        <span className="sr-only">GitHub issue </span>
+        {github.repo.split("/")[1]}#{github.number}
+        {github.push_error && <span className="sr-only"> (not synced: {github.push_error})</span>}
+      </span>
+    </span>
+  );
+}
+
+export function TaskKey({ projectKey, number }) {
+  return <span className="font-mono text-xs text-muted-foreground">{number ? `${projectKey}-${number}` : "…"}</span>;
+}
+
+// Presentational card; SortableTaskCard adds drag behaviour, DragOverlay uses it bare.
+export function TaskCard({ task, github, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
+  const pending = task.id.startsWith("tmp-");
+  const prio = PRIORITY[task.priority];
+  const overdue = isOverdue(task);
+  const taskTags = (task.tag_ids ?? []).map((id) => tags[id]).filter(Boolean);
+
+  return (
+    <div
+      className={cn(
+        "group/task flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm text-card-foreground shadow-xs outline-none",
+        "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+        overlay && "rotate-1 cursor-grabbing shadow-lg",
+        pending && "opacity-60",
+        className,
+      )}
+      {...props}
+    >
+      <div className="flex items-start gap-2">
+        <p className={cn("min-w-0 flex-1 break-words", task.completed_at && "text-muted-foreground line-through")}>
+          {task.title}
+        </p>
+        {!overlay && !pending && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="-mt-0.5 -mr-1 opacity-0 group-hover/task:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100"
+                />
+              }
+              aria-label={`Actions for ${task.title}`}
+              onPointerDown={(e) => e.stopPropagation()} // don't start a drag
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <EllipsisIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-44">
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>Move to</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>Status</DropdownMenuLabel>
+                    {statuses.map((s) => (
+                      <DropdownMenuItem key={s.id} disabled={s.id === task.status_id} onClick={() => onMove(s.id)}>
+                        <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} aria-hidden />
+                        {s.name}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={onArchive}>
+                <ArchiveIcon />
+                Archive
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+
+      {taskTags.length > 0 && (
+        <ul className="flex flex-wrap gap-1" aria-label="Tags">
+          {taskTags.map((t) => (
+            <li key={t.id}>
+              <Badge variant="outline">
+                <span className="size-1.5 rounded-full" style={{ backgroundColor: t.color }} aria-hidden />
+                {t.name}
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <TaskKey projectKey={projectKey} number={task.number} />
+        {github && <IssueRef github={github} />}
+        {prio && (
+          <span className={cn("inline-flex items-center gap-1", prio.className)}>
+            <FlagIcon className="size-3" aria-hidden />
+            {prio.label}
+          </span>
+        )}
+        {task.due_at && (
+          <span className={cn("inline-flex items-center gap-1", overdue && "font-medium text-destructive")}>
+            <CalendarIcon className="size-3" aria-hidden />
+            <span>
+              {overdue && <span className="sr-only">Overdue, </span>}
+              Due {fmtDate(task.due_at)}
+            </span>
+          </span>
+        )}
+        {task.estimate_min && (
+          <span className="inline-flex items-center gap-1">
+            <ClockIcon className="size-3" aria-hidden />
+            <span>
+              <span className="sr-only">Estimate </span>
+              {fmtEstimate(task.estimate_min)}
+            </span>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function SortableTaskCard({ task, ...props }) {
+  const pending = task.id.startsWith("tmp-");
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: task.id,
+    data: { type: "task" },
+    disabled: pending,
+  });
+  return (
+    <li ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform), transition }}>
+      <TaskCard
+        task={task}
+        className={cn("cursor-grab touch-manipulation", isDragging && "opacity-40")}
+        {...attributes}
+        {...listeners}
+        // click (a drag needs 5px of movement first) or Enter opens; space picks up
+        onClick={props.onOpen}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.defaultPrevented && e.target === e.currentTarget) {
+            e.preventDefault();
+            props.onOpen?.();
+            return;
+          }
+          listeners?.onKeyDown?.(e);
+        }}
+        aria-roledescription="Draggable task"
+        aria-label={`${task.number ? `${props.projectKey}-${task.number}: ` : ""}${task.title}`}
+        {...props}
+      />
+    </li>
+  );
+}

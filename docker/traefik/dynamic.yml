@@ -6,3 +6,17 @@ tls:
       defaultCertificate:
         certFile: /certs/local.pem
         keyFile: /certs/local-key.pem
+
+# Per-client-IP token bucket on every websecure request (entrypoint-wide, see
+# compose). Refills `average` per `period`, holds up to `burst`; over → 429 +
+# Retry-After. Sized for Next dev (one page load ≈ dozens of asset requests).
+# Keyed on the TCP peer: put Traefik behind a proxy/CDN → set
+# sourceCriterion.ipStrategy.depth, or every client shares one bucket.
+# ponytail: in-memory per Traefik instance; add `redis:` when running >1 replica.
+http:
+  middlewares:
+    ratelimit:
+      rateLimit:
+        average: 100
+        period: 1s
+        burst: 200

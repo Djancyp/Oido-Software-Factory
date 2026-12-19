@@ -8,11 +8,13 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/oauth2"
 
+	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/events"
 	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/session"
 	"github.com/Djancyp/Oido-Software-Factory/auth-gateway/internal/store"
 )
@@ -26,7 +28,8 @@ type Server struct {
 	OAuth     *oauth2.Config // GitHub App client id/secret, callback URL
 	GitHubAPI string         // https://api.github.com
 	HTTP      *http.Client
-	App       *GitHubApp // nil → installs, webhook, /me/installations not served
+	App       *GitHubApp        // nil → installs, webhook, /me/installations not served
+	Events    *events.Publisher // nil → issues/label webhooks dropped (sync off)
 }
 
 func (s *Server) Routes() http.Handler {
@@ -35,6 +38,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /auth/github/callback", s.githubCallback)
 	mux.HandleFunc("POST /auth/logout", s.logout)
 	mux.Handle("GET /me", s.requireSession(s.me))
+	mux.Handle("GET /me/settings", s.requireSession(s.settings))
+	mux.Handle("PATCH /me/settings", s.requireSession(s.updateSettings))
 	// Traefik forwardAuth target for other services: 2xx + X-User-Id, else 401.
 	// Traefik always calls it with GET, so services must do their own CSRF check.
 	mux.Handle("GET /auth/verify", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +99,43 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		"id": me.ID, "name": me.Name, "email": me.Email,
 		"avatar_url": me.AvatarUrl, "github_login": me.GithubLogin,
 	})
+}
+
+// Theme slugs are owned by the storefront; the gateway only checks their shape
+// (the DB CHECK mirrors this).
+var themeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
+func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
+	st, err := s.Q.GetUserSettings(r.Context(), userID(r.Context()))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, map[string]any{"theme": st.Theme})
+}
+
+func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Theme *string `json:"theme"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	arg := store.UpdateUserSettingsParams{UserID: userID(r.Context())}
+	if body.Theme != nil {
+		if !themeRe.MatchString(*body.Theme) {
+			http.Error(w, "invalid theme", http.StatusBadRequest)
+			return
+		}
+		arg.Theme = pgtype.Text{String: *body.Theme, Valid: true}
+	}
+	st, err := s.Q.UpdateUserSettings(r.Context(), arg)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, map[string]any{"theme": st.Theme})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {

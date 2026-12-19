@@ -50,3 +50,7 @@ FROM installation_repos ir
 JOIN user_installations ui ON ui.installation_id = ir.installation_id
 WHERE ui.user_id = $1
 ORDER BY ir.full_name;
+
+
+-- name: InstallationActive :one
+SELECT EXISTS (SELECT 1 FROM github_installations WHERE id = $1 AND suspended_at IS NULL);

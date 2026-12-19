@@ -1,0 +1,423 @@
+"use client";
+
+import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
+  CheckIcon,
+  CircleDotIcon,
+  ExternalLinkIcon,
+  PlusIcon,
+  Trash2Icon,
+  TriangleAlertIcon,
+  XIcon,
+} from "lucide-react";
+import { useState, useTransition } from "react";
+
+import {
+  createIssue,
+  createTagOnTask,
+  deleteTask,
+  setTaskTag,
+  updateTask,
+} from "@/app/factory/projects/[id]/board/actions";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Textarea } from "@/components/ui/textarea";
+
+import { PRIORITY } from "./task-card";
+
+export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#87909e"];
+
+// Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
+// there is no Save button; the server answer replaces the shown values via
+// refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
+export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, onMove, onClose }) {
+  return (
+    <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
+      <SheetContent side="right" className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
+        {task?.notFound ? (
+          <SheetHeader>
+            <SheetTitle>Task not found</SheetTitle>
+            <SheetDescription>{task.notFound} doesn&apos;t exist in this project, or it was deleted.</SheetDescription>
+          </SheetHeader>
+        ) : (
+          task && (
+            <TaskForm
+              key={task.id} // not updated_at: a remount would drop text typed while another field saves
+              task={task}
+              projectId={projectId}
+              projectKey={projectKey}
+              statuses={statuses}
+              tags={tags}
+              syncedRepos={syncedRepos}
+              onMove={onMove}
+              onClose={onClose}
+            />
+          )
+        )}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, onMove, onClose }) {
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState(null);
+  const run = (fn) =>
+    startTransition(async () => {
+      setError(null);
+      const res = await fn();
+      if (res?.error) setError(res.error);
+    });
+  const save = (field, value) => {
+    if ((task[field] ?? null) === value) return;
+    run(() => updateTask(projectId, task.id, { [field]: value }));
+  };
+
+  const key = `${projectKey}-${task.number}`;
+  const tagIds = new Set(task.tag_ids);
+  const archived = Boolean(task.archived_at);
+  const gh = task.github;
+
+  return (
+    <>
+      <SheetHeader className="border-b pr-12">
+        <SheetDescription className="font-mono">
+          {key}
+          {archived && " · archived"}
+          {pending && " · saving…"}
+        </SheetDescription>
+        <SheetTitle className="sr-only">{task.title}</SheetTitle>
+        <Input
+          aria-label="Title"
+          defaultValue={task.title}
+          maxLength={gh ? 256 : 500}
+          required
+          className="h-auto border-transparent px-1 text-lg font-semibold shadow-none hover:border-input"
+          onBlur={(e) => {
+            const v = e.currentTarget.value.trim();
+            if (v) save("title", v);
+            else e.currentTarget.value = task.title;
+          }}
+          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+        />
+      </SheetHeader>
+
+      <FieldGroup className="gap-5 p-4">
+        {error && <FieldError role="alert">{error}</FieldError>}
+
+        <div className="grid grid-cols-2 gap-4">
+          <Field>
+            <FieldLabel htmlFor="task-status">Status</FieldLabel>
+            <NativeSelect
+              id="task-status"
+              className="w-full"
+              value={task.status_id}
+              onChange={(e) => onMove(e.currentTarget.value)} // board appends it to that column
+            >
+              {statuses.map((s) => (
+                <NativeSelectOption key={s.id} value={s.id}>
+                  {s.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="task-priority">Priority</FieldLabel>
+            <NativeSelect
+              id="task-priority"
+              className="w-full"
+              value={task.priority}
+              onChange={(e) => save("priority", e.currentTarget.value)}
+            >
+              {Object.entries(PRIORITY).map(([v, p]) => (
+                <NativeSelectOption key={v} value={v}>
+                  {p.label}
+                </NativeSelectOption>
+              ))}
+              <NativeSelectOption value="none">No priority</NativeSelectOption>
+            </NativeSelect>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="task-start">Start date</FieldLabel>
+            <Input
+              id="task-start"
+              type="date"
+              defaultValue={task.start_at ?? ""}
+              max={task.due_at ?? undefined}
+              onBlur={(e) => save("start_at", e.currentTarget.value || null)}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="task-due">Due date</FieldLabel>
+            <Input
+              id="task-due"
+              type="date"
+              defaultValue={task.due_at ?? ""}
+              min={task.start_at ?? undefined}
+              onBlur={(e) => save("due_at", e.currentTarget.value || null)}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="task-estimate">Estimate (minutes)</FieldLabel>
+            <Input
+              id="task-estimate"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              step={5}
+              defaultValue={task.estimate_min ?? ""}
+              onBlur={(e) => {
+                const n = parseInt(e.currentTarget.value, 10);
+                save("estimate_min", n > 0 ? n : null);
+              }}
+            />
+          </Field>
+        </div>
+
+        <Field>
+          <FieldLabel id="task-tags-label">Tags</FieldLabel>
+          <div className="flex flex-wrap items-center gap-1.5" aria-labelledby="task-tags-label" role="group">
+            {tags
+              .filter((t) => tagIds.has(t.id))
+              .map((t) => (
+                <Badge key={t.id} variant="outline" className="h-6 pr-0.5">
+                  <span className="size-1.5 rounded-full" style={{ backgroundColor: t.color }} aria-hidden />
+                  {t.name}
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    className="size-4"
+                    aria-label={`Remove tag ${t.name}`}
+                    onClick={() => run(() => setTaskTag(projectId, task.id, t.id, false))}
+                  >
+                    <XIcon />
+                  </Button>
+                </Badge>
+              ))}
+            <TagPicker
+              tags={tags}
+              selected={tagIds}
+              onToggle={(t, on) => run(() => setTaskTag(projectId, task.id, t.id, on))}
+              onCreate={(name, color) => run(() => createTagOnTask(projectId, task.id, name, color))}
+            />
+          </div>
+        </Field>
+
+        <GitHubSection
+          github={gh}
+          repos={syncedRepos}
+          disabled={pending || archived}
+          onCreate={(repoId) => run(() => createIssue(projectId, task.id, repoId))}
+        />
+
+        <Field>
+          <FieldLabel htmlFor="task-description">Description</FieldLabel>
+          <Textarea
+            id="task-description"
+            defaultValue={task.description}
+            maxLength={gh ? 65536 : 100000}
+            rows={10}
+            placeholder="Add details, acceptance criteria, links… (Markdown)"
+            className="min-h-40 font-mono text-sm"
+            onBlur={(e) => save("description", e.currentTarget.value)}
+          />
+        </Field>
+      </FieldGroup>
+
+      <SheetFooter className="mt-auto flex-row justify-between border-t">
+        <Button
+          variant="outline"
+          disabled={pending}
+          onClick={() => run(() => updateTask(projectId, task.id, { archived: !archived }))}
+        >
+          {archived ? <ArchiveRestoreIcon data-icon="inline-start" /> : <ArchiveIcon data-icon="inline-start" />}
+          {archived ? "Restore" : "Archive"}
+        </Button>
+        <DeleteButton
+          disabled={pending || Boolean(gh)}
+          disabledReason={gh && "Linked to a GitHub issue: archive it, or close the issue."}
+          label={key}
+          onConfirm={() =>
+            run(async () => {
+              const res = await deleteTask(projectId, task.id);
+              if (!res?.error) onClose();
+              return res;
+            })
+          }
+        />
+      </SheetFooter>
+    </>
+  );
+}
+
+// Two-step delete inside the sheet: no modal on top of a modal.
+function DeleteButton({ label, disabled, disabledReason, onConfirm }) {
+  const [armed, setArmed] = useState(false);
+  if (!armed) {
+    return (
+      <div className="flex items-center gap-2">
+        {disabledReason && <span className="text-xs text-muted-foreground">{disabledReason}</span>}
+        <Button variant="ghost" className="text-destructive" disabled={disabled} onClick={() => setArmed(true)}>
+          <Trash2Icon data-icon="inline-start" />
+          Delete
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center gap-2" role="group" aria-label={`Confirm deleting ${label}`}>
+      <span className="text-sm text-muted-foreground">Delete permanently?</span>
+      <Button variant="ghost" onClick={() => setArmed(false)}>
+        Cancel
+      </Button>
+      <Button variant="destructive" disabled={disabled} onClick={onConfirm} autoFocus>
+        Delete {label}
+      </Button>
+    </div>
+  );
+}
+
+function TagPicker({ tags, selected, onToggle, onCreate }) {
+  const [name, setName] = useState("");
+  const [color, setColor] = useState(TAG_COLORS[5]);
+  const create = () => {
+    const n = name.trim();
+    if (!n) return;
+    onCreate(n, color);
+    setName("");
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="outline" size="xs" />}>
+        <PlusIcon data-icon="inline-start" />
+        Tag
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        {tags.length > 0 && (
+          <>
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Project tags</DropdownMenuLabel>
+              {tags.map((t) => (
+                <DropdownMenuCheckboxItem
+                  key={t.id}
+                  checked={selected.has(t.id)}
+                  onCheckedChange={(on) => onToggle(t, on)}
+                  closeOnClick={false}
+                >
+                  <span className="size-2 rounded-full" style={{ backgroundColor: t.color }} aria-hidden />
+                  {t.name}
+                </DropdownMenuCheckboxItem>
+              ))}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>New tag</DropdownMenuLabel>
+          <div className="flex flex-col gap-2 p-1.5">
+            <Input
+              aria-label="New tag name"
+              placeholder="Name"
+              maxLength={30}
+              value={name}
+              onChange={(e) => setName(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation(); // menu typeahead would steal letters
+                if (e.key === "Enter") create();
+              }}
+            />
+            <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Tag colour">
+              {TAG_COLORS.map((c) => (
+                <Button
+                  key={c}
+                  variant="outline"
+                  size="icon-xs"
+                  role="radio"
+                  aria-checked={c === color}
+                  aria-label={c}
+                  className="rounded-full"
+                  style={{ backgroundColor: c }}
+                  onClick={() => setColor(c)}
+                >
+                  {c === color && <CheckIcon className="text-white" />}
+                </Button>
+              ))}
+            </div>
+            <Button size="sm" disabled={!name.trim()} onClick={create}>
+              Create and add
+            </Button>
+          </div>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+// Linked: owner/repo#n link (+ last push error). Not linked: "Create issue
+// in…" for repos that sync issues into this project (opt-in per task).
+function GitHubSection({ github, repos, disabled, onCreate }) {
+  if (github) {
+    return (
+      <Field>
+        <FieldLabel>GitHub issue</FieldLabel>
+        <a
+          href={github.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex w-fit items-center gap-1.5 text-sm hover:underline"
+        >
+          <CircleDotIcon className="size-4" aria-hidden />
+          {github.repo}#{github.number}
+          <ExternalLinkIcon className="size-3.5 text-muted-foreground" aria-label="(opens GitHub)" />
+        </a>
+        {github.push_error ? (
+          <FieldError className="flex items-start gap-1.5">
+            <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            Not synced yet: {github.push_error} Retrying automatically.
+          </FieldError>
+        ) : (
+          <FieldDescription>Title, description, tags and done/not done sync with the issue.</FieldDescription>
+        )}
+      </Field>
+    );
+  }
+  if (!repos?.length) return null;
+  return (
+    <Field>
+      <FieldLabel>GitHub issue</FieldLabel>
+      <div>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button variant="outline" size="sm" disabled={disabled} />}>
+            <CircleDotIcon data-icon="inline-start" />
+            Create issue in…
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-64">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Repositories syncing issues</DropdownMenuLabel>
+              {repos.map((r) => (
+                <DropdownMenuItem key={r.id} onClick={() => onCreate(r.id)}>
+                  {r.name}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </Field>
+  );
+}

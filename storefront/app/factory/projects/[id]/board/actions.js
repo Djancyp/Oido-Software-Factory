@@ -1,0 +1,132 @@
+"use server";
+
+import { refresh } from "next/cache";
+import { redirect } from "next/navigation";
+
+import { factory } from "@/lib/auth";
+
+// Board mutations, called from the client inside transitions (useOptimistic).
+// factory() re-verifies the session and the service scopes every id to the
+// user's own project, so ids from the client can't reach other projects.
+// Always refresh(): on failure the optimistic state falls back to server truth.
+
+const seg = (v) => encodeURIComponent(String(v ?? ""));
+
+const MESSAGES = {
+  409: "That conflicts with the board's current state. It has been reloaded.",
+  404: "That item no longer exists. The board has been reloaded.",
+};
+
+async function call(path, method, body) {
+  let res;
+  try {
+    res = await factory(path, { method, body });
+  } catch {
+    refresh();
+    return { error: "The server had a problem. Try again." };
+  }
+  if (res.status === 401) redirect("/");
+  refresh();
+  if (res.status >= 400) {
+    const detail = typeof res.data === "string" && res.data ? res.data : "";
+    return { error: res.status === 400 && detail ? cap(detail) : MESSAGES[res.status] ?? (cap(detail) || "Couldn't save.") };
+  }
+  return { error: null };
+}
+
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) + "." : s);
+const p = (projectId) => `/projects/${seg(projectId)}`;
+
+export async function createTask(projectId, statusId, title) {
+  return call(`${p(projectId)}/tasks`, "POST", { status_id: String(statusId), title: String(title) });
+}
+
+export async function moveTask(projectId, taskId, statusId, afterId) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/move`, "POST", {
+    status_id: String(statusId),
+    after_id: afterId ? String(afterId) : null,
+  });
+}
+
+export async function archiveTask(projectId, taskId) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}`, "PATCH", { archived: true });
+}
+
+export async function createStatus(projectId, name) {
+  return call(`${p(projectId)}/statuses`, "POST", { name: String(name) });
+}
+
+export async function renameStatus(projectId, statusId, name) {
+  return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", { name: String(name) });
+}
+
+export async function moveStatus(projectId, statusId, afterId) {
+  return call(`${p(projectId)}/statuses/${seg(statusId)}/move`, "POST", { after_id: afterId ? String(afterId) : null });
+}
+
+export async function deleteStatus(projectId, statusId) {
+  return call(`${p(projectId)}/statuses/${seg(statusId)}`, "DELETE");
+}
+
+// patch: any of title, description, priority, start_at, due_at,
+// estimate_min, archived; null clears. The service validates every field.
+const TASK_FIELDS = ["title", "description", "priority", "start_at", "due_at", "estimate_min", "archived"];
+
+export async function updateTask(projectId, taskId, patch) {
+  const body = Object.fromEntries(Object.entries(patch ?? {}).filter(([k]) => TASK_FIELDS.includes(k)));
+  return call(`${p(projectId)}/tasks/${seg(taskId)}`, "PATCH", body);
+}
+
+export async function deleteTask(projectId, taskId) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}`, "DELETE");
+}
+
+export async function setTaskTag(projectId, taskId, tagId, on) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/tags/${seg(tagId)}`, on ? "PUT" : "DELETE");
+}
+
+// Creates a tag and attaches it to the task in one go.
+export async function createTagOnTask(projectId, taskId, name, color) {
+  let res;
+  try {
+    res = await factory(`${p(projectId)}/tags`, { method: "POST", body: { name: String(name), color: String(color) } });
+  } catch {
+    return { error: "The server had a problem. Try again." };
+  }
+  if (res.status === 401) redirect("/");
+  if (res.status === 409) {
+    refresh();
+    return { error: "A tag with that name already exists." };
+  }
+  if (res.status !== 201) {
+    refresh();
+    return { error: typeof res.data === "string" && res.data ? cap(res.data) : "Couldn't create the tag." };
+  }
+  return setTaskTag(projectId, taskId, res.data.id, true);
+}
+
+export async function deleteTag(projectId, tagId) {
+  return call(`${p(projectId)}/tags/${seg(tagId)}`, "DELETE");
+}
+
+// patch: any of name, color, category, wip_limit (null clears the limit).
+export async function updateStatus(projectId, statusId, patch) {
+  const body = Object.fromEntries(
+    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit"].includes(k)),
+  );
+  return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", body);
+}
+
+export async function createIssue(projectId, taskId, repoId) {
+  let res;
+  try {
+    res = await factory(`${p(projectId)}/tasks/${seg(taskId)}/issue`, { method: "POST", body: { repo_id: Number(repoId) } });
+  } catch {
+    return { error: "The server had a problem. Try again." };
+  }
+  if (res.status === 401) redirect("/");
+  refresh();
+  if (res.status === 201) return { error: null };
+  const detail = typeof res.data === "string" ? res.data : "";
+  return { error: detail ? cap(detail) : "Couldn't create the issue." };
+}

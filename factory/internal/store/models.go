@@ -5,10 +5,132 @@
 package store
 
 import (
+	"database/sql/driver"
 	"encoding/json"
+	"fmt"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+type StatusCategory string
+
+const (
+	StatusCategoryTodo   StatusCategory = "todo"
+	StatusCategoryActive StatusCategory = "active"
+	StatusCategoryDone   StatusCategory = "done"
+)
+
+func (e *StatusCategory) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = StatusCategory(s)
+	case string:
+		*e = StatusCategory(s)
+	default:
+		return fmt.Errorf("unsupported scan type for StatusCategory: %T", src)
+	}
+	return nil
+}
+
+type NullStatusCategory struct {
+	StatusCategory StatusCategory `json:"status_category"`
+	Valid          bool           `json:"valid"` // Valid is true if StatusCategory is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullStatusCategory) Scan(value interface{}) error {
+	if value == nil {
+		ns.StatusCategory, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.StatusCategory.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullStatusCategory) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.StatusCategory), nil
+}
+
+func (e StatusCategory) Valid() bool {
+	switch e {
+	case StatusCategoryTodo,
+		StatusCategoryActive,
+		StatusCategoryDone:
+		return true
+	}
+	return false
+}
+
+type TaskPriority string
+
+const (
+	TaskPriorityUrgent TaskPriority = "urgent"
+	TaskPriorityHigh   TaskPriority = "high"
+	TaskPriorityNormal TaskPriority = "normal"
+	TaskPriorityLow    TaskPriority = "low"
+	TaskPriorityNone   TaskPriority = "none"
+)
+
+func (e *TaskPriority) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = TaskPriority(s)
+	case string:
+		*e = TaskPriority(s)
+	default:
+		return fmt.Errorf("unsupported scan type for TaskPriority: %T", src)
+	}
+	return nil
+}
+
+type NullTaskPriority struct {
+	TaskPriority TaskPriority `json:"task_priority"`
+	Valid        bool         `json:"valid"` // Valid is true if TaskPriority is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullTaskPriority) Scan(value interface{}) error {
+	if value == nil {
+		ns.TaskPriority, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.TaskPriority.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullTaskPriority) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.TaskPriority), nil
+}
+
+func (e TaskPriority) Valid() bool {
+	switch e {
+	case TaskPriorityUrgent,
+		TaskPriorityHigh,
+		TaskPriorityNormal,
+		TaskPriorityLow,
+		TaskPriorityNone:
+		return true
+	}
+	return false
+}
+
+type BoardStatus struct {
+	ID        pgtype.UUID    `json:"id"`
+	ProjectID pgtype.UUID    `json:"project_id"`
+	Name      string         `json:"name"`
+	Color     string         `json:"color"`
+	Category  StatusCategory `json:"category"`
+	WipLimit  pgtype.Int4    `json:"wip_limit"`
+	Position  string         `json:"position"`
+}
 
 type GithubInstallation struct {
 	ID           int64              `json:"id"`
@@ -16,6 +138,13 @@ type GithubInstallation struct {
 	AccountType  string             `json:"account_type"`
 	SuspendedAt  pgtype.Timestamptz `json:"suspended_at"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
+type GithubOutbox struct {
+	TaskID      pgtype.UUID        `json:"task_id"`
+	EnqueuedAt  pgtype.Timestamptz `json:"enqueued_at"`
+	Attempts    int32              `json:"attempts"`
+	NextAttempt pgtype.Timestamptz `json:"next_attempt"`
 }
 
 type Identity struct {
@@ -39,18 +168,65 @@ type InstallationRepo struct {
 }
 
 type Project struct {
-	ID        pgtype.UUID        `json:"id"`
-	OwnerID   pgtype.UUID        `json:"owner_id"`
-	Name      string             `json:"name"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID             pgtype.UUID        `json:"id"`
+	OwnerID        pgtype.UUID        `json:"owner_id"`
+	Name           string             `json:"name"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	Key            string             `json:"key"`
+	NextTaskNumber int32              `json:"next_task_number"`
 }
 
 type ProjectRepo struct {
-	ProjectID      pgtype.UUID        `json:"project_id"`
-	GithubRepoID   int64              `json:"github_repo_id"`
-	InstallationID int64              `json:"installation_id"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	ProjectID       pgtype.UUID        `json:"project_id"`
+	GithubRepoID    int64              `json:"github_repo_id"`
+	InstallationID  int64              `json:"installation_id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	IssuesSync      bool               `json:"issues_sync"`
+	IssuesSyncedAt  pgtype.Timestamptz `json:"issues_synced_at"`
+	IssuesSyncError pgtype.Text        `json:"issues_sync_error"`
+}
+
+type Tag struct {
+	ID        pgtype.UUID `json:"id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+	Name      string      `json:"name"`
+	Color     string      `json:"color"`
+}
+
+type Task struct {
+	ID          pgtype.UUID        `json:"id"`
+	ProjectID   pgtype.UUID        `json:"project_id"`
+	Number      int32              `json:"number"`
+	StatusID    pgtype.UUID        `json:"status_id"`
+	Position    string             `json:"position"`
+	Title       string             `json:"title"`
+	Description string             `json:"description"`
+	Priority    TaskPriority       `json:"priority"`
+	StartAt     pgtype.Date        `json:"start_at"`
+	DueAt       pgtype.Date        `json:"due_at"`
+	EstimateMin pgtype.Int4        `json:"estimate_min"`
+	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type TaskGithub struct {
+	TaskID          pgtype.UUID        `json:"task_id"`
+	ProjectID       pgtype.UUID        `json:"project_id"`
+	GithubRepoID    int64              `json:"github_repo_id"`
+	IssueNumber     int32              `json:"issue_number"`
+	IssueNodeID     string             `json:"issue_node_id"`
+	Snapshot        json.RawMessage    `json:"snapshot"`
+	RemoteUpdatedAt pgtype.Timestamptz `json:"remote_updated_at"`
+	PushError       pgtype.Text        `json:"push_error"`
+}
+
+type TaskTag struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	TaskID    pgtype.UUID `json:"task_id"`
+	TagID     pgtype.UUID `json:"tag_id"`
 }
 
 type User struct {

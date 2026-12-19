@@ -66,7 +66,7 @@ func TestProjectsFlow(t *testing.T) {
 	mustExec(`INSERT INTO installation_repos (installation_id, repo_id, full_name, private, stargazers_count, languages)
 		VALUES ($1,$2,'a/mine',true,7,'{"Go":10}'), ($3,$4,'b/theirs',false,0,'{}')`, myInst, myRepo, otherInst, otherRepo)
 
-	h := (&Server{Q: store.New(pool)}).Routes()
+	h := (&Server{Q: store.New(pool), DB: pool}).Routes()
 	do := func(user, method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("X-User-Id", user)
@@ -89,6 +89,25 @@ func TestProjectsFlow(t *testing.T) {
 	var p struct{ ID string }
 	json.Unmarshal(rec.Body.Bytes(), &p)
 	expect(do(alice, "POST", "/projects", `{"name":"Shop"}`), 409, "duplicate name")
+
+	// Board schema (migration 000002): seeded workflow, key, cross-project FKs.
+	var key, statuses string
+	if err := pool.QueryRow(ctx, `SELECT p.key, string_agg(s.name, ',' ORDER BY s.position)
+		FROM projects p JOIN board_statuses s ON s.project_id = p.id WHERE p.id = $1 GROUP BY p.key`, p.ID).Scan(&key, &statuses); err != nil {
+		t.Fatal(err)
+	}
+	if key != "SHO" || statuses != "To do,In progress,Review,Done" {
+		t.Fatalf("board seed: key %q statuses %q", key, statuses)
+	}
+	var other string
+	if err := pool.QueryRow(ctx, "INSERT INTO projects (owner_id, name, key) VALUES ($1, 'o', 'OO') RETURNING id::text", bob).Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO tasks (project_id, number, status_id, position, title)
+		SELECT $1, 1, id, 'a1', 't' FROM board_statuses WHERE project_id = $2 LIMIT 1`, other, p.ID)
+	if err == nil || !strings.Contains(err.Error(), "23503") {
+		t.Fatalf("task in another project's status: got %v, want FK violation", err)
+	}
 
 	proj := "/projects/" + p.ID
 	repo := func(id int64) string { return fmt.Sprintf("%s/repos/%d", proj, id) }

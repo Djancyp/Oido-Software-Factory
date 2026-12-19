@@ -7,10 +7,15 @@ async function sid() {
   return (await cookies()).get("sid")?.value;
 }
 
-async function gateway(path) {
+async function gateway(path, { method = "GET", body } = {}) {
   const s = await sid();
   if (!s) return null;
-  return fetch(`${process.env.API_URL}${path}`, { headers: { cookie: `sid=${s}` }, cache: "no-store" });
+  return fetch(`${process.env.API_URL}${path}`, {
+    method,
+    headers: { cookie: `sid=${s}`, ...(body && { "content-type": "application/json" }) },
+    body: body && JSON.stringify(body),
+    cache: "no-store",
+  });
 }
 
 // Current user from the gateway, or null.
@@ -19,6 +24,22 @@ export async function getMe() {
   if (!res || res.status === 401) return null;
   if (!res.ok) throw new Error(`GET /me: ${res.status}`);
   return res.json();
+}
+
+// User settings ({ theme }), or null when signed out.
+export async function getSettings() {
+  const res = await gateway("/me/settings");
+  if (!res || res.status === 401) return null;
+  if (!res.ok) throw new Error(`GET /me/settings: ${res.status}`);
+  return res.json();
+}
+
+// Returns the HTTP status (401 when signed out).
+export async function updateSettings(patch) {
+  const res = await gateway("/me/settings", { method: "PATCH", body: patch });
+  if (!res) return 401;
+  if (res.status >= 500) throw new Error(`PATCH /me/settings: ${res.status}`);
+  return res.status;
 }
 
 // GitHub installations + granted repos, [] when none, or null when the

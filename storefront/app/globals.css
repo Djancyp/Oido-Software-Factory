@@ -2,7 +2,8 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-@custom-variant dark (&:is(.dark *));
+/* .dark, or a dark dashboard theme (app/factory/themes.css) on the page. */
+@custom-variant dark (&:is(.dark *, :root:has([data-mode="dark"]) *));
 
 @theme inline {
     /* DESING.md font.family.primary is Timeless Sans (licensed); Instrument Sans stands in. */

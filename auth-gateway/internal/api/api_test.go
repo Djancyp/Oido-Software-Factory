@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,6 +136,28 @@ func TestGitHubLoginFlow(t *testing.T) {
 		t.Fatalf("/me: %d %s", rec.Code, rec.Body)
 	}
 	defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", me["id"])
+
+	// 4b. settings: default theme, bad slug rejected, update persists
+	settings := func(method, body string) (int, string) {
+		req := httptest.NewRequest(method, "/me/settings", strings.NewReader(body))
+		req.AddCookie(sid)
+		rec := do(req)
+		var st struct{ Theme string }
+		json.Unmarshal(rec.Body.Bytes(), &st)
+		return rec.Code, st.Theme
+	}
+	if code, theme := settings("GET", ""); code != 200 || theme != "system" {
+		t.Fatalf("GET /me/settings: %d %q", code, theme)
+	}
+	if code, _ := settings("PATCH", `{"theme":"Bad Theme"}`); code != http.StatusBadRequest {
+		t.Fatalf("PATCH bad theme: %d", code)
+	}
+	if code, theme := settings("PATCH", `{"theme":"tokyo-night"}`); code != 200 || theme != "tokyo-night" {
+		t.Fatalf("PATCH theme: %d %q", code, theme)
+	}
+	if _, theme := settings("GET", ""); theme != "tokyo-night" {
+		t.Fatalf("theme not persisted: %q", theme)
+	}
 
 	// 5. cross-site logout blocked, same-origin logout works
 	req = httptest.NewRequest("POST", "/auth/logout", nil)

@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { deleteProject, removeRepo } from "@/app/factory/actions";
 import { AddRepoForm } from "@/components/factory/add-repo-form";
+import { IssueSync } from "@/components/factory/issue-sync";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { RepoLanguages, RepoMeta } from "@/components/factory/repo-stats";
@@ -86,8 +87,9 @@ export default async function ProjectPage({ params }) {
                     </Button>
                   </form>
                 </ItemActions>
-                <ItemFooter>
+                <ItemFooter className="flex-col items-stretch gap-3">
                   <RepoLanguages languages={r.languages} />
+                  <IssueSync projectId={project.id} repo={r} />
                 </ItemFooter>
               </Item>
             ))}

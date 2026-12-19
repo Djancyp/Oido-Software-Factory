@@ -1,0 +1,822 @@
+package api
+
+// Board endpoints (docs/architecture/board.md). Writes that touch ordering
+// or numbering run in a tx that first locks the project row (owner check +
+// serialises them per project, ADR-B02); everything after is scoped by that
+// project id. Reads and single-row writes join projects for owner_id.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+)
+
+// MaxBoardTasks caps GET /board (ADR-B06); past it the client must archive.
+const MaxBoardTasks = 5000
+
+func (s *Server) boardRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /projects/{id}/board", requireUser(s.getBoard))
+
+	mux.Handle("POST /projects/{id}/statuses", requireUser(s.createStatus))
+	mux.Handle("PATCH /projects/{id}/statuses/{sid}", requireUser(s.updateStatus))
+	mux.Handle("POST /projects/{id}/statuses/{sid}/move", requireUser(s.moveStatus))
+	mux.Handle("DELETE /projects/{id}/statuses/{sid}", requireUser(s.deleteStatus))
+
+	mux.Handle("POST /projects/{id}/tasks", requireUser(s.createTask))
+	mux.Handle("GET /projects/{id}/tasks/{tid}", requireUser(s.getTask))
+	mux.Handle("PATCH /projects/{id}/tasks/{tid}", requireUser(s.updateTask))
+	mux.Handle("POST /projects/{id}/tasks/{tid}/move", requireUser(s.moveTask))
+	mux.Handle("DELETE /projects/{id}/tasks/{tid}", requireUser(s.deleteTask))
+	mux.Handle("PUT /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.attachTag))
+	mux.Handle("DELETE /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.detachTag))
+
+	mux.Handle("POST /projects/{id}/tags", requireUser(s.createTag))
+	mux.Handle("PATCH /projects/{id}/tags/{tag_id}", requireUser(s.updateTag))
+	mux.Handle("DELETE /projects/{id}/tags/{tag_id}", requireUser(s.deleteTag))
+}
+
+// ---------- board ----------
+
+func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	ctx, uid := r.Context(), userID(r.Context())
+	p, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: id, OwnerID: uid})
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	statuses, err := s.Q.ListStatuses(ctx, store.ListStatusesParams{ProjectID: id, OwnerID: uid})
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	tags, err := s.Q.ListTags(ctx, store.ListTagsParams{ProjectID: id, OwnerID: uid})
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	tasks, err := s.Q.ListBoardTasks(ctx, store.ListBoardTasksParams{
+		ProjectID: id, OwnerID: uid,
+		IncludeArchived: r.URL.Query().Get("archived") == "1",
+		MaxTasks:        MaxBoardTasks + 1,
+	})
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	links, err := s.Q.ListTaskLinks(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	github := map[string]*linkJSON{}
+	for _, l := range links {
+		github[l.TaskID.String()] = toLink(l.FullName, l.IssueNumber, l.PushError)
+	}
+	if len(tasks) > MaxBoardTasks {
+		http.Error(w, "board too large: archive or delete tasks", http.StatusConflict)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"project":  map[string]any{"id": p.ID, "name": p.Name, "key": p.Key},
+		"statuses": orEmpty(statuses),
+		"tags":     orEmpty(tags),
+		"tasks":    orEmpty(tasks),
+		"github":   github, // task id → issue link
+	})
+}
+
+// ---------- statuses ----------
+
+type statusBody struct {
+	Name     opt[string]               `json:"name"`
+	Color    opt[string]               `json:"color"`
+	Category opt[store.StatusCategory] `json:"category"`
+	WipLimit opt[int32]                `json:"wip_limit"`
+}
+
+// apply merges b onto st and validates the result.
+func (b statusBody) apply(st *store.BoardStatus) string {
+	if b.Name.set {
+		st.Name = strings.TrimSpace(b.Name.or(""))
+	}
+	if b.Color.set {
+		st.Color = strings.ToLower(b.Color.or(""))
+	}
+	if b.Category.set {
+		st.Category = b.Category.or("")
+	}
+	if b.WipLimit.set {
+		st.WipLimit = int4(b.WipLimit)
+	}
+	switch {
+	case !runeLen(st.Name, 1, 50):
+		return "name must be 1-50 characters"
+	case !colorRe.MatchString(st.Color):
+		return "color must be #rrggbb"
+	case !st.Category.Valid():
+		return "category must be todo, active or done"
+	case st.WipLimit.Valid && st.WipLimit.Int32 <= 0:
+		return "wip_limit must be positive or null"
+	}
+	return ""
+}
+
+func (s *Server) createStatus(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b statusBody
+	if !decode(w, r, &b) {
+		return
+	}
+	st := store.BoardStatus{}
+	if !b.Category.set {
+		st.Category = store.StatusCategoryActive
+	}
+	if !b.Color.set {
+		st.Color = "#87909e"
+	}
+	if msg := b.apply(&st); msg != "" {
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
+	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
+		last, err := q.LastStatusPosition(r.Context(), pid)
+		if err != nil {
+			return err
+		}
+		pos, err := board.KeyBetween(last, "")
+		if err != nil {
+			return err
+		}
+		st, err = q.CreateStatus(r.Context(), store.CreateStatusParams{
+			ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, Position: pos,
+		})
+		return err
+	})
+	if s.boardErr(w, r, err, "status name already used") {
+		return
+	}
+	writeJSON(w, http.StatusCreated, st)
+}
+
+func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
+	pid, sid, ok := pathIDs(w, r, "sid")
+	if !ok {
+		return
+	}
+	var b statusBody
+	if !decode(w, r, &b) {
+		return
+	}
+	var st store.BoardStatus
+	var invalid string
+	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
+		if st, err = q.GetStatus(r.Context(), store.GetStatusParams{ID: sid, ProjectID: pid}); err != nil {
+			return err
+		}
+		oldCategory := st.Category
+		if invalid = b.apply(&st); invalid != "" {
+			return errRollback
+		}
+		st, err = q.UpdateStatus(r.Context(), store.UpdateStatusParams{
+			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit,
+		})
+		if err == nil && st.Category != oldCategory {
+			err = q.SyncCompleted(r.Context(), store.SyncCompletedParams{Category: st.Category, StatusID: sid})
+		}
+		return err
+	})
+	if s.boardErr(w, r, err, "status name already used") || badRequest(w, invalid) {
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// moveStatus: {"after_id": uuid|null}; null = first column.
+func (s *Server) moveStatus(w http.ResponseWriter, r *http.Request) {
+	pid, sid, ok := pathIDs(w, r, "sid")
+	if !ok {
+		return
+	}
+	var b struct {
+		AfterID pgtype.UUID `json:"after_id"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	var st store.BoardStatus
+	var invalid string
+	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
+		ctx := r.Context()
+		if _, err = q.GetStatus(ctx, store.GetStatusParams{ID: sid, ProjectID: pid}); err != nil {
+			return err
+		}
+		after := ""
+		if b.AfterID.Valid {
+			if b.AfterID == sid {
+				invalid = "after_id is the status itself"
+				return errRollback
+			}
+			after, err = q.StatusPosition(ctx, store.StatusPositionParams{ID: b.AfterID, ProjectID: pid})
+			if errors.Is(err, pgx.ErrNoRows) {
+				invalid = "after_id is not a status of this project"
+				return errRollback
+			} else if err != nil {
+				return err
+			}
+		}
+		next, err := q.NextStatusPosition(ctx, store.NextStatusPositionParams{ProjectID: pid, After: after, MovingID: sid})
+		if err != nil {
+			return err
+		}
+		pos, err := board.KeyBetween(after, next)
+		if err != nil {
+			return err
+		}
+		st, err = q.MoveStatus(ctx, store.MoveStatusParams{ID: sid, ProjectID: pid, Position: pos})
+		return err
+	})
+	if s.boardErr(w, r, err, "") || badRequest(w, invalid) {
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) deleteStatus(w http.ResponseWriter, r *http.Request) {
+	pid, sid, ok := pathIDs(w, r, "sid")
+	if !ok {
+		return
+	}
+	var n int64
+	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
+		count, err := q.CountStatuses(r.Context(), pid)
+		if err != nil {
+			return err
+		}
+		if count <= 1 {
+			return errLastStatus
+		}
+		n, err = q.DeleteStatus(r.Context(), store.DeleteStatusParams{ID: sid, ProjectID: pid})
+		return err
+	})
+	if errors.Is(err, errLastStatus) {
+		http.Error(w, "a board needs at least one status", http.StatusConflict)
+		return
+	}
+	// 23503: FK RESTRICT, the status still holds tasks (archived included)
+	if s.boardErr(w, r, err, "status still has tasks: move them first") {
+		return
+	}
+	s.writeRows(w, r, n, nil)
+}
+
+var errLastStatus = errors.New("last status")
+
+// ---------- tasks ----------
+
+type taskBody struct {
+	StatusID    opt[pgtype.UUID]        `json:"status_id"` // create only
+	Title       opt[string]             `json:"title"`
+	Description opt[string]             `json:"description"`
+	Priority    opt[store.TaskPriority] `json:"priority"`
+	StartAt     opt[string]             `json:"start_at"`
+	DueAt       opt[string]             `json:"due_at"`
+	EstimateMin opt[int32]              `json:"estimate_min"`
+	Archived    opt[bool]               `json:"archived"` // update only
+}
+
+func (b taskBody) apply(t *store.Task) string {
+	var ok bool
+	if b.Title.set {
+		t.Title = strings.TrimSpace(b.Title.or(""))
+	}
+	if b.Description.set {
+		t.Description = b.Description.or("")
+	}
+	if b.Priority.set {
+		t.Priority = b.Priority.or(store.TaskPriorityNone)
+	}
+	if b.StartAt.set {
+		if t.StartAt, ok = date(b.StartAt); !ok {
+			return "start_at must be YYYY-MM-DD or null"
+		}
+	}
+	if b.DueAt.set {
+		if t.DueAt, ok = date(b.DueAt); !ok {
+			return "due_at must be YYYY-MM-DD or null"
+		}
+	}
+	if b.EstimateMin.set {
+		t.EstimateMin = int4(b.EstimateMin)
+	}
+	if b.Archived.set {
+		switch archived := b.Archived.or(false); {
+		case archived && !t.ArchivedAt.Valid:
+			t.ArchivedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+		case !archived:
+			t.ArchivedAt = pgtype.Timestamptz{}
+		}
+	}
+	switch {
+	case !runeLen(t.Title, 1, 500):
+		return "title must be 1-500 characters"
+	case utf8.RuneCountInString(t.Description) > 100_000:
+		return "description must be at most 100000 characters"
+	case !t.Priority.Valid():
+		return "priority must be urgent, high, normal, low or none"
+	case t.StartAt.Valid && t.DueAt.Valid && t.DueAt.Time.Before(t.StartAt.Time):
+		return "due_at must not be before start_at"
+	case t.EstimateMin.Valid && t.EstimateMin.Int32 <= 0:
+		return "estimate_min must be positive or null"
+	}
+	return ""
+}
+
+func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b taskBody
+	if !decode(w, r, &b) {
+		return
+	}
+	statusID := b.StatusID.or(pgtype.UUID{})
+	if !statusID.Valid || b.Archived.set {
+		http.Error(w, "status_id required; archived not allowed on create", http.StatusBadRequest)
+		return
+	}
+	t := store.Task{Priority: store.TaskPriorityNone}
+	if msg := b.apply(&t); badRequest(w, msg) {
+		return
+	}
+	var invalid string
+	// NextTaskNumber is the owner check and takes the project row lock.
+	err := s.tx(r.Context(), func(q *store.Queries) error {
+		ctx := r.Context()
+		num, err := q.NextTaskNumber(ctx, store.NextTaskNumberParams{ID: pid, OwnerID: userID(ctx)})
+		if err != nil {
+			return err
+		}
+		if _, err = q.GetStatus(ctx, store.GetStatusParams{ID: statusID, ProjectID: pid}); errors.Is(err, pgx.ErrNoRows) {
+			invalid = "status_id is not a status of this project"
+			return errRollback
+		} else if err != nil {
+			return err
+		}
+		last, err := q.LastTaskPosition(ctx, statusID)
+		if err != nil {
+			return err
+		}
+		pos, err := board.KeyBetween(last, "")
+		if err != nil {
+			return err
+		}
+		t, err = q.CreateTask(ctx, store.CreateTaskParams{
+			ProjectID: pid, Number: num, StatusID: statusID, Position: pos,
+			Title: t.Title, Description: t.Description, Priority: t.Priority,
+			StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin,
+		})
+		return err
+	})
+	if badRequest(w, invalid) || s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusCreated, taskJSON{t, []pgtype.UUID{}, nil})
+}
+
+type taskJSON struct {
+	store.Task
+	TagIDs []pgtype.UUID `json:"tag_ids"`
+	GitHub *linkJSON     `json:"github,omitempty"` // only in GET responses
+}
+
+// getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
+// UI can deep-link by key.
+func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	ref := r.PathValue("tid")
+	num, err := strconv.ParseInt(ref[strings.LastIndexByte(ref, '-')+1:], 10, 32)
+	if err != nil || num <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	t, err := s.Q.GetTaskByNumber(ctx, store.GetTaskByNumberParams{ProjectID: pid, OwnerID: userID(ctx), Number: int32(num)})
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	tags, err := s.Q.ListTaskTagIDs(ctx, t.ID)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	link, err := s.taskLink(r, t.ID)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link})
+}
+
+// updateTask: partial; absent fields kept, null clears.
+func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
+	pid, tid, ok := pathIDs(w, r, "tid")
+	if !ok {
+		return
+	}
+	var b taskBody
+	if !decode(w, r, &b) {
+		return
+	}
+	if b.StatusID.set {
+		http.Error(w, "use POST …/move to change status", http.StatusBadRequest)
+		return
+	}
+	var t store.Task
+	var tags []pgtype.UUID
+	var invalid string
+	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
+		ctx := r.Context()
+		if t, err = q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); err != nil {
+			return err
+		}
+		if invalid = b.apply(&t); invalid != "" {
+			return errRollback
+		}
+		if linked, err := q.TaskLinked(ctx, tid); err != nil {
+			return err
+		} else if linked && (utf8.RuneCountInString(t.Title) > 256 || utf8.RuneCountInString(t.Description) > 65536) {
+			invalid = "linked to a GitHub issue: title up to 256, description up to 65536 characters"
+			return errRollback
+		}
+		t, err = q.UpdateTask(ctx, store.UpdateTaskParams{
+			ID: tid, ProjectID: pid, Title: t.Title, Description: t.Description, Priority: t.Priority,
+			StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin, ArchivedAt: t.ArchivedAt,
+		})
+		if err != nil {
+			return err
+		}
+		tags, err = q.ListTaskTagIDs(ctx, tid)
+		return err
+	})
+	if badRequest(w, invalid) || s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), nil})
+}
+
+// moveTask: {"status_id": uuid, "after_id": uuid|null}; null = top of column.
+// The server finds the following neighbour itself, so a stale client can't
+// send an inconsistent pair.
+func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
+	pid, tid, ok := pathIDs(w, r, "tid")
+	if !ok {
+		return
+	}
+	var b struct {
+		StatusID pgtype.UUID `json:"status_id"`
+		AfterID  pgtype.UUID `json:"after_id"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	if !b.StatusID.Valid || b.AfterID == tid {
+		http.Error(w, "status_id required; after_id can't be the task itself", http.StatusBadRequest)
+		return
+	}
+	var t store.Task
+	var tags []pgtype.UUID
+	var invalid string
+	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
+		ctx := r.Context()
+		if _, err = q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); err != nil {
+			return err
+		}
+		if _, err = q.GetStatus(ctx, store.GetStatusParams{ID: b.StatusID, ProjectID: pid}); errors.Is(err, pgx.ErrNoRows) {
+			invalid = "status_id is not a status of this project"
+			return errRollback
+		} else if err != nil {
+			return err
+		}
+		after := ""
+		if b.AfterID.Valid {
+			after, err = q.TaskPosition(ctx, store.TaskPositionParams{ID: b.AfterID, ProjectID: pid, StatusID: b.StatusID})
+			if errors.Is(err, pgx.ErrNoRows) {
+				invalid = "after_id is not a task in that status"
+				return errRollback
+			} else if err != nil {
+				return err
+			}
+		}
+		next, err := q.NextTaskPosition(ctx, store.NextTaskPositionParams{StatusID: b.StatusID, After: after, MovingID: tid})
+		if err != nil {
+			return err
+		}
+		// ponytail: no rebalance yet; keys past board.RebalanceLen just keep growing.
+		pos, err := board.KeyBetween(after, next)
+		if err != nil {
+			return err
+		}
+		if t, err = q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: tid, ProjectID: pid, StatusID: b.StatusID}); err != nil {
+			return err
+		}
+		tags, err = q.ListTaskTagIDs(ctx, tid)
+		return err
+	})
+	if badRequest(w, invalid) || s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), nil})
+}
+
+func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
+	pid, tid, ok := pathIDs(w, r, "tid")
+	if !ok {
+		return
+	}
+	// A linked task would come back with the next issue event: close or
+	// archive instead. (Checked before the owner-scoped delete; the delete
+	// itself still 404s for other users' tasks.)
+	if linked, err := s.Q.TaskLinked(r.Context(), tid); s.boardErr(w, r, err, "") {
+		return
+	} else if linked {
+		if _, err := s.Q.GetTask(r.Context(), store.GetTaskParams{ID: tid, ProjectID: pid}); err == nil {
+			if _, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: pid, OwnerID: userID(r.Context())}); err == nil {
+				http.Error(w, "task is linked to a GitHub issue: archive it, or close the issue", http.StatusConflict)
+				return
+			}
+		}
+		http.NotFound(w, r)
+		return
+	}
+	n, err := s.Q.DeleteTask(r.Context(), store.DeleteTaskParams{ID: tid, ID_2: pid, OwnerID: userID(r.Context())})
+	s.writeRows(w, r, n, err)
+}
+
+// attachTag is idempotent; a task or tag of another project → 404 (composite FK).
+func (s *Server) attachTag(w http.ResponseWriter, r *http.Request) {
+	pid, tid, ok := pathIDs(w, r, "tid")
+	if !ok {
+		return
+	}
+	tagID, ok := pathID(w, r, "tag_id")
+	if !ok {
+		return
+	}
+	n, err := s.Q.AttachTag(r.Context(), store.AttachTagParams{TaskID: tid, TagID: tagID, ProjectID: pid, OwnerID: userID(r.Context())})
+	if isPg(err, "23503") {
+		http.NotFound(w, r)
+		return
+	}
+	s.writeRows(w, r, n, err)
+}
+
+func (s *Server) detachTag(w http.ResponseWriter, r *http.Request) {
+	pid, tid, ok := pathIDs(w, r, "tid")
+	if !ok {
+		return
+	}
+	tagID, ok := pathID(w, r, "tag_id")
+	if !ok {
+		return
+	}
+	n, err := s.Q.DetachTag(r.Context(), store.DetachTagParams{TaskID: tid, TagID: tagID, ID: pid, OwnerID: userID(r.Context())})
+	s.writeRows(w, r, n, err)
+}
+
+// ---------- tags ----------
+
+type tagBody struct {
+	Name  opt[string] `json:"name"`
+	Color opt[string] `json:"color"`
+}
+
+func (b tagBody) validate() (name, color pgtype.Text, msg string) {
+	if b.Name.set {
+		name = pgtype.Text{String: strings.TrimSpace(b.Name.or("")), Valid: true}
+		if !runeLen(name.String, 1, 50) { // GitHub label limit (migration 000003)
+			return name, color, "name must be 1-50 characters"
+		}
+	}
+	if b.Color.set {
+		color = pgtype.Text{String: strings.ToLower(b.Color.or("")), Valid: true}
+		if !colorRe.MatchString(color.String) {
+			return name, color, "color must be #rrggbb"
+		}
+	}
+	return name, color, ""
+}
+
+func (s *Server) createTag(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b tagBody
+	if !decode(w, r, &b) {
+		return
+	}
+	if !b.Color.set {
+		b.Color = opt[string]{set: true, v: ptr("#87909e")}
+	}
+	name, color, msg := b.validate()
+	if !name.Valid {
+		msg = "name required"
+	}
+	if badRequest(w, msg) {
+		return
+	}
+	tag, err := s.Q.CreateTag(r.Context(), store.CreateTagParams{Name: name.String, Color: color.String, ProjectID: pid, OwnerID: userID(r.Context())})
+	if s.boardErr(w, r, err, "tag name already used") {
+		return
+	}
+	writeJSON(w, http.StatusCreated, tag)
+}
+
+func (s *Server) updateTag(w http.ResponseWriter, r *http.Request) {
+	pid, tagID, ok := pathIDs(w, r, "tag_id")
+	if !ok {
+		return
+	}
+	var b tagBody
+	if !decode(w, r, &b) {
+		return
+	}
+	name, color, msg := b.validate()
+	if badRequest(w, msg) {
+		return
+	}
+	tag, err := s.Q.UpdateTag(r.Context(), store.UpdateTagParams{Name: name, Color: color, ID: tagID, ProjectID: pid, OwnerID: userID(r.Context())})
+	if s.boardErr(w, r, err, "tag name already used") {
+		return
+	}
+	writeJSON(w, http.StatusOK, tag)
+}
+
+func (s *Server) deleteTag(w http.ResponseWriter, r *http.Request) {
+	pid, tagID, ok := pathIDs(w, r, "tag_id")
+	if !ok {
+		return
+	}
+	n, err := s.Q.DeleteTag(r.Context(), store.DeleteTagParams{ID: tagID, ID_2: pid, OwnerID: userID(r.Context())})
+	s.writeRows(w, r, n, err)
+}
+
+// ---------- helpers ----------
+
+// errRollback aborts a tx after fn recorded a 400 message.
+var errRollback = errors.New("rollback")
+
+func (s *Server) tx(ctx context.Context, fn func(q *store.Queries) error) error {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := fn(s.Q.WithTx(tx)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// inProject runs fn in a tx holding the project row lock; not the user's → ErrNoRows.
+func (s *Server) inProject(r *http.Request, pid pgtype.UUID, fn func(q *store.Queries) error) error {
+	return s.tx(r.Context(), func(q *store.Queries) error {
+		if _, err := q.LockProject(r.Context(), store.LockProjectParams{ID: pid, OwnerID: userID(r.Context())}); err != nil {
+			return err
+		}
+		return fn(q)
+	})
+}
+
+// boardErr: ErrNoRows → 404, unique/FK violation → 409 conflict (when
+// conflict != ""), CHECK violation → 400, errRollback → nothing (caller
+// writes 400), else 500.
+func (s *Server) boardErr(w http.ResponseWriter, r *http.Request, err error, conflict string) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errRollback):
+		return false
+	case errors.Is(err, pgx.ErrNoRows):
+		http.NotFound(w, r)
+	case conflict != "" && (isPg(err, "23505") || isPg(err, "23503")):
+		http.Error(w, conflict, http.StatusConflict)
+	case isPg(err, "23514"):
+		http.Error(w, "invalid value", http.StatusBadRequest)
+	default:
+		s.fail(w, r, err)
+	}
+	return true
+}
+
+func badRequest(w http.ResponseWriter, msg string) bool {
+	if msg == "" {
+		return false
+	}
+	http.Error(w, msg, http.StatusBadRequest)
+	return true
+}
+
+func isPg(err error, code string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == code
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10)) // 100k-char description, 4 B/rune worst case
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func pathID(w http.ResponseWriter, r *http.Request, name string) (pgtype.UUID, bool) {
+	var id pgtype.UUID
+	if id.Scan(r.PathValue(name)) != nil {
+		http.NotFound(w, r)
+		return id, false
+	}
+	return id, true
+}
+
+func pathIDs(w http.ResponseWriter, r *http.Request, child string) (pgtype.UUID, pgtype.UUID, bool) {
+	pid, ok := pathUUID(w, r)
+	if !ok {
+		return pid, pid, false
+	}
+	cid, ok := pathID(w, r, child)
+	return pid, cid, ok
+}
+
+// opt distinguishes an absent JSON field (set=false) from null (set, v=nil).
+type opt[T any] struct {
+	set bool
+	v   *T
+}
+
+func (o *opt[T]) UnmarshalJSON(b []byte) error {
+	o.set = true
+	if string(b) == "null" {
+		o.v = nil
+		return nil
+	}
+	o.v = new(T)
+	return json.Unmarshal(b, o.v)
+}
+
+func (o opt[T]) or(def T) T {
+	if o.v == nil {
+		return def
+	}
+	return *o.v
+}
+
+func int4(o opt[int32]) pgtype.Int4 {
+	if o.v == nil {
+		return pgtype.Int4{}
+	}
+	return pgtype.Int4{Int32: *o.v, Valid: true}
+}
+
+func date(o opt[string]) (pgtype.Date, bool) {
+	if o.v == nil {
+		return pgtype.Date{}, true
+	}
+	t, err := time.Parse(time.DateOnly, *o.v)
+	return pgtype.Date{Time: t, Valid: true}, err == nil
+}
+
+var colorRe = regexp.MustCompile(`^#[0-9a-f]{6}$`)
+
+func runeLen(s string, lo, hi int) bool {
+	n := utf8.RuneCountInString(s)
+	return n >= lo && n <= hi
+}
+
+func orEmpty[T any](xs []T) []T {
+	if xs == nil {
+		return []T{}
+	}
+	return xs
+}
+
+func ptr[T any](v T) *T { return &v }

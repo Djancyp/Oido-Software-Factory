@@ -1,0 +1,281 @@
+// Package github is factory's GitHub REST client for issue sync
+// (docs/architecture/github-issues.md). Tokens come from auth-gateway's
+// internal API (ADR-I02), scoped to one repo; repos are addressed by numeric
+// id (/repositories/{id}), so renames and transfers don't break links.
+package github
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"sync"
+	"time"
+)
+
+// Repo identifies a repo and the installation that grants it.
+type Repo struct {
+	InstallationID int64
+	ID             int64
+}
+
+// ---- tokens
+
+// Tokens mints repo-scoped installation tokens at the gateway and caches
+// them until 5 min before expiry.
+type Tokens struct {
+	GatewayURL string // http://auth-gateway:8081
+	Secret     string
+	HTTP       *http.Client
+	Now        func() time.Time // tests
+
+	mu    sync.Mutex
+	cache map[Repo]token
+}
+
+type token struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// ErrNoInstallation: the installation is suspended or gone (gateway 404).
+var ErrNoInstallation = errors.New("github: installation suspended or removed")
+
+func (t *Tokens) Token(ctx context.Context, r Repo) (string, error) {
+	now := time.Now
+	if t.Now != nil {
+		now = t.Now
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock() // ponytail: one lock for all repos; per-key locks if minting gets slow
+	if c, ok := t.cache[r]; ok && now().Before(c.ExpiresAt.Add(-5*time.Minute)) {
+		return c.Token, nil
+	}
+	body, _ := json.Marshal(map[string]any{
+		"repository_ids": []int64{r.ID},
+		"permissions":    map[string]string{"issues": "write", "metadata": "read"},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("%s/internal/installations/%d/token", t.GatewayURL, r.InstallationID), bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+t.Secret)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := t.HTTP.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("github: token: %w", err)
+	}
+	defer res.Body.Close()
+	switch {
+	case res.StatusCode == http.StatusNotFound:
+		return "", ErrNoInstallation
+	case res.StatusCode != http.StatusOK:
+		// 502: GitHub refused, typically the Issues permission isn't accepted yet
+		return "", &APIError{Status: res.StatusCode, Message: "gateway refused token: " + readMsg(res.Body)}
+	}
+	var tok token
+	if err := json.NewDecoder(res.Body).Decode(&tok); err != nil {
+		return "", err
+	}
+	if t.cache == nil {
+		t.cache = map[Repo]token{}
+	}
+	t.cache[r] = tok
+	return tok.Token, nil
+}
+
+// Forget drops a cached token (after GitHub answered 401).
+func (t *Tokens) Forget(r Repo) {
+	t.mu.Lock()
+	delete(t.cache, r)
+	t.mu.Unlock()
+}
+
+// ---- client
+
+type Client struct {
+	API    string // https://api.github.com
+	HTTP   *http.Client
+	Tokens *Tokens
+}
+
+// APIError is a non-2xx answer. RetryAfter is set for rate limits.
+type APIError struct {
+	Status     int
+	Message    string
+	RetryAfter time.Duration
+}
+
+func (e *APIError) Error() string { return fmt.Sprintf("github: %d %s", e.Status, e.Message) }
+
+// Status returns the HTTP status of an APIError, else 0.
+func Status(err error) int {
+	var e *APIError
+	if errors.As(err, &e) {
+		return e.Status
+	}
+	return 0
+}
+
+type Label struct {
+	Name  string `json:"name"`
+	Color string `json:"color"` // rrggbb, no '#'
+}
+
+type Issue struct {
+	Number      int       `json:"number"`
+	NodeID      string    `json:"node_id"`
+	Title       string    `json:"title"`
+	Body        *string   `json:"body"`
+	State       string    `json:"state"` // open | closed
+	Labels      []Label   `json:"labels"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	HTMLURL     string    `json:"html_url"`
+	PullRequest *struct{} `json:"pull_request"` // set → it's a PR, not an issue
+}
+
+// IssuePatch: nil fields are not sent. Labels replaces the whole set.
+type IssuePatch struct {
+	Title  *string   `json:"title,omitempty"`
+	Body   *string   `json:"body,omitempty"`
+	State  *string   `json:"state,omitempty"`
+	Labels *[]string `json:"labels,omitempty"`
+}
+
+func (c *Client) GetIssue(ctx context.Context, r Repo, number int) (Issue, error) {
+	var is Issue
+	err := c.do(ctx, r, http.MethodGet, fmt.Sprintf("/repositories/%d/issues/%d", r.ID, number), nil, &is)
+	return is, err
+}
+
+func (c *Client) CreateIssue(ctx context.Context, r Repo, p IssuePatch) (Issue, error) {
+	var is Issue
+	err := c.do(ctx, r, http.MethodPost, fmt.Sprintf("/repositories/%d/issues", r.ID), p, &is)
+	return is, err
+}
+
+func (c *Client) UpdateIssue(ctx context.Context, r Repo, number int, p IssuePatch) (Issue, error) {
+	var is Issue
+	err := c.do(ctx, r, http.MethodPatch, fmt.Sprintf("/repositories/%d/issues/%d", r.ID, number), p, &is)
+	return is, err
+}
+
+// EnsureLabel creates a label with this colour unless it exists (422).
+// Labels GitHub creates implicitly on PATCH get a default grey instead.
+func (c *Client) EnsureLabel(ctx context.Context, r Repo, l Label) error {
+	err := c.do(ctx, r, http.MethodPost, fmt.Sprintf("/repositories/%d/labels", r.ID), l, nil)
+	if Status(err) == http.StatusUnprocessableEntity {
+		return nil
+	}
+	return err
+}
+
+// ListIssues returns issues (not PRs) with state "open" | "closed" | "all",
+// updated at or after since (zero = all), following pagination.
+func (c *Client) ListIssues(ctx context.Context, r Repo, state string, since time.Time) ([]Issue, error) {
+	path := fmt.Sprintf("/repositories/%d/issues?state=%s&per_page=100&sort=updated&direction=asc", r.ID, state)
+	if !since.IsZero() {
+		path += "&since=" + since.UTC().Format(time.RFC3339)
+	}
+	var all []Issue
+	for url := c.API + path; url != ""; {
+		var page []Issue
+		next, err := c.doURL(ctx, r, http.MethodGet, url, nil, &page)
+		if err != nil {
+			return nil, err
+		}
+		for _, is := range page {
+			if is.PullRequest == nil {
+				all = append(all, is)
+			}
+		}
+		url = next
+	}
+	return all, nil
+}
+
+func (c *Client) do(ctx context.Context, r Repo, method, path string, in, out any) error {
+	_, err := c.doURL(ctx, r, method, c.API+path, in, out)
+	return err
+}
+
+var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
+
+// doURL sends one request and returns the Link rel="next" URL, if any.
+// A 401 drops the cached token and retries once with a fresh one.
+func (c *Client) doURL(ctx context.Context, r Repo, method, url string, in, out any) (string, error) {
+	for attempt := 0; ; attempt++ {
+		tok, err := c.Tokens.Token(ctx, r)
+		if err != nil {
+			return "", err
+		}
+		var body io.Reader
+		if in != nil {
+			b, err := json.Marshal(in)
+			if err != nil {
+				return "", err
+			}
+			body = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, url, body)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		if in != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := c.HTTP.Do(req)
+		if err != nil {
+			return "", err
+		}
+		if res.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			res.Body.Close()
+			c.Tokens.Forget(r)
+			continue
+		}
+		defer res.Body.Close()
+		if res.StatusCode/100 != 2 {
+			return "", apiError(res)
+		}
+		next := ""
+		if m := nextLink.FindStringSubmatch(res.Header.Get("Link")); m != nil {
+			next = m[1]
+		}
+		if out == nil {
+			return next, nil
+		}
+		return next, json.NewDecoder(res.Body).Decode(out)
+	}
+}
+
+func apiError(res *http.Response) *APIError {
+	e := &APIError{Status: res.StatusCode, Message: readMsg(res.Body)}
+	if s, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil {
+		e.RetryAfter = time.Duration(s) * time.Second
+	} else if res.Header.Get("X-RateLimit-Remaining") == "0" {
+		if reset, err := strconv.ParseInt(res.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			e.RetryAfter = max(time.Until(time.Unix(reset, 0)), time.Second)
+		}
+	}
+	return e
+}
+
+func readMsg(r io.Reader) string {
+	b, _ := io.ReadAll(io.LimitReader(r, 4<<10))
+	var m struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(b, &m) == nil && m.Message != "" {
+		return m.Message
+	}
+	return string(bytes.TrimSpace(b))
+}

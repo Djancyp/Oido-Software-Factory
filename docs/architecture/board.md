@@ -1,0 +1,263 @@
+# Project Board (Kanban) — Design
+
+Status: **Proposed** (2026-12-19). Built: steps 1–4 (schema, ordering keys, board API, board UI, task sheet, tags, filters). Extends the factory service (factory.md).
+
+Goal: every project gets a ClickUp-style board: custom statuses as columns, rich task cards,
+drag-and-drop, task detail panel, filters/grouping, later list/calendar views.
+
+## Requirements
+
+### Functional — phased
+
+ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
+
+**Phase 1 — Board MVP**
+- Statuses per project: create, rename, recolor, reorder, delete (tasks must move first), each with a
+  category `todo | active | done` (ClickUp's "Not started / Active / Done"). New project → seeded
+  `To do`, `In progress`, `Review`, `Done`.
+- Optional WIP limit per status (shown as `3/5`, column turns warning colour when over; not enforced).
+- Collapse a column (per-user UI state, localStorage).
+- Tasks: title, markdown description, priority (`urgent | high | normal | low | none`), start date,
+  due date, tags (project-scoped, coloured), time estimate.
+- Per-project task key: `{PROJECT_KEY}-{n}`, e.g. `OSF-42`, never reused.
+- Drag a card within a column and across columns; drag columns to reorder. Keyboard and touch work.
+- Quick add: inline "+ Add task" at the bottom of each column (title only, Enter to create next).
+- Task detail sheet (`/factory/projects/{id}/board?task=OSF-42`, deep-linkable): edit every field.
+- Filters: search title, priority, tags, due (overdue / this week / none); "Show closed" toggle.
+  Filter state lives in the URL query.
+- Archive task (soft) and delete task (hard).
+
+**Phase 2 — Depth**
+- Subtasks (one level, like ClickUp default), checklists with items.
+- Comments (markdown) and an activity log (status changes, field edits).
+- List view (table grouped by status) and group-by on the board (status / priority / tag).
+- Link tasks to the project's GitHub repos: branch name / PR url on a task (`OSF-42` in a PR title
+  later auto-links via webhook — the factory's own domain hook).
+- Bulk select → move / set priority / tag / archive.
+
+**Phase 3 — Needs decisions outside this doc**
+- Assignees and watchers — requires project members/sharing, explicitly out of scope in factory.md.
+- Real-time sync between users (SSE) — only matters once projects are shared.
+- Attachments — needs object storage (MinIO/S3) that the stack doesn't have.
+- Custom fields, dependencies (blocked-by), calendar/Gantt views, recurring tasks, time tracking.
+
+### Non-functional
+- Same stack: factory Go service, sqlc, golang-migrate, storefront server actions.
+- Board with 1 000 tasks loads in one request < 200 ms server-side; drag feedback is instant
+  (optimistic), server confirm < 100 ms.
+- Ordering stays correct under concurrent moves (two tabs) — no duplicate or lost positions.
+- WCAG 2.2 AA: drag-and-drop has a keyboard path and screen-reader announcements; every card action
+  also reachable without dragging (status menu in the card / sheet).
+- Authorization identical to projects: every query scoped through `projects.owner_id`; foreign ids
+  → 404.
+
+## Architecture
+
+```mermaid
+graph TD
+    Browser["Browser: board client component<br/>dnd-kit + useOptimistic"] -- "server actions (POST)" --> SF["Storefront (Next.js)"]
+    Browser -- "RSC page load" --> SF
+    SF -- "factory() with verified X-User-Id" --> F["factory service"]
+    F --> PG[("Postgres<br/>board_statuses, tasks, tags, task_tags")]
+```
+
+No new service, no new infra in phases 1–2.
+
+```mermaid
+sequenceDiagram
+    participant U as Board (client)
+    participant A as Server action moveTask
+    participant F as factory
+    participant DB as Postgres
+    U->>U: drop card → optimistic reorder
+    U->>A: moveTask(id, status_id, after_id)
+    A->>F: POST /projects/{pid}/tasks/{tid}/move
+    F->>DB: BEGIN; SELECT project FOR UPDATE (owner check)
+    F->>DB: read neighbour positions, compute key between
+    F->>DB: UPDATE tasks SET status_id, position; COMMIT
+    F-->>A: 200 task
+    A-->>U: refresh() → server state replaces optimistic
+```
+
+## API (factory service paths)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[]}` — tasks without description, ordered. `?archived=1` includes archived. |
+| POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
+| PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit |
+| POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (null = first); server finds the next neighbour |
+| DELETE | `/projects/{id}/statuses/{sid}` | 204; 409 if it still holds tasks or is the last status |
+| POST | `/projects/{id}/tasks` | `{title, status_id, …fields}` → 201, appended at column end |
+| GET | `/projects/{id}/tasks/{key}` | full task incl. description; `key` = `42` or `OSF-42` |
+| PATCH | `/projects/{id}/tasks/{tid}` | partial update: absent = keep, `null` clears; `archived: bool`; status only via move |
+| POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` (null = top of column); server finds the next neighbour |
+| DELETE | `/projects/{id}/tasks/{tid}` | 204 |
+| POST/PATCH/DELETE | `/projects/{id}/tags[/{tag_id}]` | tag CRUD |
+| PUT/DELETE | `/projects/{id}/tasks/{tid}/tags/{tag_id}` | attach / detach, idempotent |
+
+Validation at the boundary: title 1–500 chars, description ≤ 100 KB, colour `#rrggbb`, priority/category
+enum, `due_at ≥ start_at`, unknown JSON fields → 400 (same `DisallowUnknownFields` as projects).
+
+## Data model (factory migration 000002)
+
+```sql
+ALTER TABLE projects
+    ADD COLUMN key TEXT NOT NULL DEFAULT 'PRJ' CHECK (key ~ '^[A-Z][A-Z0-9]{1,9}$'),
+    ADD COLUMN next_task_number INT NOT NULL DEFAULT 1;
+-- backfill key from name in the migration; new projects derive it in CreateProject.
+
+CREATE TYPE status_category AS ENUM ('todo', 'active', 'done');
+CREATE TYPE task_priority   AS ENUM ('urgent', 'high', 'normal', 'low', 'none');
+
+CREATE TABLE board_statuses (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 50),
+    color       TEXT NOT NULL CHECK (color ~ '^#[0-9a-f]{6}$'),
+    category    status_category NOT NULL,
+    wip_limit   INT CHECK (wip_limit > 0),
+    position    TEXT COLLATE "C" NOT NULL,
+    UNIQUE (project_id, name),
+    UNIQUE (project_id, position),
+    UNIQUE (project_id, id)              -- target of tasks' composite FK
+);
+
+CREATE TABLE tasks (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id    UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    number        INT  NOT NULL,                       -- OSF-{number}
+    status_id     UUID NOT NULL,
+    position      TEXT COLLATE "C" NOT NULL,           -- order inside its status
+    title         TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 500),
+    description   TEXT NOT NULL DEFAULT '' CHECK (length(description) <= 100000),
+    priority      task_priority NOT NULL DEFAULT 'none', -- enum order = sort order
+    start_at      DATE,
+    due_at        DATE CHECK (due_at >= start_at),
+    estimate_min  INT CHECK (estimate_min > 0),
+    archived_at   TIMESTAMPTZ,
+    completed_at  TIMESTAMPTZ,                         -- set when moved into a 'done' status
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, number),
+    UNIQUE (status_id, position),
+    -- status must belong to the same project; RESTRICT = can't delete a non-empty status
+    FOREIGN KEY (project_id, status_id) REFERENCES board_statuses(project_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX tasks_board_idx ON tasks(project_id, status_id, position) WHERE archived_at IS NULL;
+
+CREATE TABLE tags (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 30),
+    color       TEXT NOT NULL CHECK (color ~ '^#[0-9a-f]{6}$'),
+    UNIQUE (project_id, name),
+    UNIQUE (project_id, id)
+);
+
+CREATE TABLE task_tags (
+    project_id  UUID NOT NULL,
+    task_id     UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    tag_id      UUID NOT NULL,
+    PRIMARY KEY (task_id, tag_id),
+    FOREIGN KEY (project_id, tag_id) REFERENCES tags(project_id, id) ON DELETE CASCADE
+);
+```
+
+- Composite FKs make the DB reject a task in another project's status, or another project's tag —
+  same "DB enforces the boundary" approach as `project_repos`.
+- Phase 2 adds `tasks.parent_id` (FK, CHECK one level via trigger or app), `checklist_items`,
+  `task_comments`, `task_events` (activity, append-only JSONB `change`).
+
+## Security
+- Every handler first resolves the project by `(id, owner_id)`; child rows are addressed through that
+  project id, so a valid task id from another project is 404.
+- Descriptions/comments are markdown rendered on the client with raw HTML disabled — no
+  `dangerouslySetInnerHTML`; links get `rel="noopener noreferrer"`.
+- Server actions stay the only write path from the browser (existing CSRF/origin model); factory keeps
+  `CrossOriginProtection`.
+- Size limits above bound per-request cost; `GET /board` capped at 5 000 tasks (409 → ask to archive).
+
+## Decisions
+
+### ADR-B01: Board lives in the factory service
+- **Context**: Tasks are project-scoped and need the same ownership checks and FKs.
+- **Decision**: New tables + handlers in `factory`; no "tasks" service.
+- **Alternatives**: *Separate board service* — independent deploys, but duplicates authz, needs its
+  own FK story to `projects`, and adds a hop for no current scaling need.
+- **Consequences**: + reuse of auth, store, migrations, tests. − factory grows; split along the
+  `internal/board` package boundary later if ever needed.
+
+### ADR-B02: Ordering with server-computed fractional keys
+- **Context**: Drag-and-drop reorders constantly; integer positions require renumbering many rows per
+  move and race between tabs.
+- **Decision**: `position TEXT COLLATE "C"`, base-62 fractional index ("between `a0` and `a1` →
+  `a0V`"). Client sends only `after_id`; the server reads it and the following row inside a
+  transaction holding `SELECT … FOR UPDATE` on the project row, computes the key, writes one row.
+  `UNIQUE (status_id, position)` catches any bug. Small Go func + unit test, no dependency.
+- **Alternatives**: *Integer + renumber* — simple reads, O(n) writes per move. *Float positions* —
+  one-row writes but precision runs out after ~50 inserts at one spot. *Client-computed keys* — no
+  lock, but trusts the client and needs the algorithm in JS too.
+- **Consequences**: + one-row move, deterministic under concurrency. − keys grow when inserting
+  repeatedly at the same spot; a rebalance (rewrite one column's keys) is trivial if a key passes 50
+  chars. Project-row lock serialises moves per project — fine for a single owner, revisit with teams.
+
+### ADR-B03: Statuses are per-project rows with a category
+- **Context**: ClickUp lets each list define its own workflow; automation and "done" logic need a
+  stable meaning independent of names.
+- **Decision**: `board_statuses` per project with `category` enum; `completed_at` and "closed"
+  filtering key off `category = 'done'`, never off a name.
+- **Alternatives**: *Fixed global statuses* — simplest, not ClickUp-like. *Status templates shared
+  across projects* — useful later; copy-on-create covers it now.
+- **Consequences**: + users rename freely. − deleting a status needs a "move tasks to…" step (UI does
+  move-all then delete; API returns 409 while non-empty).
+
+### ADR-B04: dnd-kit for drag-and-drop
+- **Context**: Need nested sortables (columns + cards), touch, keyboard, SR announcements (WCAG AA).
+- **Decision**: `@dnd-kit/core` + `@dnd-kit/sortable` (+ `@dnd-kit/utilities`).
+- **Alternatives**: *Native HTML5 DnD* — zero deps, but no touch, no keyboard, ugly ghost.
+  *Atlassian pragmatic-drag-and-drop* — tiny, native-based, but keyboard needs a separate menu path
+  and no touch on iOS without a polyfill. *hello-pangea/dnd* — great a11y, but list-only, heavier,
+  no virtualization.
+- **Consequences**: + keyboard sensor and `announcements` built in. − ~15 KB gz client JS on the
+  board page only.
+
+### ADR-B05: Optimistic server actions, no real-time channel yet
+- **Context**: Projects have one owner; the only concurrency is the same user in two tabs.
+- **Decision**: Board is one client component fed by the RSC page; mutations are server actions
+  wrapped in `useOptimistic`; after each action `refresh()` reconciles with server truth. Failure
+  reverts and shows a toast.
+- **Alternatives**: *SSE from factory via Postgres `LISTEN/NOTIFY`* — live multi-user; build when
+  sharing ships (phase 3). *Browser calls `/api/factory` directly* — skips a hop, but a second write
+  path and client-side fetch layer to maintain.
+- **Consequences**: + no new infra or client cache library. − other tabs see changes on next
+  navigation/focus (add `router.refresh()` on `visibilitychange`).
+
+### ADR-B06: One `GET /board` payload, client-side filtering
+- **Context**: Filters must feel instant; boards are hundreds, not millions, of tasks.
+- **Decision**: Load all non-archived tasks (no descriptions) once; filter/group in the client from
+  URL params. Description loads with the detail sheet.
+- **Alternatives**: *Server-side filtered queries / pagination per column* — scales further, but
+  every filter click is a round-trip and DnD across paged columns is complex.
+- **Consequences**: + instant filters, simple API. − ceiling ~5 000 tasks/project (guarded); add
+  per-column pagination only if a real project hits it.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| Optimistic state diverges from server (failed move) | Revert on error + toast; `refresh()` after every action. |
+| Fractional keys grow unbounded | Rebalance column when any key > 50 chars (one tx). |
+| Scope creep toward full ClickUp | Phases; phase 3 items each need their own decision. |
+| Project-row lock contention once teams exist | Switch to per-status lock or advisory lock keyed by status id. |
+| XSS through markdown | Render with HTML disabled; no raw HTML passthrough. |
+| Status delete with tasks | FK `RESTRICT` + 409 + UI "move tasks to" flow. |
+
+## Build order
+
+1. ✅ Migration 000002 + sqlc queries + fractional-key func with tests (`internal/board`).
+2. ✅ Board endpoints (statuses, tasks, tags, move) in `internal/api/board.go` + `api_test.go` cases: authz cross-project ids,
+   concurrent moves, status delete 409, seeded statuses on project create.
+3. ✅ Storefront `board/page.js` + `components/factory/board/`: columns, cards, quick add, dnd-kit (pointer, touch, keyboard incl. ←/→ across columns), optimistic actions, column add/rename/move/collapse/delete.
+4. ✅ Task detail sheet (`?task=KEY`, fields save on blur/change) + tags (create/attach/detach) + filters in URL (`q`, `priority`, `tag`, `due`; `archived=1` server-side) + column settings dialog (colour, category, WIP). Description is stored Markdown but shown as plain text until a renderer is chosen.
+5. Phase 2 items, one PR each.

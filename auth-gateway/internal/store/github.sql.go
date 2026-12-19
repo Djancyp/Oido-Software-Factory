@@ -44,6 +44,17 @@ func (q *Queries) DeleteUserInstallations(ctx context.Context, userID pgtype.UUI
 	return err
 }
 
+const installationActive = `-- name: InstallationActive :one
+SELECT EXISTS (SELECT 1 FROM github_installations WHERE id = $1 AND suspended_at IS NULL)
+`
+
+func (q *Queries) InstallationActive(ctx context.Context, id int64) (bool, error) {
+	row := q.db.QueryRow(ctx, installationActive, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listUserInstallationRepos = `-- name: ListUserInstallationRepos :many
 SELECT ir.installation_id, ir.repo_id, ir.full_name, ir.private, ir.description, ir.stargazers_count, ir.forks_count, ir.language, ir.languages
 FROM installation_repos ir

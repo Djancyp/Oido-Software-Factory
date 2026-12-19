@@ -1,5 +1,5 @@
-import { LogoutButton } from "@/components/logout-button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { UserMenu } from "@/components/user-menu";
 
 export function AppHeader({ me }) {
   return (
@@ -13,16 +13,7 @@ export function AppHeader({ me }) {
           Oido Software Factory
         </a>
       </div>
-      <div className="flex items-center gap-3">
-        {me.avatar_url && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={me.avatar_url} alt="" className="size-7 rounded-full border" />
-        )}
-        <span className="hidden text-sm sm:inline">
-          {me.name || me.github_login} <span className="text-muted-foreground">@{me.github_login}</span>
-        </span>
-        <LogoutButton />
-      </div>
+      <UserMenu me={me} />
     </header>
   );
 }

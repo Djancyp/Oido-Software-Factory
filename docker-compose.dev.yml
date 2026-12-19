@@ -12,6 +12,7 @@ services:
       - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
       - "--entrypoints.websecure.address=:443"
       - "--entrypoints.websecure.http.tls=true"
+      - "--entrypoints.websecure.http.middlewares=ratelimit@file"
       - "--providers.file.filename=/etc/traefik/dynamic.yml"
       - "--api.dashboard=true"
       - "--api.insecure=true" # dashboard on :8090, dev only
@@ -105,9 +106,11 @@ services:
       GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github-app.pem
+      # internal API on :8081 (installation tokens for factory); no Traefik router
+      INTERNAL_TOKEN_FILE: /run/secrets/internal.token
     volumes:
       - ./auth-gateway:/app
-      - ./secrets:/run/secrets:ro # github-app.pem (gitignored)
+      - ./secrets:/run/secrets:ro # github-app.pem, internal.token (gitignored)
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.gateway.rule=Host(`${DOMAIN}`) && PathPrefix(`/api`)"
@@ -127,8 +130,13 @@ services:
     environment:
       PORT: 8080
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      AMQP_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/ # github issue events (consumer, sync step 3)
+      GATEWAY_INTERNAL_URL: http://auth-gateway:8081
+      INTERNAL_TOKEN_FILE: /run/secrets/internal.token
     volumes:
       - ./factory:/app
+      # only the shared secret: the App private key stays in the gateway (ADR-F03)
+      - ./secrets/internal.token:/run/secrets/internal.token:ro
     labels:
       - "traefik.enable=true"
       # longer rule → higher priority than the gateway's /api router

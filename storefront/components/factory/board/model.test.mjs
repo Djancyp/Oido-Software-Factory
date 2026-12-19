@@ -1,0 +1,84 @@
+// node --test components/factory/board/
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { afterIdOf, isOverdue, reduce, toView } from "./model.js";
+
+const board = {
+  project: { key: "OSF" },
+  tags: [],
+  statuses: [
+    { id: "done", position: "a2", category: "done", name: "Done" },
+    { id: "todo", position: "a1", category: "todo", name: "To do" },
+  ],
+  tasks: [
+    { id: "t2", status_id: "todo", position: "a2" },
+    { id: "t1", status_id: "todo", position: "a1" },
+    { id: "t3", status_id: "done", position: "a1", completed_at: "x" },
+  ],
+};
+
+test("toView orders statuses and tasks by position", () => {
+  const v = toView(board);
+  assert.deepEqual(v.statuses.map((s) => s.id), ["todo", "done"]);
+  assert.deepEqual(v.columns.todo.map((t) => t.id), ["t1", "t2"]);
+});
+
+test("move across columns sets completed_at; back clears it", () => {
+  let v = reduce(toView(board), { type: "move", taskId: "t1", statusId: "done", afterId: "t3" });
+  assert.deepEqual(v.columns.done.map((t) => t.id), ["t3", "t1"]);
+  assert.deepEqual(v.columns.todo.map((t) => t.id), ["t2"]);
+  assert.ok(v.columns.done[1].completed_at);
+  v = reduce(v, { type: "move", taskId: "t1", statusId: "todo", afterId: null });
+  assert.deepEqual(v.columns.todo.map((t) => t.id), ["t1", "t2"]);
+  assert.equal(v.columns.todo[0].completed_at, null);
+});
+
+test("move within a column, and unknown ids are no-ops", () => {
+  const v0 = toView(board);
+  const v = reduce(v0, { type: "move", taskId: "t1", statusId: "todo", afterId: "t2" });
+  assert.deepEqual(v.columns.todo.map((t) => t.id), ["t2", "t1"]);
+  assert.equal(reduce(v0, { type: "move", taskId: "nope", statusId: "todo", afterId: null }), v0);
+});
+
+test("statuses: add, move, rename, delete only when empty", () => {
+  let v = reduce(toView(board), { type: "addStatus", status: { id: "rev", name: "Review" } });
+  v = reduce(v, { type: "moveStatus", statusId: "rev", afterId: null });
+  assert.deepEqual(v.statuses.map((s) => s.id), ["rev", "todo", "done"]);
+  v = reduce(v, { type: "renameStatus", statusId: "rev", name: "QA" });
+  assert.equal(v.statuses[0].name, "QA");
+  assert.equal(reduce(v, { type: "deleteStatus", statusId: "todo" }), v);
+  v = reduce(v, { type: "deleteStatus", statusId: "rev" });
+  assert.deepEqual(v.statuses.map((s) => s.id), ["todo", "done"]);
+  assert.equal(v.columns.rev, undefined);
+});
+
+test("afterIdOf and isOverdue", () => {
+  assert.equal(afterIdOf(["a", "b", "c"], "a"), null);
+  assert.equal(afterIdOf(["a", "b", "c"], "c"), "b");
+  assert.equal(isOverdue({ due_at: "2026-01-01" }, "2026-01-02"), true);
+  assert.equal(isOverdue({ due_at: "2026-01-01", completed_at: "x" }, "2026-01-02"), false);
+  assert.equal(isOverdue({ due_at: null }, "2026-01-02"), false);
+});
+
+import { matches, parseFilters } from "./model.js";
+
+test("filters", () => {
+  const f = (qs) => parseFilters(new URLSearchParams(qs));
+  const t = { title: "Fix Login", number: 42, priority: "high", tag_ids: ["bug"], due_at: "2026-01-05" };
+  const today = "2026-01-03";
+  assert.equal(matches(t, f(""), today), true);
+  assert.equal(matches(t, f("q=login"), today), true);
+  assert.equal(matches(t, f("q=osf-42"), today), true);
+  assert.equal(matches(t, f("q=nope"), today), false);
+  assert.equal(matches(t, f("priority=low,high"), today), true);
+  assert.equal(matches(t, f("priority=low"), today), false);
+  assert.equal(matches(t, f("tag=x,bug"), today), true);
+  assert.equal(matches(t, f("tag=x"), today), false);
+  assert.equal(matches(t, f("due=week"), today), true);
+  assert.equal(matches(t, f("due=overdue"), today), false);
+  assert.equal(matches(t, f("due=overdue"), "2026-01-06"), true);
+  assert.equal(matches(t, f("due=none"), today), false);
+  assert.equal(matches({ ...t, due_at: null }, f("due=week"), today), false);
+  assert.equal(f("due=bogus").due, "");
+});

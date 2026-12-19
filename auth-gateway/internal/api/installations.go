@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -70,19 +71,37 @@ func (a *GitHubApp) jwt(now time.Time) (string, error) {
 }
 
 // installationToken mints a 1h token for one installation.
-// ponytail: minted per use, not cached; cache in Redis once factory pushes code.
+// ponytail: minted per use, not cached; factory caches its own (ADR-I02).
 func (s *Server) installationToken(ctx context.Context, id int64) (string, error) {
+	t, err := s.mintToken(ctx, id, nil)
+	return t.Token, err
+}
+
+// tokenScope narrows a token (GitHub caps it at the App's permissions and
+// the installation's repos); nil = everything the installation granted.
+type tokenScope struct {
+	RepositoryIDs []int64           `json:"repository_ids,omitempty"`
+	Permissions   map[string]string `json:"permissions,omitempty"`
+}
+
+type installToken struct {
+	Token       string            `json:"token"`
+	ExpiresAt   time.Time         `json:"expires_at"`
+	Permissions map[string]string `json:"permissions"`
+}
+
+func (s *Server) mintToken(ctx context.Context, id int64, scope *tokenScope) (installToken, error) {
+	var t installToken
 	jwt, err := s.App.jwt(time.Now())
 	if err != nil {
-		return "", err
+		return t, err
 	}
-	var res struct {
-		Token string `json:"token"`
+	var in any
+	if scope != nil {
+		in = scope
 	}
-	if err := s.githubDo(ctx, http.MethodPost, jwt, fmt.Sprintf("/app/installations/%d/access_tokens", id), &res); err != nil {
-		return "", err
-	}
-	return res.Token, nil
+	err = s.githubDo(ctx, http.MethodPost, jwt, fmt.Sprintf("/app/installations/%d/access_tokens", id), in, &t)
+	return t, err
 }
 
 type ghInstallation struct {
@@ -293,6 +312,15 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch event := r.Header.Get("X-GitHub-Event"); {
+	case event == "issues", event == "label":
+		err = s.publishEvent(r, event, ev.Action, ev.Installation.ID, body)
+		if err != nil {
+			// GitHub doesn't redeliver failures by itself; factory's periodic
+			// reconcile (ADR-I06) catches what is lost here.
+			slog.Error("webhook not queued", "event", event, "delivery", r.Header.Get("X-GitHub-Delivery"), "err", err)
+			http.Error(w, "event not queued", http.StatusServiceUnavailable)
+			return
+		}
 	case event == "installation" && ev.Action == "deleted":
 		err = s.Q.DeleteInstallation(r.Context(), ev.Installation.ID) // cascades to repos + allocations
 	case event == "installation", event == "installation_repositories", event == "installation_target":

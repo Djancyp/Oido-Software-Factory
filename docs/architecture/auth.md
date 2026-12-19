@@ -30,9 +30,9 @@ One **GitHub App** does both jobs:
 - **Repo access** — user installs the App on their account/org and picks repos. Backend mints short-lived (1h) *installation tokens* from the App private key whenever it needs to clone/push/open PRs.
 
 App settings on GitHub:
-- Permissions (repo): Contents R/W, Pull requests R/W, Metadata R. Account: Email addresses R. Add more only when a feature needs them.
+- Permissions (repo): Contents R/W, Pull requests R/W, Issues R/W (issue sync), Metadata R. Account: Email addresses R. Add more only when a feature needs them.
 - Callback URL `https://$DOMAIN/api/auth/github/callback`; "Expire user authorization tokens" **on**; "Request user authorization during installation" **off** (that mode sends GitHub's own redirect to the callback without our `state`, which the callback rejects).
-- Setup URL `https://$DOMAIN/api/github/setup`, "Redirect on update" **on**; Webhook URL `https://$DOMAIN/api/github/webhook` with secret; events: Installation, Installation repositories, Installation target.
+- Setup URL `https://$DOMAIN/api/github/setup`, "Redirect on update" **on**; Webhook URL `https://$DOMAIN/api/github/webhook` with secret; events: Installation, Installation repositories, Installation target, Issues, Label (issue sync, github-issues.md).
 - Generate a private key → save as `./secrets/github-app.pem` (gitignored, mounted read-only).
 
 ## Architecture

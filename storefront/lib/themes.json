@@ -1,0 +1,362 @@
+[
+  {
+    "slug": "anduril-bluechip",
+    "name": "Anduril Bluechip",
+    "mode": "dark",
+    "swatches": [
+      "#0a0b0c",
+      "#d6d4cd",
+      "#3d7bff",
+      "#d8414f",
+      "#8fa67a",
+      "#ba9f80",
+      "#3d7bff",
+      "#8f8fc4"
+    ]
+  },
+  {
+    "slug": "catppuccin",
+    "name": "Catppuccin",
+    "mode": "dark",
+    "swatches": [
+      "#1e1e2e",
+      "#cdd6f4",
+      "#89b4fa",
+      "#f38ba8",
+      "#a6e3a1",
+      "#f9e2af",
+      "#89b4fa",
+      "#f5c2e7"
+    ]
+  },
+  {
+    "slug": "catppuccin-latte",
+    "name": "Catppuccin Latte",
+    "mode": "light",
+    "swatches": [
+      "#eff1f5",
+      "#4c4f69",
+      "#1e66f5",
+      "#d20f39",
+      "#40a02b",
+      "#df8e1d",
+      "#1e66f5",
+      "#ea76cb"
+    ]
+  },
+  {
+    "slug": "ethereal",
+    "name": "Ethereal",
+    "mode": "dark",
+    "swatches": [
+      "#060B1E",
+      "#ffcead",
+      "#7d82d9",
+      "#ED5B5A",
+      "#92a593",
+      "#E9BB4F",
+      "#7d82d9",
+      "#c89dc1"
+    ]
+  },
+  {
+    "slug": "everforest",
+    "name": "Everforest",
+    "mode": "dark",
+    "swatches": [
+      "#2d353b",
+      "#d3c6aa",
+      "#7fbbb3",
+      "#e67e80",
+      "#a7c080",
+      "#dbbc7f",
+      "#7fbbb3",
+      "#d699b6"
+    ]
+  },
+  {
+    "slug": "flexoki-light",
+    "name": "Flexoki Light",
+    "mode": "light",
+    "swatches": [
+      "#FFFCF0",
+      "#100F0F",
+      "#205EA6",
+      "#D14D41",
+      "#879A39",
+      "#D0A215",
+      "#205EA6",
+      "#CE5D97"
+    ]
+  },
+  {
+    "slug": "gruvbox",
+    "name": "Gruvbox",
+    "mode": "dark",
+    "swatches": [
+      "#282828",
+      "#d4be98",
+      "#7daea3",
+      "#ea6962",
+      "#a9b665",
+      "#d8a657",
+      "#7daea3",
+      "#d3869b"
+    ]
+  },
+  {
+    "slug": "hackerman",
+    "name": "Hackerman",
+    "mode": "dark",
+    "swatches": [
+      "#0B0C16",
+      "#ddf7ff",
+      "#82FB9C",
+      "#50f872",
+      "#4fe88f",
+      "#50f7d4",
+      "#829dd4",
+      "#86a7df"
+    ]
+  },
+  {
+    "slug": "jade-horse",
+    "name": "Jade Horse",
+    "mode": "dark",
+    "swatches": [
+      "#142620",
+      "#dfede5",
+      "#8bcbb1",
+      "#d88d91",
+      "#8bcbb1",
+      "#c5cc91",
+      "#96b7d0",
+      "#b7a1c8"
+    ]
+  },
+  {
+    "slug": "kanagawa",
+    "name": "Kanagawa",
+    "mode": "dark",
+    "swatches": [
+      "#1f1f28",
+      "#dcd7ba",
+      "#dcd7ba",
+      "#c34043",
+      "#76946a",
+      "#c0a36e",
+      "#7e9cd8",
+      "#957fb8"
+    ]
+  },
+  {
+    "slug": "last-horizon",
+    "name": "Last Horizon",
+    "mode": "dark",
+    "swatches": [
+      "#0c0b0c",
+      "#FAFCFB",
+      "#b59790",
+      "#c38b7b",
+      "#87a9b0",
+      "#6B5E73",
+      "#b59790",
+      "#c4d8e2"
+    ]
+  },
+  {
+    "slug": "lumon",
+    "name": "Lumon",
+    "mode": "dark",
+    "swatches": [
+      "#16242d",
+      "#d6e2ee",
+      "#8bc9eb",
+      "#4d86b0",
+      "#5e95bc",
+      "#6fa4c9",
+      "#6fb8e3",
+      "#8bc9eb"
+    ]
+  },
+  {
+    "slug": "lupine",
+    "name": "Lupine",
+    "mode": "light",
+    "swatches": [
+      "#fafafa",
+      "#212121",
+      "#3264eb",
+      "#c900c4",
+      "#4a2fd0",
+      "#026fde",
+      "#3264eb",
+      "#8a4ad7"
+    ]
+  },
+  {
+    "slug": "matte-black",
+    "name": "Matte Black",
+    "mode": "dark",
+    "swatches": [
+      "#121212",
+      "#bebebe",
+      "#e68e0d",
+      "#D35F5F",
+      "#FFC107",
+      "#b91c1c",
+      "#e68e0d",
+      "#D35F5F"
+    ]
+  },
+  {
+    "slug": "miasma",
+    "name": "Miasma",
+    "mode": "dark",
+    "swatches": [
+      "#222222",
+      "#c2c2b0",
+      "#78824b",
+      "#685742",
+      "#5f875f",
+      "#b36d43",
+      "#78824b",
+      "#bb7744"
+    ]
+  },
+  {
+    "slug": "nord",
+    "name": "Nord",
+    "mode": "dark",
+    "swatches": [
+      "#2e3440",
+      "#d8dee9",
+      "#81a1c1",
+      "#bf616a",
+      "#a3be8c",
+      "#ebcb8b",
+      "#81a1c1",
+      "#b48ead"
+    ]
+  },
+  {
+    "slug": "retro-82",
+    "name": "Retro 82",
+    "mode": "dark",
+    "swatches": [
+      "#05182e",
+      "#f6dcac",
+      "#faa968",
+      "#f85525",
+      "#028391",
+      "#e97b3c",
+      "#3f8f8a",
+      "#3f8f8a"
+    ]
+  },
+  {
+    "slug": "ristretto",
+    "name": "Ristretto",
+    "mode": "dark",
+    "swatches": [
+      "#2c2525",
+      "#e6d9db",
+      "#f38d70",
+      "#fd6883",
+      "#adda78",
+      "#f9cc6c",
+      "#f38d70",
+      "#a8a9eb"
+    ]
+  },
+  {
+    "slug": "rose-pine",
+    "name": "Rose Pine",
+    "mode": "light",
+    "swatches": [
+      "#faf4ed",
+      "#575279",
+      "#56949f",
+      "#b4637a",
+      "#286983",
+      "#ea9d34",
+      "#56949f",
+      "#907aa9"
+    ]
+  },
+  {
+    "slug": "solitude",
+    "name": "Solitude",
+    "mode": "dark",
+    "swatches": [
+      "#101315",
+      "#cacccc",
+      "#798186",
+      "#565d60",
+      "#9fa5a9",
+      "#d9dbdc",
+      "#798186",
+      "#aeaeae"
+    ]
+  },
+  {
+    "slug": "starship",
+    "name": "Starship",
+    "mode": "dark",
+    "swatches": [
+      "#1c1c1e",
+      "#f5f5f7",
+      "#ff9f0a",
+      "#ff5f4a",
+      "#ff9f0a",
+      "#ffc27a",
+      "#8fb8de",
+      "#ff8fa3"
+    ]
+  },
+  {
+    "slug": "tokyo-night",
+    "name": "Tokyo Night",
+    "mode": "dark",
+    "swatches": [
+      "#1a1b26",
+      "#a9b1d6",
+      "#7aa2f7",
+      "#f7768e",
+      "#9ece6a",
+      "#e0af68",
+      "#7aa2f7",
+      "#ad8ee6"
+    ]
+  },
+  {
+    "slug": "vantablack",
+    "name": "Vantablack",
+    "mode": "dark",
+    "swatches": [
+      "#000000",
+      "#ffffff",
+      "#8d8d8d",
+      "#a4a4a4",
+      "#b6b6b6",
+      "#cecece",
+      "#8d8d8d",
+      "#9b9b9b"
+    ]
+  },
+  {
+    "slug": "white",
+    "name": "White",
+    "mode": "light",
+    "swatches": [
+      "#ffffff",
+      "#000000",
+      "#6e6e6e",
+      "#2a2a2a",
+      "#3a3a3a",
+      "#4a4a4a",
+      "#1a1a1a",
+      "#2e2e2e"
+    ]
+  }
+]

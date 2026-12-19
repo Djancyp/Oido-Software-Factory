@@ -3,17 +3,21 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/api"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/syncer"
 )
 
 func main() {
@@ -38,8 +42,17 @@ func run() error {
 		return err
 	}
 
+	sync, err := newSyncer(pool)
+	if err != nil {
+		return err
+	}
+	if sync != nil {
+		go sync.Run(ctx)
+		go sync.Consume(ctx, os.Getenv("AMQP_URL"))
+	}
+
 	mux := http.NewServeMux()
-	mux.Handle("/", (&api.Server{Q: store.New(pool)}).Routes())
+	mux.Handle("/", (&api.Server{Q: store.New(pool), DB: pool, Sync: sync}).Routes())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := pool.Ping(r.Context()); err != nil {
 			http.Error(w, "db down", http.StatusServiceUnavailable)
@@ -75,4 +88,24 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// newSyncer enables GitHub issue sync (docs/architecture/github-issues.md)
+// when AMQP_URL, GATEWAY_INTERNAL_URL and INTERNAL_TOKEN_FILE are all set.
+func newSyncer(pool *pgxpool.Pool) (*syncer.Syncer, error) {
+	amqpURL, gw, file := os.Getenv("AMQP_URL"), os.Getenv("GATEWAY_INTERNAL_URL"), os.Getenv("INTERNAL_TOKEN_FILE")
+	if amqpURL == "" || gw == "" || file == "" {
+		slog.Warn("AMQP_URL, GATEWAY_INTERNAL_URL or INTERNAL_TOKEN_FILE not set: GitHub issue sync disabled")
+		return nil, nil
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("INTERNAL_TOKEN_FILE: %w", err)
+	}
+	httpc := &http.Client{Timeout: 15 * time.Second}
+	return syncer.New(pool, &github.Client{
+		API:    envOr("GITHUB_API_URL", "https://api.github.com"),
+		HTTP:   httpc,
+		Tokens: &github.Tokens{GatewayURL: gw, Secret: strings.TrimSpace(string(b)), HTTP: httpc},
+	}), nil
 }

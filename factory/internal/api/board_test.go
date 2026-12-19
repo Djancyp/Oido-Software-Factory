@@ -1,0 +1,280 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+)
+
+// Board endpoints against the real dev Postgres:
+// DATABASE_URL=... go test ./internal/api -run TestBoard
+func TestBoardFlow(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	var alice, bob string
+	for _, u := range []*string{&alice, &bob} {
+		if err := pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(u); err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", *u)
+	}
+
+	h := (&Server{Q: store.New(pool), DB: pool}).Routes()
+	do := func(user, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-User-Id", user)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	must := func(rec *httptest.ResponseRecorder, code int, what string, out ...any) {
+		t.Helper()
+		if rec.Code != code {
+			t.Fatalf("%s: got %d %q, want %d", what, rec.Code, rec.Body.String(), code)
+		}
+		if len(out) > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), out[0]); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+	}
+	type status struct{ ID, Name, Category, Position string }
+	type task struct {
+		ID, Position, Title, Priority string
+		Number                        int
+		StatusID                      string   `json:"status_id"`
+		CompletedAt                   *string  `json:"completed_at"`
+		ArchivedAt                    *string  `json:"archived_at"`
+		DueAt                         *string  `json:"due_at"`
+		EstimateMin                   *int     `json:"estimate_min"`
+		TagIDs                        []string `json:"tag_ids"`
+	}
+	type boardResp struct {
+		Project  struct{ Key string }
+		Statuses []status
+		Tasks    []task
+		Tags     []struct{ ID, Name string }
+	}
+
+	var proj, bobProj struct{ ID string }
+	must(do(alice, "POST", "/projects", `{"name":"Oido Software Factory"}`), 201, "create project", &proj)
+	must(do(bob, "POST", "/projects", `{"name":"Bob"}`), 201, "bob project", &bobProj)
+	P, BP := "/projects/"+proj.ID, "/projects/"+bobProj.ID
+
+	var b boardResp
+	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
+	if b.Project.Key != "OSF" || len(b.Statuses) != 4 || len(b.Tasks) != 0 {
+		t.Fatalf("seeded board: %+v", b)
+	}
+	todo, doing, done := b.Statuses[0], b.Statuses[1], b.Statuses[3]
+	var bb boardResp
+	must(do(bob, "GET", BP+"/board", ""), 200, "bob board", &bb)
+	bobStatus := bb.Statuses[0].ID
+
+	// --- authz: other user's project, or ids from another project → 404/400
+	must(do(bob, "GET", P+"/board", ""), 404, "read foreign board")
+	must(do(bob, "POST", P+"/tasks", `{"title":"x","status_id":"`+todo.ID+`"}`), 404, "create in foreign project")
+	must(do(alice, "POST", P+"/tasks", `{"title":"x","status_id":"`+bobStatus+`"}`), 400, "create with foreign status")
+	must(do(alice, "POST", P+"/tasks", `{"title":"x"}`), 400, "missing status")
+	must(do(alice, "POST", P+"/tasks", `{"title":" ","status_id":"`+todo.ID+`"}`), 400, "blank title")
+	must(do(alice, "POST", P+"/tasks", `{"title":"x","status_id":"`+todo.ID+`","bogus":1}`), 400, "unknown field")
+	must(do(alice, "POST", P+"/tasks", `{"title":"x","status_id":"`+todo.ID+`","priority":"meh"}`), 400, "bad priority")
+	must(do(alice, "POST", P+"/tasks", `{"title":"x","status_id":"`+todo.ID+`","start_at":"2027-01-05","due_at":"2027-01-01"}`), 400, "due before start")
+
+	// --- create: numbers 1..3, appended in order
+	var t1, t2, t3 task
+	must(do(alice, "POST", P+"/tasks", `{"title":"one","status_id":"`+todo.ID+`","priority":"high","due_at":"2027-01-10"}`), 201, "t1", &t1)
+	must(do(alice, "POST", P+"/tasks", `{"title":"two","status_id":"`+todo.ID+`"}`), 201, "t2", &t2)
+	must(do(alice, "POST", P+"/tasks", `{"title":"three","status_id":"`+done.ID+`"}`), 201, "t3", &t3)
+	if t1.Number != 1 || t2.Number != 2 || t3.Number != 3 || t1.Position >= t2.Position || t2.Priority != "none" {
+		t.Fatalf("create: %+v %+v %+v", t1, t2, t3)
+	}
+	if t1.CompletedAt != nil || t3.CompletedAt == nil {
+		t.Fatalf("completed_at on create: t1 %v t3 %v", t1.CompletedAt, t3.CompletedAt)
+	}
+
+	// --- get by number / key
+	var got task
+	must(do(alice, "GET", P+"/tasks/OSF-1", ""), 200, "get by key", &got)
+	if got.ID != t1.ID {
+		t.Fatalf("get by key: %+v", got)
+	}
+	must(do(alice, "GET", P+"/tasks/2", ""), 200, "get by number")
+	must(do(alice, "GET", P+"/tasks/OSF-99", ""), 404, "missing number")
+	must(do(bob, "GET", P+"/tasks/1", ""), 404, "foreign task")
+
+	// --- patch: absent kept, null clears
+	must(do(alice, "PATCH", P+"/tasks/"+t1.ID, `{"title":"uno","estimate_min":30}`), 200, "patch", &got)
+	if got.Title != "uno" || got.Priority != "high" || got.DueAt == nil || *got.EstimateMin != 30 {
+		t.Fatalf("patch keep: %+v", got)
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+t1.ID, `{"due_at":null,"priority":null}`), 200, "patch clear", &got)
+	if got.DueAt != nil || got.Priority != "none" || got.Title != "uno" {
+		t.Fatalf("patch clear: %+v", got)
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+t1.ID, `{"status_id":"`+doing.ID+`"}`), 400, "status via patch")
+	must(do(bob, "PATCH", P+"/tasks/"+t1.ID, `{"title":"hax"}`), 404, "patch foreign")
+
+	// --- move: to top, across columns, completed_at follows category
+	must(do(alice, "POST", P+"/tasks/"+t2.ID+"/move", `{"status_id":"`+todo.ID+`","after_id":null}`), 200, "move to top", &got)
+	if got.Position >= t1.Position {
+		t.Fatalf("move to top: %s !< %s", got.Position, t1.Position)
+	}
+	must(do(alice, "POST", P+"/tasks/"+t1.ID+"/move", `{"status_id":"`+done.ID+`","after_id":"`+t3.ID+`"}`), 200, "move to done", &got)
+	if got.StatusID != done.ID || got.CompletedAt == nil || got.Position <= t3.Position {
+		t.Fatalf("move to done: %+v", got)
+	}
+	must(do(alice, "POST", P+"/tasks/"+t1.ID+"/move", `{"status_id":"`+doing.ID+`"}`), 200, "move out of done", &got)
+	if got.CompletedAt != nil {
+		t.Fatalf("completed_at kept after leaving done")
+	}
+	must(do(alice, "POST", P+"/tasks/"+t1.ID+"/move", `{"status_id":"`+bobStatus+`"}`), 400, "move to foreign status")
+	must(do(alice, "POST", P+"/tasks/"+t1.ID+"/move", `{"status_id":"`+todo.ID+`","after_id":"`+t3.ID+`"}`), 400, "after_id in other status")
+	must(do(alice, "POST", P+"/tasks/"+t1.ID+"/move", `{"status_id":"`+doing.ID+`","after_id":"`+t1.ID+`"}`), 400, "after self")
+	must(do(bob, "POST", P+"/tasks/"+t1.ID+"/move", `{"status_id":"`+todo.ID+`"}`), 404, "move foreign")
+
+	// --- concurrency: 20 parallel inserts after the same card, then 20
+	// parallel moves; positions stay unique and every request succeeds.
+	var anchor task
+	must(do(alice, "POST", P+"/tasks", `{"title":"anchor","status_id":"`+doing.ID+`"}`), 201, "anchor", &anchor)
+	ids := make([]string, 20)
+	for i := range ids {
+		var x task
+		must(do(alice, "POST", P+"/tasks", fmt.Sprintf(`{"title":"c%d","status_id":"%s"}`, i, todo.ID)), 201, "bulk", &x)
+		ids[i] = x.ID
+	}
+	var wg sync.WaitGroup
+	codes := make([]int, len(ids))
+	for i, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = do(alice, "POST", P+"/tasks/"+id+"/move", `{"status_id":"`+doing.ID+`","after_id":"`+anchor.ID+`"}`).Code
+		}()
+	}
+	wg.Wait()
+	for i, c := range codes {
+		if c != 200 {
+			t.Fatalf("concurrent move %d: %d", i, c)
+		}
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board after moves", &b)
+	seen := map[string]bool{}
+	inDoing := 0
+	prev := map[string]string{}
+	for _, x := range b.Tasks {
+		k := x.StatusID + "/" + x.Position
+		if seen[k] {
+			t.Fatalf("duplicate position %s", k)
+		}
+		seen[k] = true
+		if x.Position <= prev[x.StatusID] {
+			t.Fatalf("board not ordered in %s", x.StatusID)
+		}
+		prev[x.StatusID] = x.Position
+		if x.StatusID == doing.ID {
+			inDoing++
+		}
+	}
+	if inDoing != 22 { // t1 + anchor + 20
+		t.Fatalf("doing has %d tasks, want 22", inDoing)
+	}
+
+	// --- statuses
+	var blocked status
+	must(do(alice, "POST", P+"/statuses", `{"name":"Blocked","color":"#FF0000"}`), 201, "create status", &blocked)
+	if blocked.Category != "active" || blocked.Position <= done.Position {
+		t.Fatalf("new status: %+v", blocked)
+	}
+	must(do(alice, "POST", P+"/statuses", `{"name":"Blocked"}`), 409, "duplicate status")
+	must(do(alice, "POST", P+"/statuses", `{"name":"x","color":"red"}`), 400, "bad color")
+	must(do(alice, "POST", P+"/statuses", `{"name":"x","category":"nope"}`), 400, "bad category")
+	must(do(alice, "POST", P+"/statuses", `{"name":"x","wip_limit":0}`), 400, "bad wip")
+	must(do(bob, "POST", P+"/statuses", `{"name":"x"}`), 404, "status in foreign project")
+	must(do(alice, "POST", P+"/statuses/"+blocked.ID+"/move", `{"after_id":"`+todo.ID+`"}`), 200, "move status", &blocked)
+	if !(blocked.Position > todo.Position && blocked.Position < doing.Position) {
+		t.Fatalf("status move: %s not between %s and %s", blocked.Position, todo.Position, doing.Position)
+	}
+	must(do(alice, "POST", P+"/statuses/"+blocked.ID+"/move", `{"after_id":"`+bobStatus+`"}`), 400, "move after foreign status")
+	must(do(alice, "PATCH", P+"/statuses/"+blocked.ID, `{"wip_limit":3}`), 200, "patch wip")
+	must(do(alice, "PATCH", P+"/statuses/"+blocked.ID, `{"name":"In progress"}`), 409, "rename to existing")
+	// recategorise doing → done: its tasks get completed_at
+	must(do(alice, "PATCH", P+"/statuses/"+doing.ID, `{"category":"done"}`), 200, "recategorise")
+	must(do(alice, "GET", P+"/tasks/OSF-1", ""), 200, "t1 after recategorise", &got)
+	if got.CompletedAt == nil {
+		t.Fatal("completed_at not synced on category change")
+	}
+	must(do(alice, "DELETE", P+"/statuses/"+doing.ID, ""), 409, "delete non-empty status")
+	must(do(alice, "PATCH", P+"/tasks/"+anchor.ID, `{"archived":true}`), 200, "archive", &got)
+	if got.ArchivedAt == nil {
+		t.Fatal("archive not set")
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
+	for _, x := range b.Tasks {
+		if x.ID == anchor.ID {
+			t.Fatal("archived task on board")
+		}
+	}
+	must(do(alice, "GET", P+"/board?archived=1", ""), 200, "board archived", &b)
+	if len(b.Tasks) != 24 {
+		t.Fatalf("board with archived: %d tasks, want 24", len(b.Tasks))
+	}
+	must(do(alice, "DELETE", P+"/statuses/"+blocked.ID, ""), 204, "delete empty status")
+	must(do(bob, "DELETE", P+"/statuses/"+todo.ID, ""), 404, "delete foreign status")
+	for _, s := range bb.Statuses[1:] {
+		must(do(bob, "DELETE", BP+"/statuses/"+s.ID, ""), 204, "bob deletes status")
+	}
+	must(do(bob, "DELETE", BP+"/statuses/"+bobStatus, ""), 409, "delete last status")
+
+	// --- tags
+	var tag, bobTag struct{ ID, Name, Color string }
+	must(do(alice, "POST", P+"/tags", `{"name":"bug","color":"#EF4444"}`), 201, "tag", &tag)
+	must(do(bob, "POST", BP+"/tags", `{"name":"bug"}`), 201, "bob tag", &bobTag)
+	must(do(alice, "POST", P+"/tags", `{"name":"bug"}`), 409, "dup tag")
+	must(do(alice, "POST", P+"/tags", `{}`), 400, "tag without name")
+	must(do(bob, "POST", P+"/tags", `{"name":"x"}`), 404, "tag in foreign project")
+	must(do(alice, "PUT", P+"/tasks/"+t1.ID+"/tags/"+tag.ID, ""), 204, "attach")
+	must(do(alice, "PUT", P+"/tasks/"+t1.ID+"/tags/"+tag.ID, ""), 204, "attach again")
+	must(do(alice, "PUT", P+"/tasks/"+t1.ID+"/tags/"+bobTag.ID, ""), 404, "attach foreign tag")
+	must(do(bob, "PUT", BP+"/tasks/"+t1.ID+"/tags/"+bobTag.ID, ""), 404, "attach to foreign task")
+	must(do(alice, "GET", P+"/tasks/1", ""), 200, "task tags", &got)
+	if len(got.TagIDs) != 1 || got.TagIDs[0] != tag.ID {
+		t.Fatalf("tag_ids: %v", got.TagIDs)
+	}
+	must(do(alice, "PATCH", P+"/tags/"+tag.ID, `{"color":"#00ff00"}`), 200, "patch tag", &tag)
+	if tag.Name != "bug" || tag.Color != "#00ff00" {
+		t.Fatalf("patch tag: %+v", tag)
+	}
+	must(do(bob, "PATCH", P+"/tags/"+tag.ID, `{"name":"x"}`), 404, "patch foreign tag")
+	must(do(alice, "DELETE", P+"/tasks/"+t1.ID+"/tags/"+tag.ID, ""), 204, "detach")
+	must(do(alice, "DELETE", P+"/tasks/"+t1.ID+"/tags/"+tag.ID, ""), 404, "detach again")
+	must(do(alice, "DELETE", P+"/tags/"+tag.ID, ""), 204, "delete tag")
+
+	// --- delete task, numbers never reused
+	must(do(bob, "DELETE", P+"/tasks/"+t3.ID, ""), 404, "delete foreign task")
+	must(do(alice, "DELETE", P+"/tasks/"+t3.ID, ""), 204, "delete task")
+	must(do(alice, "POST", P+"/tasks", `{"title":"after","status_id":"`+todo.ID+`"}`), 201, "create after delete", &got)
+	if got.Number != 25 {
+		t.Fatalf("number after delete: %d, want 25", got.Number)
+	}
+	must(do(alice, "DELETE", P, ""), 204, "delete project cascades board")
+}

@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -117,15 +119,27 @@ func (s *Server) githubProfile(ctx context.Context, token string) (store.GitHubP
 }
 
 func (s *Server) githubGet(ctx context.Context, token, path string, v any) error {
-	return s.githubDo(ctx, http.MethodGet, token, path, v)
+	return s.githubDo(ctx, http.MethodGet, token, path, nil, v)
 }
 
 // githubDo calls the GitHub REST API with a bearer token (user token, App
-// JWT or installation token) and decodes a 2xx JSON response into v.
-func (s *Server) githubDo(ctx context.Context, method, token, path string, v any) error {
-	req, err := http.NewRequestWithContext(ctx, method, s.GitHubAPI+path, nil)
+// JWT or installation token), sending in as JSON unless nil, and decodes a
+// 2xx JSON response into out.
+func (s *Server) githubDo(ctx context.Context, method, token, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, s.GitHubAPI+path, body)
 	if err != nil {
 		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -138,7 +152,7 @@ func (s *Server) githubDo(ctx context.Context, method, token, path string, v any
 	if res.StatusCode/100 != 2 {
 		return fmt.Errorf("github %s %s: %s", method, path, res.Status)
 	}
-	return json.NewDecoder(res.Body).Decode(v)
+	return json.NewDecoder(res.Body).Decode(out)
 }
 
 // safeNext allows only same-site relative paths, so login can't be used as

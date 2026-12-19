@@ -15,15 +15,29 @@ import {
   SidebarInset,
   SidebarProvider,
 } from "@/components/ui/sidebar";
-import { factory, getMe } from "@/lib/auth";
+import { factory, getMe, getSettings } from "@/lib/auth";
+import themes from "@/lib/themes.json";
+
+import "./themes.css";
 
 // Dashboard shell: full-height main area, projects in a sidebar on the left.
 export default async function FactoryLayout({ children }) {
-  const [me, { status, data: projects }, jar] = await Promise.all([getMe(), factory("/projects"), cookies()]);
+  const [me, { status, data: projects }, settings, jar] = await Promise.all([
+    getMe(),
+    factory("/projects"),
+    getSettings(),
+    cookies(),
+  ]);
   if (!me || status === 401) redirect("/");
+  // Dashboard-only theme: themes.css keys off these attributes; "system"/unknown → default look.
+  const theme = themes.find((t) => t.slug === settings?.theme);
 
   return (
-    <SidebarProvider defaultOpen={jar.get("sidebar_state")?.value !== "false"}>
+    <SidebarProvider
+      defaultOpen={jar.get("sidebar_state")?.value !== "false"}
+      data-theme={theme?.slug}
+      data-mode={theme?.mode}
+    >
       <Sidebar>
         <SidebarHeader className="h-16 justify-center border-b px-4">
           <span className="text-sm font-semibold">Projects</span>

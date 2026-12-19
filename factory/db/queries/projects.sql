@@ -3,8 +3,21 @@
 -- name: ListProjects :many
 SELECT * FROM projects WHERE owner_id = $1 ORDER BY created_at DESC;
 
+-- Seeds the default board workflow in the same statement (atomic, no tx).
 -- name: CreateProject :one
-INSERT INTO projects (owner_id, name) VALUES ($1, $2) RETURNING *;
+WITH p AS (
+    INSERT INTO projects (owner_id, name, key) VALUES ($1, $2, $3) RETURNING *
+), s AS (
+    INSERT INTO board_statuses (project_id, name, color, category, position)
+    SELECT p.id, d.name, d.color, d.category::status_category, d.position
+    FROM p CROSS JOIN (VALUES
+        ('To do',       '#87909e', 'todo',   'a1'),
+        ('In progress', '#5b8def', 'active', 'a2'),
+        ('Review',      '#f59e0b', 'active', 'a3'),
+        ('Done',        '#22c55e', 'done',   'a4')
+    ) AS d(name, color, category, position)
+)
+SELECT * FROM p;
 
 -- name: GetProject :one
 SELECT * FROM projects WHERE id = $1 AND owner_id = $2;
@@ -19,7 +32,8 @@ DELETE FROM projects WHERE id = $1 AND owner_id = $2;
 
 -- name: ListProjectRepos :many
 SELECT ir.repo_id, ir.full_name, ir.private, ir.installation_id,
-       ir.description, ir.stargazers_count, ir.forks_count, ir.language, ir.languages
+       ir.description, ir.stargazers_count, ir.forks_count, ir.language, ir.languages,
+       pr.issues_sync, pr.issues_synced_at, pr.issues_sync_error
 FROM project_repos pr
 JOIN projects p ON p.id = pr.project_id
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id

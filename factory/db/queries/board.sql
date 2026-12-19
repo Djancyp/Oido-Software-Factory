@@ -1,0 +1,164 @@
+-- Board (docs/architecture/board.md). Writes run in a tx that first calls
+-- LockProject (owner check + serialises moves, ADR-B02); later statements are
+-- then scoped by project_id alone. Reads join projects for owner_id.
+
+-- name: LockProject :one
+SELECT id, key FROM projects WHERE id = $1 AND owner_id = $2 FOR UPDATE;
+
+-- Owner check + next task number in one statement; also locks the row.
+-- name: NextTaskNumber :one
+UPDATE projects SET next_task_number = next_task_number + 1
+WHERE id = $1 AND owner_id = $2
+RETURNING next_task_number - 1 AS number;
+
+-- ---------- statuses ----------
+
+-- name: ListStatuses :many
+SELECT s.* FROM board_statuses s
+JOIN projects p ON p.id = s.project_id
+WHERE s.project_id = $1 AND p.owner_id = $2
+ORDER BY s.position;
+
+-- name: GetStatus :one
+SELECT * FROM board_statuses WHERE id = $1 AND project_id = $2;
+
+-- name: LastStatusPosition :one
+SELECT COALESCE(max(position), '')::text FROM board_statuses WHERE project_id = $1;
+
+-- name: CreateStatus :one
+INSERT INTO board_statuses (project_id, name, color, category, wip_limit, position)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING *;
+
+-- name: UpdateStatus :one
+UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6
+WHERE id = $1 AND project_id = $2
+RETURNING *;
+
+-- name: MoveStatus :one
+UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING *;
+
+-- name: CountStatuses :one
+SELECT count(*) FROM board_statuses WHERE project_id = $1;
+
+-- FK RESTRICT raises 23503 if tasks (incl. archived) still use it.
+-- name: DeleteStatus :execrows
+DELETE FROM board_statuses WHERE id = $1 AND project_id = $2;
+
+-- ---------- tasks ----------
+
+-- Board payload: no description (loaded with the detail sheet, ADR-B06).
+-- name: ListBoardTasks :many
+SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority,
+       t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
+       t.created_at, t.updated_at,
+       COALESCE(array_agg(tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids
+FROM tasks t
+JOIN projects p ON p.id = t.project_id
+LEFT JOIN task_tags tt ON tt.task_id = t.id
+WHERE t.project_id = $1 AND p.owner_id = $2
+  AND (sqlc.arg(include_archived)::bool OR t.archived_at IS NULL)
+GROUP BY t.id
+ORDER BY t.status_id, t.position
+LIMIT sqlc.arg(max_tasks);
+
+-- name: GetTaskByNumber :one
+SELECT t.* FROM tasks t
+JOIN projects p ON p.id = t.project_id
+WHERE t.project_id = $1 AND p.owner_id = $2 AND t.number = $3;
+
+-- name: GetTask :one
+SELECT * FROM tasks WHERE id = $1 AND project_id = $2;
+
+-- name: ListTaskTagIDs :many
+SELECT tag_id FROM task_tags WHERE task_id = $1 ORDER BY tag_id;
+
+-- Position of a neighbour, only if it sits in the given status of this project.
+-- name: TaskPosition :one
+SELECT position FROM tasks WHERE id = $1 AND project_id = $2 AND status_id = $3;
+
+-- name: StatusPosition :one
+SELECT position FROM board_statuses WHERE id = $1 AND project_id = $2;
+
+-- First position after $2 in a status, skipping the task being moved;
+-- '' = none (end of column). Archived tasks count: they keep their slot.
+-- name: NextTaskPosition :one
+SELECT COALESCE(min(position), '')::text FROM tasks
+WHERE status_id = sqlc.arg(status_id) AND position > sqlc.arg(after)::text AND id <> sqlc.arg(moving_id);
+
+-- name: NextStatusPosition :one
+SELECT COALESCE(min(position), '')::text FROM board_statuses
+WHERE project_id = sqlc.arg(project_id) AND position > sqlc.arg(after)::text AND id <> sqlc.arg(moving_id);
+
+-- A status changed category: its tasks' completed_at follows (as MoveTask).
+-- name: SyncCompleted :exec
+UPDATE tasks SET completed_at = CASE WHEN sqlc.arg(category)::status_category = 'done'
+                                     THEN COALESCE(completed_at, now()) END
+WHERE status_id = sqlc.arg(status_id);
+
+-- name: LastTaskPosition :one
+SELECT COALESCE(max(position), '')::text FROM tasks WHERE status_id = $1;
+
+-- name: CreateTask :one
+INSERT INTO tasks (project_id, number, status_id, position, title, description,
+                   priority, start_at, due_at, estimate_min, completed_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+        CASE WHEN (SELECT category FROM board_statuses WHERE id = $3) = 'done' THEN now() END)
+RETURNING *;
+
+-- Full-row write; the handler merges a PATCH onto GetTask first.
+-- name: UpdateTask :one
+UPDATE tasks SET title = $3, description = $4, priority = $5, start_at = $6,
+                 due_at = $7, estimate_min = $8, archived_at = $9, updated_at = now()
+WHERE id = $1 AND project_id = $2
+RETURNING *;
+
+-- completed_at follows the target status' category: set on entering 'done'
+-- (kept if already done), cleared on leaving it.
+-- name: MoveTask :one
+UPDATE tasks t SET status_id = s.id, position = sqlc.arg(position), updated_at = now(),
+    completed_at = CASE WHEN s.category = 'done' THEN COALESCE(t.completed_at, now()) END
+FROM board_statuses s
+WHERE t.id = sqlc.arg(id) AND t.project_id = sqlc.arg(project_id)
+  AND s.id = sqlc.arg(status_id) AND s.project_id = t.project_id
+RETURNING t.*;
+
+-- name: DeleteTask :execrows
+DELETE FROM tasks t USING projects p
+WHERE t.project_id = p.id AND t.id = $1 AND p.id = $2 AND p.owner_id = $3;
+
+-- ---------- tags ----------
+
+-- name: ListTags :many
+SELECT g.* FROM tags g
+JOIN projects p ON p.id = g.project_id
+WHERE g.project_id = $1 AND p.owner_id = $2
+ORDER BY g.name;
+
+-- name: CreateTag :one
+INSERT INTO tags (project_id, name, color)
+SELECT p.id, sqlc.arg(name), sqlc.arg(color) FROM projects p
+WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+RETURNING *;
+
+-- NULL arg = keep current value.
+-- name: UpdateTag :one
+UPDATE tags g SET name = COALESCE(sqlc.narg(name), g.name), color = COALESCE(sqlc.narg(color), g.color)
+FROM projects p
+WHERE g.project_id = p.id AND g.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+RETURNING g.*;
+
+-- name: DeleteTag :execrows
+DELETE FROM tags g USING projects p
+WHERE g.project_id = p.id AND g.id = $1 AND p.id = $2 AND p.owner_id = $3;
+
+-- Composite FKs reject a task or tag of another project (23503 → 404).
+-- name: AttachTag :execrows
+INSERT INTO task_tags (project_id, task_id, tag_id)
+SELECT p.id, sqlc.arg(task_id), sqlc.arg(tag_id) FROM projects p
+WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+ON CONFLICT (task_id, tag_id) DO UPDATE SET tag_id = EXCLUDED.tag_id; -- idempotent: 1 row either way
+
+-- name: DetachTag :execrows
+DELETE FROM task_tags tt USING projects p
+WHERE tt.project_id = p.id AND tt.task_id = $1 AND tt.tag_id = $2 AND p.id = $3 AND p.owner_id = $4;
