@@ -250,3 +250,28 @@ export async function addMember(projectId, login) {
 export async function removeMember(projectId, userId) {
   return call(`${p(projectId)}/members/${seg(userId)}`, "DELETE");
 }
+
+// ---- project files (files.md). Uploads go from the browser straight to the
+// factory (PUT /api/factory/projects/{id}/files), past Next's body limit.
+
+// The factory's messages here ("folder is not empty") are written for people.
+async function fileCall(path, method, body) {
+  let res;
+  try {
+    res = await factory(path, { method, body });
+  } catch {
+    return { error: "The server had a problem. Try again." };
+  }
+  if (res.status === 401) redirect("/");
+  refresh();
+  if (res.status >= 400) return { error: typeof res.data === "string" && res.data ? cap(res.data) : "Couldn't save." };
+  return { error: null };
+}
+
+export async function createFolder(projectId, path) {
+  return fileCall(`${p(projectId)}/folders`, "POST", { path: String(path) });
+}
+
+export async function deleteFile(projectId, path) {
+  return fileCall(`${p(projectId)}/files?path=${seg(path)}`, "DELETE");
+}

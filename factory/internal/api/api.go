@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/files"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/syncer"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/triage"
@@ -30,6 +31,7 @@ type Server struct {
 	DB     *pgxpool.Pool   // for transactions
 	Sync   *syncer.Syncer  // nil → issue sync endpoints answer 503
 	Triage *triage.Service // nil → triage endpoints answer 503
+	Files  *files.Store    // nil → file endpoints answer 503
 
 	// AuditRetentionMonths: audit months kept; older ones are dropped by the
 	// reaper (audit.md step 6). 0 keeps everything.
@@ -54,6 +56,7 @@ func (s *Server) Routes() http.Handler {
 	s.triageRoutes(mux)
 	s.agentOwnerRoutes(mux)
 	s.memberRoutes(mux)
+	s.fileRoutes(mux)
 	s.loginRoutes(mux)
 	// forwardAuth always checks with GET, so cross-origin writes are
 	// rejected here, not by the gateway.
@@ -206,6 +209,9 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	n, err := s.recordedRows(r, id, noTask, "project.delete", nil, func(q *store.Queries) (int64, error) {
 		return q.DeleteProject(r.Context(), store.DeleteProjectParams{ID: id, OwnerID: userID(r.Context())})
 	})
+	if err == nil && n > 0 {
+		s.removeProjectFiles(r.Context(), id)
+	}
 	s.writeRows(w, r, n, err)
 }
 
