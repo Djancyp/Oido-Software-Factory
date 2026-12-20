@@ -14,7 +14,7 @@ import (
 const attachTag = `-- name: AttachTag :execrows
 INSERT INTO task_tags (project_id, task_id, tag_id)
 SELECT p.id, $1, $2 FROM projects p
-WHERE p.id = $3 AND p.owner_id = $4
+WHERE p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4)
 ON CONFLICT (task_id, tag_id) DO UPDATE SET tag_id = EXCLUDED.tag_id
 `
 
@@ -22,7 +22,7 @@ type AttachTagParams struct {
 	TaskID    pgtype.UUID `json:"task_id"`
 	TagID     pgtype.UUID `json:"tag_id"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 // Composite FKs reject a task or tag of another project (23503 → 404).
@@ -31,7 +31,7 @@ func (q *Queries) AttachTag(ctx context.Context, arg AttachTagParams) (int64, er
 		arg.TaskID,
 		arg.TagID,
 		arg.ProjectID,
-		arg.OwnerID,
+		arg.UserID,
 	)
 	if err != nil {
 		return 0, err
@@ -92,7 +92,7 @@ func (q *Queries) CreateStatus(ctx context.Context, arg CreateStatusParams) (Boa
 const createTag = `-- name: CreateTag :one
 INSERT INTO tags (project_id, name, color)
 SELECT p.id, $1, $2 FROM projects p
-WHERE p.id = $3 AND p.owner_id = $4
+WHERE p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4)
 RETURNING id, project_id, name, color, triage_hint
 `
 
@@ -100,7 +100,7 @@ type CreateTagParams struct {
 	Name      string      `json:"name"`
 	Color     string      `json:"color"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 func (q *Queries) CreateTag(ctx context.Context, arg CreateTagParams) (Tag, error) {
@@ -108,7 +108,7 @@ func (q *Queries) CreateTag(ctx context.Context, arg CreateTagParams) (Tag, erro
 		arg.Name,
 		arg.Color,
 		arg.ProjectID,
-		arg.OwnerID,
+		arg.UserID,
 	)
 	var i Tag
 	err := row.Scan(
@@ -197,17 +197,17 @@ func (q *Queries) DeleteStatus(ctx context.Context, arg DeleteStatusParams) (int
 
 const deleteTag = `-- name: DeleteTag :execrows
 DELETE FROM tags g USING projects p
-WHERE g.project_id = p.id AND g.id = $1 AND p.id = $2 AND p.owner_id = $3
+WHERE g.project_id = p.id AND g.id = $1 AND p.id = $2 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $3)
 `
 
 type DeleteTagParams struct {
-	ID      pgtype.UUID `json:"id"`
-	ID_2    pgtype.UUID `json:"id_2"`
-	OwnerID pgtype.UUID `json:"owner_id"`
+	ID     pgtype.UUID `json:"id"`
+	ID_2   pgtype.UUID `json:"id_2"`
+	UserID pgtype.UUID `json:"user_id"`
 }
 
 func (q *Queries) DeleteTag(ctx context.Context, arg DeleteTagParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteTag, arg.ID, arg.ID_2, arg.OwnerID)
+	result, err := q.db.Exec(ctx, deleteTag, arg.ID, arg.ID_2, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -216,17 +216,17 @@ func (q *Queries) DeleteTag(ctx context.Context, arg DeleteTagParams) (int64, er
 
 const deleteTask = `-- name: DeleteTask :execrows
 DELETE FROM tasks t USING projects p
-WHERE t.project_id = p.id AND t.id = $1 AND p.id = $2 AND p.owner_id = $3
+WHERE t.project_id = p.id AND t.id = $1 AND p.id = $2 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $3)
 `
 
 type DeleteTaskParams struct {
-	ID      pgtype.UUID `json:"id"`
-	ID_2    pgtype.UUID `json:"id_2"`
-	OwnerID pgtype.UUID `json:"owner_id"`
+	ID     pgtype.UUID `json:"id"`
+	ID_2   pgtype.UUID `json:"id_2"`
+	UserID pgtype.UUID `json:"user_id"`
 }
 
 func (q *Queries) DeleteTask(ctx context.Context, arg DeleteTaskParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteTask, arg.ID, arg.ID_2, arg.OwnerID)
+	result, err := q.db.Exec(ctx, deleteTask, arg.ID, arg.ID_2, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -236,14 +236,14 @@ func (q *Queries) DeleteTask(ctx context.Context, arg DeleteTaskParams) (int64, 
 const detachTag = `-- name: DetachTag :execrows
 
 DELETE FROM task_tags tt USING projects p
-WHERE tt.project_id = p.id AND tt.task_id = $1 AND tt.tag_id = $2 AND p.id = $3 AND p.owner_id = $4
+WHERE tt.project_id = p.id AND tt.task_id = $1 AND tt.tag_id = $2 AND p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4)
 `
 
 type DetachTagParams struct {
-	TaskID  pgtype.UUID `json:"task_id"`
-	TagID   pgtype.UUID `json:"tag_id"`
-	ID      pgtype.UUID `json:"id"`
-	OwnerID pgtype.UUID `json:"owner_id"`
+	TaskID pgtype.UUID `json:"task_id"`
+	TagID  pgtype.UUID `json:"tag_id"`
+	ID     pgtype.UUID `json:"id"`
+	UserID pgtype.UUID `json:"user_id"`
 }
 
 // idempotent: 1 row either way
@@ -252,7 +252,7 @@ func (q *Queries) DetachTag(ctx context.Context, arg DetachTagParams) (int64, er
 		arg.TaskID,
 		arg.TagID,
 		arg.ID,
-		arg.OwnerID,
+		arg.UserID,
 	)
 	if err != nil {
 		return 0, err
@@ -322,17 +322,17 @@ func (q *Queries) GetTask(ctx context.Context, arg GetTaskParams) (Task, error) 
 const getTaskByNumber = `-- name: GetTaskByNumber :one
 SELECT t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable FROM tasks t
 JOIN projects p ON p.id = t.project_id
-WHERE t.project_id = $1 AND p.owner_id = $2 AND t.number = $3
+WHERE t.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2) AND t.number = $3
 `
 
 type GetTaskByNumberParams struct {
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 	Number    int32       `json:"number"`
 }
 
 func (q *Queries) GetTaskByNumber(ctx context.Context, arg GetTaskByNumberParams) (Task, error) {
-	row := q.db.QueryRow(ctx, getTaskByNumber, arg.ProjectID, arg.OwnerID, arg.Number)
+	row := q.db.QueryRow(ctx, getTaskByNumber, arg.ProjectID, arg.UserID, arg.Number)
 	var i Task
 	err := row.Scan(
 		&i.ID,
@@ -386,7 +386,7 @@ SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionabl
 FROM tasks t
 JOIN projects p ON p.id = t.project_id
 LEFT JOIN task_tags tt ON tt.task_id = t.id
-WHERE t.project_id = $1 AND p.owner_id = $2
+WHERE t.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
   AND ($3::bool OR t.archived_at IS NULL)
 GROUP BY t.id
 ORDER BY t.status_id, t.position
@@ -395,7 +395,7 @@ LIMIT $4
 
 type ListBoardTasksParams struct {
 	ProjectID       pgtype.UUID `json:"project_id"`
-	OwnerID         pgtype.UUID `json:"owner_id"`
+	UserID          pgtype.UUID `json:"user_id"`
 	IncludeArchived bool        `json:"include_archived"`
 	MaxTasks        int32       `json:"max_tasks"`
 }
@@ -423,7 +423,7 @@ type ListBoardTasksRow struct {
 func (q *Queries) ListBoardTasks(ctx context.Context, arg ListBoardTasksParams) ([]ListBoardTasksRow, error) {
 	rows, err := q.db.Query(ctx, listBoardTasks,
 		arg.ProjectID,
-		arg.OwnerID,
+		arg.UserID,
 		arg.IncludeArchived,
 		arg.MaxTasks,
 	)
@@ -465,18 +465,18 @@ const listStatuses = `-- name: ListStatuses :many
 
 SELECT s.id, s.project_id, s.name, s.color, s.category, s.wip_limit, s.position, s.triage_hint, s.agent_ready FROM board_statuses s
 JOIN projects p ON p.id = s.project_id
-WHERE s.project_id = $1 AND p.owner_id = $2
+WHERE s.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 ORDER BY s.position
 `
 
 type ListStatusesParams struct {
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 // ---------- statuses ----------
 func (q *Queries) ListStatuses(ctx context.Context, arg ListStatusesParams) ([]BoardStatus, error) {
-	rows, err := q.db.Query(ctx, listStatuses, arg.ProjectID, arg.OwnerID)
+	rows, err := q.db.Query(ctx, listStatuses, arg.ProjectID, arg.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -509,18 +509,18 @@ const listTags = `-- name: ListTags :many
 
 SELECT g.id, g.project_id, g.name, g.color, g.triage_hint FROM tags g
 JOIN projects p ON p.id = g.project_id
-WHERE g.project_id = $1 AND p.owner_id = $2
+WHERE g.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 ORDER BY g.name
 `
 
 type ListTagsParams struct {
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 // ---------- tags ----------
 func (q *Queries) ListTags(ctx context.Context, arg ListTagsParams) ([]Tag, error) {
-	rows, err := q.db.Query(ctx, listTags, arg.ProjectID, arg.OwnerID)
+	rows, err := q.db.Query(ctx, listTags, arg.ProjectID, arg.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -571,12 +571,12 @@ func (q *Queries) ListTaskTagIDs(ctx context.Context, taskID pgtype.UUID) ([]pgt
 
 const lockProject = `-- name: LockProject :one
 
-SELECT id, key FROM projects WHERE id = $1 AND owner_id = $2 FOR UPDATE
+SELECT id, key FROM projects WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2) FOR UPDATE
 `
 
 type LockProjectParams struct {
-	ID      pgtype.UUID `json:"id"`
-	OwnerID pgtype.UUID `json:"owner_id"`
+	ID     pgtype.UUID `json:"id"`
+	UserID pgtype.UUID `json:"user_id"`
 }
 
 type LockProjectRow struct {
@@ -588,7 +588,7 @@ type LockProjectRow struct {
 // LockProject (owner check + serialises moves, ADR-B02); later statements are
 // then scoped by project_id alone. Reads join projects for owner_id.
 func (q *Queries) LockProject(ctx context.Context, arg LockProjectParams) (LockProjectRow, error) {
-	row := q.db.QueryRow(ctx, lockProject, arg.ID, arg.OwnerID)
+	row := q.db.QueryRow(ctx, lockProject, arg.ID, arg.UserID)
 	var i LockProjectRow
 	err := row.Scan(&i.ID, &i.Key)
 	return i, err
@@ -688,18 +688,18 @@ func (q *Queries) NextStatusPosition(ctx context.Context, arg NextStatusPosition
 
 const nextTaskNumber = `-- name: NextTaskNumber :one
 UPDATE projects SET next_task_number = next_task_number + 1
-WHERE id = $1 AND owner_id = $2
+WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 RETURNING next_task_number - 1 AS number
 `
 
 type NextTaskNumberParams struct {
-	ID      pgtype.UUID `json:"id"`
-	OwnerID pgtype.UUID `json:"owner_id"`
+	ID     pgtype.UUID `json:"id"`
+	UserID pgtype.UUID `json:"user_id"`
 }
 
 // Owner check + next task number in one statement; also locks the row.
 func (q *Queries) NextTaskNumber(ctx context.Context, arg NextTaskNumberParams) (int32, error) {
-	row := q.db.QueryRow(ctx, nextTaskNumber, arg.ID, arg.OwnerID)
+	row := q.db.QueryRow(ctx, nextTaskNumber, arg.ID, arg.UserID)
 	var number int32
 	err := row.Scan(&number)
 	return number, err
@@ -820,7 +820,7 @@ func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (Boa
 const updateTag = `-- name: UpdateTag :one
 UPDATE tags g SET name = COALESCE($1, g.name), color = COALESCE($2, g.color)
 FROM projects p
-WHERE g.project_id = p.id AND g.id = $3 AND p.id = $4 AND p.owner_id = $5
+WHERE g.project_id = p.id AND g.id = $3 AND p.id = $4 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $5)
 RETURNING g.id, g.project_id, g.name, g.color, g.triage_hint
 `
 
@@ -829,7 +829,7 @@ type UpdateTagParams struct {
 	Color     pgtype.Text `json:"color"`
 	ID        pgtype.UUID `json:"id"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 // NULL arg = keep current value.
@@ -839,7 +839,7 @@ func (q *Queries) UpdateTag(ctx context.Context, arg UpdateTagParams) (Tag, erro
 		arg.Color,
 		arg.ID,
 		arg.ProjectID,
-		arg.OwnerID,
+		arg.UserID,
 	)
 	var i Tag
 	err := row.Scan(

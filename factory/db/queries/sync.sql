@@ -152,7 +152,7 @@ RETURNING pr.installation_id;
 -- name: RequestReconcileOwned :execrows
 UPDATE project_repos pr SET issues_synced_at = NULL
 FROM projects p
-WHERE pr.project_id = p.id AND p.id = $1 AND p.owner_id = $2 AND pr.github_repo_id = $3 AND pr.issues_sync;
+WHERE pr.project_id = p.id AND p.id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2) AND pr.github_repo_id = $3 AND pr.issues_sync;
 
 -- name: TaskLinked :one
 SELECT EXISTS (SELECT 1 FROM task_github WHERE task_id = $1);

@@ -3,12 +3,12 @@
 -- then scoped by project_id alone. Reads join projects for owner_id.
 
 -- name: LockProject :one
-SELECT id, key FROM projects WHERE id = $1 AND owner_id = $2 FOR UPDATE;
+SELECT id, key FROM projects WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2) FOR UPDATE;
 
 -- Owner check + next task number in one statement; also locks the row.
 -- name: NextTaskNumber :one
 UPDATE projects SET next_task_number = next_task_number + 1
-WHERE id = $1 AND owner_id = $2
+WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 RETURNING next_task_number - 1 AS number;
 
 -- ---------- statuses ----------
@@ -16,7 +16,7 @@ RETURNING next_task_number - 1 AS number;
 -- name: ListStatuses :many
 SELECT s.* FROM board_statuses s
 JOIN projects p ON p.id = s.project_id
-WHERE s.project_id = $1 AND p.owner_id = $2
+WHERE s.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 ORDER BY s.position;
 
 -- name: GetStatus :one
@@ -56,7 +56,7 @@ SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionabl
 FROM tasks t
 JOIN projects p ON p.id = t.project_id
 LEFT JOIN task_tags tt ON tt.task_id = t.id
-WHERE t.project_id = $1 AND p.owner_id = $2
+WHERE t.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
   AND (sqlc.arg(include_archived)::bool OR t.archived_at IS NULL)
 GROUP BY t.id
 ORDER BY t.status_id, t.position
@@ -65,7 +65,7 @@ LIMIT sqlc.arg(max_tasks);
 -- name: GetTaskByNumber :one
 SELECT t.* FROM tasks t
 JOIN projects p ON p.id = t.project_id
-WHERE t.project_id = $1 AND p.owner_id = $2 AND t.number = $3;
+WHERE t.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2) AND t.number = $3;
 
 -- name: GetTask :one
 SELECT * FROM tasks WHERE id = $1 AND project_id = $2;
@@ -125,40 +125,40 @@ RETURNING t.*;
 
 -- name: DeleteTask :execrows
 DELETE FROM tasks t USING projects p
-WHERE t.project_id = p.id AND t.id = $1 AND p.id = $2 AND p.owner_id = $3;
+WHERE t.project_id = p.id AND t.id = $1 AND p.id = $2 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $3);
 
 -- ---------- tags ----------
 
 -- name: ListTags :many
 SELECT g.* FROM tags g
 JOIN projects p ON p.id = g.project_id
-WHERE g.project_id = $1 AND p.owner_id = $2
+WHERE g.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 ORDER BY g.name;
 
 -- name: CreateTag :one
 INSERT INTO tags (project_id, name, color)
 SELECT p.id, sqlc.arg(name), sqlc.arg(color) FROM projects p
-WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+WHERE p.id = sqlc.arg(project_id) AND p.id IN (SELECT project_id FROM project_members WHERE user_id = sqlc.arg(user_id))
 RETURNING *;
 
 -- NULL arg = keep current value.
 -- name: UpdateTag :one
 UPDATE tags g SET name = COALESCE(sqlc.narg(name), g.name), color = COALESCE(sqlc.narg(color), g.color)
 FROM projects p
-WHERE g.project_id = p.id AND g.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+WHERE g.project_id = p.id AND g.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.id IN (SELECT project_id FROM project_members WHERE user_id = sqlc.arg(user_id))
 RETURNING g.*;
 
 -- name: DeleteTag :execrows
 DELETE FROM tags g USING projects p
-WHERE g.project_id = p.id AND g.id = $1 AND p.id = $2 AND p.owner_id = $3;
+WHERE g.project_id = p.id AND g.id = $1 AND p.id = $2 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $3);
 
 -- Composite FKs reject a task or tag of another project (23503 → 404).
 -- name: AttachTag :execrows
 INSERT INTO task_tags (project_id, task_id, tag_id)
 SELECT p.id, sqlc.arg(task_id), sqlc.arg(tag_id) FROM projects p
-WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+WHERE p.id = sqlc.arg(project_id) AND p.id IN (SELECT project_id FROM project_members WHERE user_id = sqlc.arg(user_id))
 ON CONFLICT (task_id, tag_id) DO UPDATE SET tag_id = EXCLUDED.tag_id; -- idempotent: 1 row either way
 
 -- name: DetachTag :execrows
 DELETE FROM task_tags tt USING projects p
-WHERE tt.project_id = p.id AND tt.task_id = $1 AND tt.tag_id = $2 AND p.id = $3 AND p.owner_id = $4;
+WHERE tt.project_id = p.id AND tt.task_id = $1 AND tt.tag_id = $2 AND p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4);

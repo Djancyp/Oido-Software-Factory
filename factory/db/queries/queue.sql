@@ -27,22 +27,35 @@ WHERE t.project_id = $1 AND s.agent_ready AND t.archived_at IS NULL
 
 -- ---------- tokens (owner, session) ----------
 
+-- A member mints a token for themselves.
 -- name: CreateAgentToken :one
-INSERT INTO agent_tokens (project_id, name, hash)
-SELECT p.id, sqlc.arg(name), sqlc.arg(hash) FROM projects p
-WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+INSERT INTO agent_tokens (project_id, user_id, name, hash)
+SELECT m.project_id, m.user_id, sqlc.arg(name), sqlc.arg(hash) FROM project_members m
+WHERE m.project_id = sqlc.arg(project_id) AND m.user_id = sqlc.arg(user_id)
 RETURNING id, name, created_at;
 
+-- Every member sees every token (whose agent holds what); mine = caller's.
 -- name: ListAgentTokens :many
-SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at FROM agent_tokens k
-JOIN projects p ON p.id = k.project_id
-WHERE k.project_id = $1 AND p.owner_id = $2
+SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at, k.user_id,
+       u.name AS user_name, (k.user_id = sqlc.arg(user_id)) AS mine
+FROM agent_tokens k
+JOIN users u ON u.id = k.user_id
+WHERE k.project_id = sqlc.arg(project_id)
+  AND k.project_id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = sqlc.arg(user_id))
 ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC;
 
+-- Its holder or the project owner may revoke.
 -- name: RevokeAgentToken :execrows
 UPDATE agent_tokens k SET revoked_at = COALESCE(k.revoked_at, now())
 FROM projects p
-WHERE k.project_id = p.id AND k.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id);
+WHERE k.project_id = p.id AND k.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id)
+  AND (k.user_id = sqlc.arg(user_id) OR p.owner_id = sqlc.arg(user_id));
+
+-- Removing a member revokes their tokens (claims then expire, below).
+-- name: RevokeMemberTokens :many
+UPDATE agent_tokens SET revoked_at = now()
+WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL
+RETURNING id;
 
 -- A revoked token's claims expire now, so the reaper hands their tasks back.
 -- name: ExpireTokenClaims :exec
@@ -53,6 +66,7 @@ UPDATE task_claims SET lease_until = now() WHERE token_id = $1;
 -- name: AgentTokenByHash :one
 UPDATE agent_tokens SET last_used_at = now()
 WHERE hash = $1 AND revoked_at IS NULL
+  AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = agent_tokens.project_id AND m.user_id = agent_tokens.user_id)
 RETURNING id, project_id, name;
 
 -- First 'active' column: where a claimed task goes.
@@ -119,8 +133,9 @@ INSERT INTO agent_events (project_id, task_id, token_id, kind, detail) VALUES ($
 -- ---------- owner views ----------
 
 -- name: ListClaims :many
-SELECT c.task_id, c.lease_until, k.name AS agent FROM task_claims c
+SELECT c.task_id, c.lease_until, k.name AS agent, u.name AS user_name FROM task_claims c
 JOIN agent_tokens k ON k.id = c.token_id
+JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1;
 
 -- name: ListTaskAgentEvents :many

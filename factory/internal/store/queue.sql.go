@@ -39,6 +39,7 @@ const agentTokenByHash = `-- name: AgentTokenByHash :one
 
 UPDATE agent_tokens SET last_used_at = now()
 WHERE hash = $1 AND revoked_at IS NULL
+  AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = agent_tokens.project_id AND m.user_id = agent_tokens.user_id)
 RETURNING id, project_id, name
 `
 
@@ -141,9 +142,9 @@ func (q *Queries) CountTokenFiled(ctx context.Context, tokenID pgtype.UUID) (int
 
 const createAgentToken = `-- name: CreateAgentToken :one
 
-INSERT INTO agent_tokens (project_id, name, hash)
-SELECT p.id, $1, $2 FROM projects p
-WHERE p.id = $3 AND p.owner_id = $4
+INSERT INTO agent_tokens (project_id, user_id, name, hash)
+SELECT m.project_id, m.user_id, $1, $2 FROM project_members m
+WHERE m.project_id = $3 AND m.user_id = $4
 RETURNING id, name, created_at
 `
 
@@ -151,7 +152,7 @@ type CreateAgentTokenParams struct {
 	Name      string      `json:"name"`
 	Hash      []byte      `json:"hash"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 type CreateAgentTokenRow struct {
@@ -161,12 +162,13 @@ type CreateAgentTokenRow struct {
 }
 
 // ---------- tokens (owner, session) ----------
+// A member mints a token for themselves.
 func (q *Queries) CreateAgentToken(ctx context.Context, arg CreateAgentTokenParams) (CreateAgentTokenRow, error) {
 	row := q.db.QueryRow(ctx, createAgentToken,
 		arg.Name,
 		arg.Hash,
 		arg.ProjectID,
-		arg.OwnerID,
+		arg.UserID,
 	)
 	var i CreateAgentTokenRow
 	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
@@ -312,15 +314,18 @@ func (q *Queries) GetClaim(ctx context.Context, arg GetClaimParams) (TaskClaim, 
 }
 
 const listAgentTokens = `-- name: ListAgentTokens :many
-SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at FROM agent_tokens k
-JOIN projects p ON p.id = k.project_id
-WHERE k.project_id = $1 AND p.owner_id = $2
+SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at, k.user_id,
+       u.name AS user_name, (k.user_id = $1) AS mine
+FROM agent_tokens k
+JOIN users u ON u.id = k.user_id
+WHERE k.project_id = $2
+  AND k.project_id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = $1)
 ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC
 `
 
 type ListAgentTokensParams struct {
+	UserID    pgtype.UUID `json:"user_id"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
 }
 
 type ListAgentTokensRow struct {
@@ -329,10 +334,14 @@ type ListAgentTokensRow struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
 	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+	UserID     pgtype.UUID        `json:"user_id"`
+	UserName   string             `json:"user_name"`
+	Mine       bool               `json:"mine"`
 }
 
+// Every member sees every token (whose agent holds what); mine = caller's.
 func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams) ([]ListAgentTokensRow, error) {
-	rows, err := q.db.Query(ctx, listAgentTokens, arg.ProjectID, arg.OwnerID)
+	rows, err := q.db.Query(ctx, listAgentTokens, arg.UserID, arg.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -346,6 +355,9 @@ func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams
 			&i.CreatedAt,
 			&i.LastUsedAt,
 			&i.RevokedAt,
+			&i.UserID,
+			&i.UserName,
+			&i.Mine,
 		); err != nil {
 			return nil, err
 		}
@@ -359,8 +371,9 @@ func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams
 
 const listClaims = `-- name: ListClaims :many
 
-SELECT c.task_id, c.lease_until, k.name AS agent FROM task_claims c
+SELECT c.task_id, c.lease_until, k.name AS agent, u.name AS user_name FROM task_claims c
 JOIN agent_tokens k ON k.id = c.token_id
+JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1
 `
 
@@ -368,6 +381,7 @@ type ListClaimsRow struct {
 	TaskID     pgtype.UUID        `json:"task_id"`
 	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
 	Agent      string             `json:"agent"`
+	UserName   string             `json:"user_name"`
 }
 
 // ---------- owner views ----------
@@ -380,7 +394,12 @@ func (q *Queries) ListClaims(ctx context.Context, projectID pgtype.UUID) ([]List
 	var items []ListClaimsRow
 	for rows.Next() {
 		var i ListClaimsRow
-		if err := rows.Scan(&i.TaskID, &i.LeaseUntil, &i.Agent); err != nil {
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.LeaseUntil,
+			&i.Agent,
+			&i.UserName,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -594,21 +613,55 @@ func (q *Queries) RenewClaim(ctx context.Context, arg RenewClaimParams) (pgtype.
 const revokeAgentToken = `-- name: RevokeAgentToken :execrows
 UPDATE agent_tokens k SET revoked_at = COALESCE(k.revoked_at, now())
 FROM projects p
-WHERE k.project_id = p.id AND k.id = $1 AND p.id = $2 AND p.owner_id = $3
+WHERE k.project_id = p.id AND k.id = $1 AND p.id = $2
+  AND (k.user_id = $3 OR p.owner_id = $3)
 `
 
 type RevokeAgentTokenParams struct {
 	ID        pgtype.UUID `json:"id"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
+// Its holder or the project owner may revoke.
 func (q *Queries) RevokeAgentToken(ctx context.Context, arg RevokeAgentTokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeAgentToken, arg.ID, arg.ProjectID, arg.OwnerID)
+	result, err := q.db.Exec(ctx, revokeAgentToken, arg.ID, arg.ProjectID, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const revokeMemberTokens = `-- name: RevokeMemberTokens :many
+UPDATE agent_tokens SET revoked_at = now()
+WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL
+RETURNING id
+`
+
+type RevokeMemberTokensParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	UserID    pgtype.UUID `json:"user_id"`
+}
+
+// Removing a member revokes their tokens (claims then expire, below).
+func (q *Queries) RevokeMemberTokens(ctx context.Context, arg RevokeMemberTokensParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, revokeMemberTokens, arg.ProjectID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setTaskNotActionable = `-- name: SetTaskNotActionable :exec

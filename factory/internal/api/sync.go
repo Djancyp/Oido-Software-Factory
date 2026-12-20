@@ -96,7 +96,7 @@ func (s *Server) resync(w http.ResponseWriter, r *http.Request) {
 	if !ok || s.syncOff(w) {
 		return
 	}
-	n, err := s.Q.RequestReconcileOwned(r.Context(), store.RequestReconcileOwnedParams{ID: pid, OwnerID: userID(r.Context()), GithubRepoID: repoID})
+	n, err := s.Q.RequestReconcileOwned(r.Context(), store.RequestReconcileOwnedParams{ID: pid, UserID: userID(r.Context()), GithubRepoID: repoID})
 	if s.boardErr(w, r, err, "") {
 		return
 	}

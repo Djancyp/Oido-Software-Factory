@@ -151,7 +151,7 @@ SELECT t.id FROM tasks t
 JOIN projects p ON p.id = t.project_id
 JOIN project_triage pt ON pt.project_id = p.id
 JOIN board_statuses s ON s.id = t.status_id
-WHERE p.id = $1 AND p.owner_id = $2 AND s.id = $3
+WHERE p.id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2) AND s.id = $3
   AND t.archived_at IS NULL AND s.category <> 'done'
 ORDER BY t.number
 LIMIT $4
@@ -160,7 +160,7 @@ ON CONFLICT (task_id) DO UPDATE SET next_attempt = now(), attempts = 0, last_err
 
 type EnqueueStatusParams struct {
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 	StatusID  pgtype.UUID `json:"status_id"`
 	MaxTasks  int32       `json:"max_tasks"`
 }
@@ -170,7 +170,7 @@ type EnqueueStatusParams struct {
 func (q *Queries) EnqueueStatus(ctx context.Context, arg EnqueueStatusParams) (int64, error) {
 	result, err := q.db.Exec(ctx, enqueueStatus,
 		arg.ProjectID,
-		arg.OwnerID,
+		arg.UserID,
 		arg.StatusID,
 		arg.MaxTasks,
 	)
@@ -186,20 +186,20 @@ INSERT INTO triage_jobs (task_id)
 SELECT t.id FROM tasks t
 JOIN projects p ON p.id = t.project_id
 JOIN project_triage pt ON pt.project_id = p.id
-WHERE t.id = $1 AND p.id = $2 AND p.owner_id = $3
+WHERE t.id = $1 AND p.id = $2 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $3)
 ON CONFLICT (task_id) DO UPDATE SET next_attempt = now(), attempts = 0, last_error = NULL, enqueued_at = now()
 `
 
 type EnqueueTriageParams struct {
-	ID      pgtype.UUID `json:"id"`
-	ID_2    pgtype.UUID `json:"id_2"`
-	OwnerID pgtype.UUID `json:"owner_id"`
+	ID     pgtype.UUID `json:"id"`
+	ID_2   pgtype.UUID `json:"id_2"`
+	UserID pgtype.UUID `json:"user_id"`
 }
 
 // ---- jobs
 // Queue (or re-queue) one task; only if triage is on for its project.
 func (q *Queries) EnqueueTriage(ctx context.Context, arg EnqueueTriageParams) (int64, error) {
-	result, err := q.db.Exec(ctx, enqueueTriage, arg.ID, arg.ID_2, arg.OwnerID)
+	result, err := q.db.Exec(ctx, enqueueTriage, arg.ID, arg.ID_2, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -212,7 +212,7 @@ SELECT t.id FROM tasks t
 JOIN projects p ON p.id = t.project_id
 JOIN project_triage pt ON pt.project_id = p.id
 JOIN board_statuses s ON s.id = t.status_id
-WHERE p.id = $1 AND p.owner_id = $2
+WHERE p.id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
   AND t.archived_at IS NULL AND s.category <> 'done'
   AND NOT EXISTS (SELECT 1 FROM triage_runs r WHERE r.task_id = t.id)
 ORDER BY t.number
@@ -222,13 +222,13 @@ ON CONFLICT (task_id) DO NOTHING
 
 type EnqueueUntriagedParams struct {
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 	MaxTasks  int32       `json:"max_tasks"`
 }
 
 // Open tasks never triaged and not queued, oldest first.
 func (q *Queries) EnqueueUntriaged(ctx context.Context, arg EnqueueUntriagedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, enqueueUntriaged, arg.ProjectID, arg.OwnerID, arg.MaxTasks)
+	result, err := q.db.Exec(ctx, enqueueUntriaged, arg.ProjectID, arg.UserID, arg.MaxTasks)
 	if err != nil {
 		return 0, err
 	}
@@ -266,19 +266,19 @@ const latestTriageRun = `-- name: LatestTriageRun :one
 
 SELECT r.id, r.project_id, r.task_id, r.model, r.request, r.response, r.applied, r.suggested, r.undone_at, r.created_at FROM triage_runs r
 JOIN projects p ON p.id = r.project_id
-WHERE r.task_id = $1 AND p.id = $2 AND p.owner_id = $3
+WHERE r.task_id = $1 AND p.id = $2 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $3)
 ORDER BY r.created_at DESC LIMIT 1
 `
 
 type LatestTriageRunParams struct {
-	TaskID  pgtype.UUID `json:"task_id"`
-	ID      pgtype.UUID `json:"id"`
-	OwnerID pgtype.UUID `json:"owner_id"`
+	TaskID pgtype.UUID `json:"task_id"`
+	ID     pgtype.UUID `json:"id"`
+	UserID pgtype.UUID `json:"user_id"`
 }
 
 // ---- runs (API)
 func (q *Queries) LatestTriageRun(ctx context.Context, arg LatestTriageRunParams) (TriageRun, error) {
-	row := q.db.QueryRow(ctx, latestTriageRun, arg.TaskID, arg.ID, arg.OwnerID)
+	row := q.db.QueryRow(ctx, latestTriageRun, arg.TaskID, arg.ID, arg.UserID)
 	var i TriageRun
 	err := row.Scan(
 		&i.ID,
@@ -360,14 +360,14 @@ const setStatusHint = `-- name: SetStatusHint :execrows
 
 UPDATE board_statuses s SET triage_hint = $1
 FROM projects p
-WHERE s.project_id = p.id AND s.id = $2 AND p.id = $3 AND p.owner_id = $4
+WHERE s.project_id = p.id AND s.id = $2 AND p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4)
 `
 
 type SetStatusHintParams struct {
 	Hint      pgtype.Text `json:"hint"`
 	ID        pgtype.UUID `json:"id"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 // ---- hints (API; NULL clears)
@@ -376,7 +376,7 @@ func (q *Queries) SetStatusHint(ctx context.Context, arg SetStatusHintParams) (i
 		arg.Hint,
 		arg.ID,
 		arg.ProjectID,
-		arg.OwnerID,
+		arg.UserID,
 	)
 	if err != nil {
 		return 0, err
@@ -387,14 +387,14 @@ func (q *Queries) SetStatusHint(ctx context.Context, arg SetStatusHintParams) (i
 const setTagHint = `-- name: SetTagHint :execrows
 UPDATE tags g SET triage_hint = $1
 FROM projects p
-WHERE g.project_id = p.id AND g.id = $2 AND p.id = $3 AND p.owner_id = $4
+WHERE g.project_id = p.id AND g.id = $2 AND p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4)
 `
 
 type SetTagHintParams struct {
 	Hint      pgtype.Text `json:"hint"`
 	ID        pgtype.UUID `json:"id"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 func (q *Queries) SetTagHint(ctx context.Context, arg SetTagHintParams) (int64, error) {
@@ -402,7 +402,7 @@ func (q *Queries) SetTagHint(ctx context.Context, arg SetTagHintParams) (int64, 
 		arg.Hint,
 		arg.ID,
 		arg.ProjectID,
-		arg.OwnerID,
+		arg.UserID,
 	)
 	if err != nil {
 		return 0, err

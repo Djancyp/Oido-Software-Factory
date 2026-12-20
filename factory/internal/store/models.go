@@ -140,6 +140,7 @@ type AgentToken struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
 	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+	UserID     pgtype.UUID        `json:"user_id"`
 }
 
 type BoardStatus struct {
@@ -197,6 +198,12 @@ type Project struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 	Key            string             `json:"key"`
 	NextTaskNumber int32              `json:"next_task_number"`
+}
+
+type ProjectMember struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	UserID    pgtype.UUID        `json:"user_id"`
+	AddedAt   pgtype.Timestamptz `json:"added_at"`
 }
 
 type ProjectRepo struct {

@@ -66,7 +66,7 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	rand.Read(raw) // never fails (crypto/rand, Go ≥ 1.24)
 	token := tokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	sum := sha256.Sum256([]byte(token))
-	row, err := s.Q.CreateAgentToken(r.Context(), store.CreateAgentTokenParams{Name: name, Hash: sum[:], ProjectID: pid, OwnerID: userID(r.Context())})
+	row, err := s.Q.CreateAgentToken(r.Context(), store.CreateAgentTokenParams{Name: name, Hash: sum[:], ProjectID: pid, UserID: userID(r.Context())})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -79,10 +79,10 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, OwnerID: userID(ctx)}); s.boardErr(w, r, err, "") {
+	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); s.boardErr(w, r, err, "") {
 		return
 	}
-	ts, err := s.Q.ListAgentTokens(ctx, store.ListAgentTokensParams{ProjectID: pid, OwnerID: userID(ctx)})
+	ts, err := s.Q.ListAgentTokens(ctx, store.ListAgentTokensParams{ProjectID: pid, UserID: userID(ctx)})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -98,7 +98,7 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	}
 	var n int64
 	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
-		if n, err = q.RevokeAgentToken(r.Context(), store.RevokeAgentTokenParams{ID: tok, ProjectID: pid, OwnerID: userID(r.Context())}); err != nil || n == 0 {
+		if n, err = q.RevokeAgentToken(r.Context(), store.RevokeAgentTokenParams{ID: tok, ProjectID: pid, UserID: userID(r.Context())}); err != nil || n == 0 {
 			return err
 		}
 		return q.ExpireTokenClaims(r.Context(), tok)

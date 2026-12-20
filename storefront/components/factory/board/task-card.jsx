@@ -156,6 +156,7 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
             <span>
               <span className="sr-only">Being worked on by agent </span>
               {claim.agent}
+              {claim.user && <span className="font-normal text-muted-foreground"> · {claim.user}</span>}
             </span>
           </span>
         )}

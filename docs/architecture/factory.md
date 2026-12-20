@@ -15,7 +15,7 @@ Non-functional
 - Public at `https://$DOMAIN/api/factory/*` (Traefik strips `/api/factory`).
 - No session logic duplicated; auth-gateway stays the only session owner.
 
-Out of scope now: roles/teams sharing projects, the code-generation work itself, events on RabbitMQ.
+Out of scope now (teams: see pipeline.md, project members): the code-generation work itself, events on RabbitMQ.
 
 ## Architecture
 

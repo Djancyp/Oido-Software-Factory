@@ -417,7 +417,7 @@ func (s *Syncer) CreateIssue(ctx context.Context, ownerID, projectID, taskID pgt
 	} else if err != nil {
 		return is, err
 	}
-	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: projectID, OwnerID: ownerID}); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: projectID, UserID: ownerID}); errors.Is(err, pgx.ErrNoRows) {
 		return is, ErrNotFound
 	} else if err != nil {
 		return is, err

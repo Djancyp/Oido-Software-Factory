@@ -95,14 +95,14 @@ func (q *Queries) ListTaskBlockers(ctx context.Context, taskID pgtype.UUID) ([]p
 
 const removeDependency = `-- name: RemoveDependency :execrows
 DELETE FROM task_dependencies d USING projects p
-WHERE d.project_id = p.id AND d.task_id = $1 AND d.blocker_id = $2 AND p.id = $3 AND p.owner_id = $4
+WHERE d.project_id = p.id AND d.task_id = $1 AND d.blocker_id = $2 AND p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4)
 `
 
 type RemoveDependencyParams struct {
 	TaskID    pgtype.UUID `json:"task_id"`
 	BlockerID pgtype.UUID `json:"blocker_id"`
 	ID        pgtype.UUID `json:"id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 func (q *Queries) RemoveDependency(ctx context.Context, arg RemoveDependencyParams) (int64, error) {
@@ -110,7 +110,7 @@ func (q *Queries) RemoveDependency(ctx context.Context, arg RemoveDependencyPara
 		arg.TaskID,
 		arg.BlockerID,
 		arg.ID,
-		arg.OwnerID,
+		arg.UserID,
 	)
 	if err != nil {
 		return 0, err

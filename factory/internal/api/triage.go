@@ -76,16 +76,13 @@ func (s *Server) patchTriage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "auto_apply is required", http.StatusBadRequest)
 		return
 	}
-	_, err := s.Q.SetTriageAutoApply(r.Context(), store.SetTriageAutoApplyParams{ProjectID: pid, OwnerID: userID(r.Context()), AutoApply: *b.AutoApply})
-	if s.boardErr(w, r, err, "") {
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	n, err := s.Q.SetTriageAutoApply(r.Context(), store.SetTriageAutoApplyParams{ProjectID: pid, OwnerID: userID(r.Context()), AutoApply: *b.AutoApply})
+	s.writeRows(w, r, n, err) // 0 rows: a member, not the owner
 }
 
-// triageEnabled is owner-scoped: another user's project → ErrNoRows.
+// triageEnabled is member-scoped: a project you're not in → ErrNoRows.
 func (s *Server) triageEnabled(ctx context.Context, pid pgtype.UUID) (bool, error) {
-	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, OwnerID: userID(ctx)}); err != nil {
+	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); err != nil {
 		return false, err
 	}
 	return s.Q.TriageEnabled(ctx, pid)
@@ -110,7 +107,7 @@ func (s *Server) setTriageKey(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	// Owner check before the key leaves for TypeSafe.
-	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, OwnerID: userID(ctx)}); s.boardErr(w, r, err, "") {
+	if _, err := s.Q.OwnedProject(ctx, store.OwnedProjectParams{ID: pid, OwnerID: userID(ctx)}); s.boardErr(w, r, err, "") {
 		return
 	}
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -139,8 +136,8 @@ func (s *Server) deleteTriageKey(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	// idempotent; 404 only for a project that isn't yours
-	if _, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: pid, OwnerID: userID(r.Context())}); s.boardErr(w, r, err, "") {
+	// idempotent; 404 only for a project you don't own
+	if _, err := s.Q.OwnedProject(r.Context(), store.OwnedProjectParams{ID: pid, OwnerID: userID(r.Context())}); s.boardErr(w, r, err, "") {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -167,7 +164,7 @@ func (s *Server) triageTask(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.needTriage(w, r, pid) {
 		return
 	}
-	n, err := s.Q.EnqueueTriage(r.Context(), store.EnqueueTriageParams{ID: tid, ID_2: pid, OwnerID: userID(r.Context())})
+	n, err := s.Q.EnqueueTriage(r.Context(), store.EnqueueTriageParams{ID: tid, ID_2: pid, UserID: userID(r.Context())})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -184,7 +181,7 @@ func (s *Server) triageUntriaged(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.needTriage(w, r, pid) {
 		return
 	}
-	n, err := s.Q.EnqueueUntriaged(r.Context(), store.EnqueueUntriagedParams{ProjectID: pid, OwnerID: userID(r.Context()), MaxTasks: maxBulkTriage})
+	n, err := s.Q.EnqueueUntriaged(r.Context(), store.EnqueueUntriagedParams{ProjectID: pid, UserID: userID(r.Context()), MaxTasks: maxBulkTriage})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -197,7 +194,7 @@ func (s *Server) triageStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.needTriage(w, r, pid) {
 		return
 	}
-	n, err := s.Q.EnqueueStatus(r.Context(), store.EnqueueStatusParams{ProjectID: pid, OwnerID: userID(r.Context()), StatusID: sid, MaxTasks: maxBulkTriage})
+	n, err := s.Q.EnqueueStatus(r.Context(), store.EnqueueStatusParams{ProjectID: pid, UserID: userID(r.Context()), StatusID: sid, MaxTasks: maxBulkTriage})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -215,7 +212,7 @@ func (s *Server) getTaskTriage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"run": nil, "job": nil}
-	run, err := s.Q.LatestTriageRun(ctx, store.LatestTriageRunParams{TaskID: tid, ID: pid, OwnerID: userID(ctx)})
+	run, err := s.Q.LatestTriageRun(ctx, store.LatestTriageRunParams{TaskID: tid, ID: pid, UserID: userID(ctx)})
 	switch {
 	case err == nil:
 		out["run"] = map[string]any{
@@ -224,7 +221,7 @@ func (s *Server) getTaskTriage(w http.ResponseWriter, r *http.Request) {
 		}
 	case errors.Is(err, pgx.ErrNoRows):
 		// owner check for the no-run case
-		if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, OwnerID: userID(ctx)}); s.boardErr(w, r, err, "") {
+		if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); s.boardErr(w, r, err, "") {
 			return
 		}
 	default:

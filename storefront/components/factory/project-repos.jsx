@@ -25,20 +25,16 @@ export function ProjectRepos({ project, repos, installations }) {
     .filter((g) => g.repos.length > 0);
 
   return (
-    <section aria-labelledby="repos-heading">
-      <h2 id="repos-heading" className="text-lg font-semibold">
-        Repositories
-      </h2>
-
+    <div>
       {repos.length === 0 ? (
-        <Empty className="mt-4 border">
+        <Empty className="border">
           <EmptyHeader>
             <EmptyTitle>No repositories in this project yet</EmptyTitle>
             <EmptyDescription>Add one below from the repositories you granted Oido.</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
-        <ItemGroup aria-label="Repositories in this project" className="mt-4">
+        <ItemGroup aria-label="Repositories in this project">
           {repos.map((r) => (
             <Item key={r.repo_id} role="listitem" variant="outline">
               <ItemContent>
@@ -100,6 +96,6 @@ export function ProjectRepos({ project, repos, installations }) {
           </>
         )}
       </div>
-    </section>
+    </div>
   );
 }

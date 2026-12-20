@@ -12,6 +12,30 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addMember = `-- name: AddMember :one
+INSERT INTO project_members (project_id, user_id)
+SELECT p.id, i.user_id FROM projects p
+JOIN identities i ON i.provider = 'github' AND lower(i.login) = lower($1)
+WHERE p.id = $2 AND p.owner_id = $3
+ON CONFLICT (project_id, user_id) DO UPDATE SET added_at = project_members.added_at
+RETURNING project_members.user_id
+`
+
+type AddMemberParams struct {
+	Login     string      `json:"login"`
+	ProjectID pgtype.UUID `json:"project_id"`
+	OwnerID   pgtype.UUID `json:"owner_id"`
+}
+
+// Owner only. Only users who have signed in once (they have an identity) can
+// be added; 0 rows → no such user or not your project. Idempotent.
+func (q *Queries) AddMember(ctx context.Context, arg AddMemberParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, addMember, arg.Login, arg.ProjectID, arg.OwnerID)
+	var user_id pgtype.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
 const allocateRepo = `-- name: AllocateRepo :execrows
 INSERT INTO project_repos (project_id, installation_id, github_repo_id)
 SELECT p.id, ir.installation_id, ir.repo_id
@@ -106,16 +130,16 @@ func (q *Queries) DeleteProject(ctx context.Context, arg DeleteProjectParams) (i
 }
 
 const getProject = `-- name: GetProject :one
-SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM projects WHERE id = $1 AND owner_id = $2
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM projects WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 `
 
 type GetProjectParams struct {
-	ID      pgtype.UUID `json:"id"`
-	OwnerID pgtype.UUID `json:"owner_id"`
+	ID     pgtype.UUID `json:"id"`
+	UserID pgtype.UUID `json:"user_id"`
 }
 
 func (q *Queries) GetProject(ctx context.Context, arg GetProjectParams) (Project, error) {
-	row := q.db.QueryRow(ctx, getProject, arg.ID, arg.OwnerID)
+	row := q.db.QueryRow(ctx, getProject, arg.ID, arg.UserID)
 	var i Project
 	err := row.Scan(
 		&i.ID,
@@ -129,6 +153,61 @@ func (q *Queries) GetProject(ctx context.Context, arg GetProjectParams) (Project
 	return i, err
 }
 
+const listMembers = `-- name: ListMembers :many
+
+SELECT u.id, u.name, u.avatar_url, COALESCE(i.login, '')::text AS login, m.added_at,
+       (u.id = p.owner_id) AS owner
+FROM project_members m
+JOIN projects p ON p.id = m.project_id
+JOIN users u ON u.id = m.user_id
+LEFT JOIN identities i ON i.user_id = u.id AND i.provider = 'github'
+WHERE m.project_id = $1
+  AND m.project_id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = $2)
+ORDER BY owner DESC, m.added_at
+`
+
+type ListMembersParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	UserID    pgtype.UUID `json:"user_id"`
+}
+
+type ListMembersRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	Name      string             `json:"name"`
+	AvatarUrl pgtype.Text        `json:"avatar_url"`
+	Login     string             `json:"login"`
+	AddedAt   pgtype.Timestamptz `json:"added_at"`
+	Owner     bool               `json:"owner"`
+}
+
+// ---------- members (docs/architecture/pipeline.md) ----------
+func (q *Queries) ListMembers(ctx context.Context, arg ListMembersParams) ([]ListMembersRow, error) {
+	rows, err := q.db.Query(ctx, listMembers, arg.ProjectID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMembersRow
+	for rows.Next() {
+		var i ListMembersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.AvatarUrl,
+			&i.Login,
+			&i.AddedAt,
+			&i.Owner,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectRepos = `-- name: ListProjectRepos :many
 SELECT ir.repo_id, ir.full_name, ir.private, ir.installation_id,
        ir.description, ir.stargazers_count, ir.forks_count, ir.language, ir.languages,
@@ -136,13 +215,13 @@ SELECT ir.repo_id, ir.full_name, ir.private, ir.installation_id,
 FROM project_repos pr
 JOIN projects p ON p.id = pr.project_id
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
-WHERE pr.project_id = $1 AND p.owner_id = $2
+WHERE pr.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 ORDER BY ir.full_name
 `
 
 type ListProjectReposParams struct {
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 type ListProjectReposRow struct {
@@ -161,7 +240,7 @@ type ListProjectReposRow struct {
 }
 
 func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposParams) ([]ListProjectReposRow, error) {
-	rows, err := q.db.Query(ctx, listProjectRepos, arg.ProjectID, arg.OwnerID)
+	rows, err := q.db.Query(ctx, listProjectRepos, arg.ProjectID, arg.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -195,12 +274,13 @@ func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposPara
 
 const listProjects = `-- name: ListProjects :many
 
-SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM projects WHERE owner_id = $1 ORDER BY created_at DESC
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id = $1) ORDER BY created_at DESC
 `
 
-// Every query is scoped by owner_id: a project of another user is "not found".
-func (q *Queries) ListProjects(ctx context.Context, ownerID pgtype.UUID) ([]Project, error) {
-	rows, err := q.db.Query(ctx, listProjects, ownerID)
+// Reads are scoped by membership, settings by owner_id: a project you're not
+// in is "not found"; one you're in but don't own answers 404 on owner writes.
+func (q *Queries) ListProjects(ctx context.Context, userID pgtype.UUID) ([]Project, error) {
+	rows, err := q.db.Query(ctx, listProjects, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -225,6 +305,45 @@ func (q *Queries) ListProjects(ctx context.Context, ownerID pgtype.UUID) ([]Proj
 		return nil, err
 	}
 	return items, nil
+}
+
+const ownedProject = `-- name: OwnedProject :one
+SELECT id FROM projects WHERE id = $1 AND owner_id = $2
+`
+
+type OwnedProjectParams struct {
+	ID      pgtype.UUID `json:"id"`
+	OwnerID pgtype.UUID `json:"owner_id"`
+}
+
+// Owner-only settings probe (triage key, members).
+func (q *Queries) OwnedProject(ctx context.Context, arg OwnedProjectParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, ownedProject, arg.ID, arg.OwnerID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const removeMember = `-- name: RemoveMember :execrows
+DELETE FROM project_members m USING projects p
+WHERE m.project_id = p.id AND p.id = $1 AND m.user_id = $2
+  AND m.user_id <> p.owner_id
+  AND (p.owner_id = $3 OR m.user_id = $3)
+`
+
+type RemoveMemberParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	MemberID  pgtype.UUID `json:"member_id"`
+	UserID    pgtype.UUID `json:"user_id"`
+}
+
+// The owner removes anyone but themselves; a member removes themselves.
+func (q *Queries) RemoveMember(ctx context.Context, arg RemoveMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeMember, arg.ProjectID, arg.MemberID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const renameProject = `-- name: RenameProject :one

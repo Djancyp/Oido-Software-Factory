@@ -24,4 +24,4 @@ ON CONFLICT (task_id, blocker_id) DO NOTHING;
 
 -- name: RemoveDependency :execrows
 DELETE FROM task_dependencies d USING projects p
-WHERE d.project_id = p.id AND d.task_id = $1 AND d.blocker_id = $2 AND p.id = $3 AND p.owner_id = $4;
+WHERE d.project_id = p.id AND d.task_id = $1 AND d.blocker_id = $2 AND p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4);

@@ -98,7 +98,7 @@ func (s *Server) boardEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: id, OwnerID: userID(r.Context())}); s.boardErr(w, r, err, "") {
+	if _, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: id, UserID: userID(r.Context())}); s.boardErr(w, r, err, "") {
 		return
 	}
 	flusher, ok := w.(http.Flusher)

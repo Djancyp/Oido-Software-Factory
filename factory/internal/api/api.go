@@ -47,6 +47,7 @@ func (s *Server) Routes() http.Handler {
 	s.syncRoutes(mux)
 	s.triageRoutes(mux)
 	s.agentOwnerRoutes(mux)
+	s.memberRoutes(mux)
 	// forwardAuth always checks with GET, so cross-origin writes are
 	// rejected here, not by the gateway.
 	return http.NewCrossOriginProtection().Handler(mux)
@@ -103,11 +104,11 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := userID(r.Context())
-	p, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: id, OwnerID: uid})
+	p, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: id, UserID: uid})
 	if s.writeErr(w, r, err) {
 		return
 	}
-	repos, err := s.Q.ListProjectRepos(r.Context(), store.ListProjectReposParams{ProjectID: id, OwnerID: uid})
+	repos, err := s.Q.ListProjectRepos(r.Context(), store.ListProjectReposParams{ProjectID: id, UserID: uid})
 	if err != nil {
 		s.fail(w, r, err)
 		return

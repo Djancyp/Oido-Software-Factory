@@ -250,7 +250,7 @@ func (s *Service) editRun(ctx context.Context, ownerID, projectID, runID pgtype.
 	}
 	defer tx.Rollback(ctx)
 	q := s.Q.WithTx(tx)
-	if _, err := q.LockProject(ctx, store.LockProjectParams{ID: projectID, OwnerID: ownerID}); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := q.LockProject(ctx, store.LockProjectParams{ID: projectID, UserID: ownerID}); errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return err
