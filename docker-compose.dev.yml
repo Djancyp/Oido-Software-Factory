@@ -13,6 +13,10 @@ services:
       - "--entrypoints.websecure.address=:443"
       - "--entrypoints.websecure.http.tls=true"
       - "--entrypoints.websecure.http.middlewares=ratelimit@file"
+      # Public tunnel target (cloudflared → here): plain HTTP, bound to
+      # localhost, serves only the GitHub webhook (router below).
+      - "--entrypoints.webhook.address=:8089"
+      - "--entrypoints.webhook.http.middlewares=ratelimit@file"
       - "--providers.file.filename=/etc/traefik/dynamic.yml"
       - "--api.dashboard=true"
       - "--api.insecure=true" # dashboard on :8090, dev only
@@ -20,6 +24,7 @@ services:
       - "80:80"
       - "443:443"
       - "8090:8080"
+      - "127.0.0.1:8089:8089" # webhook tunnel target; never 0.0.0.0
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ./docker/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
@@ -118,7 +123,14 @@ services:
       - "traefik.http.routers.gateway.entrypoints=websecure"
       - "traefik.http.routers.gateway.middlewares=gateway-strip"
       - "traefik.http.middlewares.gateway-strip.stripprefix.prefixes=/api"
+      - "traefik.http.routers.gateway.service=gateway"
       - "traefik.http.services.gateway.loadbalancer.server.port=8080"
+      # GitHub webhook through the tunnel: any Host (the tunnel's), this one
+      # path and method only; everything else on :8089 is a 404.
+      - "traefik.http.routers.gateway-webhook.rule=Path(`/api/github/webhook`) && Method(`POST`)"
+      - "traefik.http.routers.gateway-webhook.entrypoints=webhook"
+      - "traefik.http.routers.gateway-webhook.middlewares=gateway-strip"
+      - "traefik.http.routers.gateway-webhook.service=gateway"
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
