@@ -72,6 +72,8 @@ the project board" or "GitHub issue in owner/repo".
 | `work_item` | noul | Is `ticket` a work item for the project? Vague tickets count; placeholders, test entries and remarks don't. |
 | `concrete` | noul, companion to `priority` | Does `ticket` describe a concrete problem or request? (A Score always picks a level: "test" came back 96% "low".) |
 | `dup_<id>` | noul per candidate, candidate embedded | Does `ticket` report the same problem or request as `existing_ticket`? |
+| `actionable` | noul | Could an engineer start work on `ticket` without asking anyone a question, and tell when it is done? (agent-queue.md) |
+| `dep_<id>` | noul per duplicate candidate | Must `existing_ticket` be finished before work on `ticket` can start? (agent-queue.md) |
 
 ## Truth table (internal/triage/decide.go)
 
@@ -82,6 +84,11 @@ the project board" or "GitHub issue in owner/repo".
 | Column | task in a `todo` column, P(choice) ≥ 0.8 and fit ≥ 0.7 | P ≥ 0.5 and fit ≥ 0.3 | `done` columns, or a task already started |
 | Tag | P ≥ 0.8 | P ≥ 0.5 | removing a tag |
 | Priority | priority is `none`, concrete ≥ 0.7 and P(top level) ≥ 0.6 | concrete ≥ 0.3 and P ≥ 0.4 | overriding a set priority, or a placeholder ticket |
+| Actionable | not judged yet and P ≥ 0.8 (true) or ≤ 0.2 (false) | between: the nearer side | overriding a person's value |
+| Dependency | never | P ≥ 0.7, candidate not a duplicate, edge not there yet | auto-applying; accepting a cycle (409) |
+
+A ticket marked not actionable is cleared and queued again when its title or description changes
+(trigger `actionable_retriage`, migration 000008).
 
 The priority rule reads the most likely level rather than the Score mean, because the mean hides
 two-peaked answers. A suggestion that was dismissed is never made again for that task.

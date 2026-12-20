@@ -410,6 +410,20 @@ func (q *Queries) SetTagHint(ctx context.Context, arg SetTagHintParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const setTaskActionable = `-- name: SetTaskActionable :exec
+UPDATE tasks SET actionable = $2, updated_at = now() WHERE id = $1
+`
+
+type SetTaskActionableParams struct {
+	ID         pgtype.UUID `json:"id"`
+	Actionable pgtype.Bool `json:"actionable"`
+}
+
+func (q *Queries) SetTaskActionable(ctx context.Context, arg SetTaskActionableParams) error {
+	_, err := q.db.Exec(ctx, setTaskActionable, arg.ID, arg.Actionable)
+	return err
+}
+
 const setTaskArchived = `-- name: SetTaskArchived :exec
 UPDATE tasks SET archived_at = CASE WHEN $1::bool THEN COALESCE(archived_at, now()) END,
                  updated_at = now()
@@ -698,7 +712,7 @@ func (q *Queries) TriageTags(ctx context.Context, projectID pgtype.UUID) ([]Tria
 const triageTask = `-- name: TriageTask :one
 
 SELECT t.id, t.project_id, t.number, t.title, t.description, t.priority, t.status_id,
-       t.archived_at, s.category, p.key AS project_key,
+       t.archived_at, t.actionable, s.category, p.key AS project_key,
        COALESCE((SELECT ir.full_name FROM task_github l
         JOIN project_repos pr ON pr.project_id = l.project_id AND pr.github_repo_id = l.github_repo_id
         JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
@@ -718,6 +732,7 @@ type TriageTaskRow struct {
 	Priority    TaskPriority       `json:"priority"`
 	StatusID    pgtype.UUID        `json:"status_id"`
 	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
+	Actionable  pgtype.Bool        `json:"actionable"`
 	Category    StatusCategory     `json:"category"`
 	ProjectKey  string             `json:"project_key"`
 	Repo        string             `json:"repo"`
@@ -736,6 +751,7 @@ func (q *Queries) TriageTask(ctx context.Context, id pgtype.UUID) (TriageTaskRow
 		&i.Priority,
 		&i.StatusID,
 		&i.ArchivedAt,
+		&i.Actionable,
 		&i.Category,
 		&i.ProjectKey,
 		&i.Repo,

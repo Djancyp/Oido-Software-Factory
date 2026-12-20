@@ -535,6 +535,8 @@ const describe = (a) =>
     priority: `Priority ${PRIORITY[a.value]?.label ?? a.value}`,
     duplicate: `Duplicate of ${a.value}: archive`,
     not_ticket: "Not a ticket: archive",
+    actionable: a.value === "true" ? "Ready for an agent: actionable" : "Not actionable: needs more detail",
+    dependency: `Blocked by ${a.value}`,
   })[a.kind] ?? a.kind;
 
 const describeDone = (a) =>
@@ -544,6 +546,8 @@ const describeDone = (a) =>
     priority: `Set priority ${PRIORITY[a.value]?.label ?? a.value}`,
     duplicate: `Archived as a duplicate of ${a.value}`,
     not_ticket: "Archived: not a ticket",
+    actionable: a.value === "true" ? "Marked actionable" : "Marked not actionable: needs more detail",
+    dependency: `Marked blocked by ${a.value}`,
   })[a.kind] ?? a.kind;
 
 // Latest triage run: what it changed (undo), what it suggests (accept /

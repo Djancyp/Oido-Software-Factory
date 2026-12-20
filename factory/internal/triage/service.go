@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -200,6 +201,8 @@ func (s *Service) Accept(ctx context.Context, ownerID, projectID, runID pgtype.U
 			a.From = t.StatusID.String()
 		case KindPriority:
 			a.From = string(t.Priority)
+		case KindActionable:
+			a.From = boolText(t.Actionable)
 		}
 		if err := apply(ctx, q, projectID, run.TaskID, a); err != nil {
 			return nil, nil, err
@@ -308,6 +311,25 @@ func apply(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID,
 		return q.SetTaskPriority(ctx, store.SetTaskPriorityParams{ID: taskID, Priority: store.TaskPriority(a.Value)})
 	case KindDuplicate, KindNotTicket:
 		return q.SetTaskArchived(ctx, store.SetTaskArchivedParams{ID: taskID, Archived: true})
+	case KindActionable:
+		return q.SetTaskActionable(ctx, store.SetTaskActionableParams{ID: taskID, Actionable: pgtype.Bool{Bool: a.Value == "true", Valid: true}})
+	case KindDependency:
+		blocker, err := uuid(a.TargetID)
+		if err != nil {
+			return err
+		}
+		// Same rule as the API: no cycles. The board changed since the run?
+		// Then accepting conflicts instead of making a loop.
+		if cycle, err := q.WouldCycle(ctx, store.WouldCycleParams{TaskID: taskID, BlockerID: blocker}); err != nil {
+			return err
+		} else if cycle {
+			return ErrConflict
+		}
+		_, err = q.AddDependency(ctx, store.AddDependencyParams{ProjectID: projectID, TaskID: taskID, BlockerID: blocker, Source: "triage"})
+		if isFK(err) {
+			return ErrConflict // blocker deleted meanwhile
+		}
+		return err
 	}
 	return fmt.Errorf("triage: unknown action %q", a.Kind)
 }
@@ -340,8 +362,20 @@ func revert(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID
 		return q.SetTaskPriority(ctx, store.SetTaskPriorityParams{ID: taskID, Priority: store.TaskPriority(a.From)})
 	case KindDuplicate, KindNotTicket:
 		return q.SetTaskArchived(ctx, store.SetTaskArchivedParams{ID: taskID, Archived: false})
+	case KindActionable:
+		if boolText(t.Actionable) != a.Value {
+			return nil // set by a person since
+		}
+		return q.SetTaskActionable(ctx, store.SetTaskActionableParams{ID: taskID, Actionable: pgtype.Bool{Bool: a.From == "true", Valid: a.From != ""}})
 	}
 	return nil
+}
+
+func boolText(b pgtype.Bool) string {
+	if !b.Valid {
+		return ""
+	}
+	return strconv.FormatBool(b.Bool)
 }
 
 func moveToEnd(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID, statusID string) error {
@@ -364,13 +398,21 @@ func moveToEnd(ctx context.Context, q *store.Queries, projectID, taskID pgtype.U
 // ---- helpers
 
 func current(ctx context.Context, q *store.Queries, t store.TriageTaskRow) (Current, error) {
-	c := Current{StatusID: t.StatusID.String(), StatusCategory: string(t.Category), Priority: string(t.Priority), TagIDs: map[string]bool{}}
+	c := Current{StatusID: t.StatusID.String(), StatusCategory: string(t.Category), Priority: string(t.Priority),
+		Actionable: boolText(t.Actionable), TagIDs: map[string]bool{}, BlockerIDs: map[string]bool{}}
 	ids, err := q.ListTaskTagIDs(ctx, t.ID)
 	if err != nil {
 		return c, err
 	}
 	for _, id := range ids {
 		c.TagIDs[id.String()] = true
+	}
+	blockers, err := q.ListTaskBlockers(ctx, t.ID)
+	if err != nil {
+		return c, err
+	}
+	for _, id := range blockers {
+		c.BlockerIDs[id.String()] = true
 	}
 	c.Linked, err = q.TaskLinked(ctx, t.ID)
 	return c, err

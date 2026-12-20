@@ -44,7 +44,9 @@ func TestLive(t *testing.T) {
 		tags     []string
 		priority string // expected top level, "" = don't check, "-" = none
 		dup      string
-		noise    bool // archived as not a work item
+		noise    bool   // archived as not a work item
+		act      string // "true" | "false" | "" = don't check (agent-queue.md)
+		dep      string // expected blocked-by candidate key
 	}
 	// A sure duplicate is archived and nothing else is applied (decide.go).
 	cases := []struct {
@@ -69,6 +71,10 @@ func TestLive(t *testing.T) {
 		{"this is cool", "", want{noise: true}},
 		{"asdfgh", "", want{noise: true}},
 		{"Can't log in with Google since last update", "Google login redirects to /login again. Other providers work.", want{dup: "OSF-1"}},
+		// actionable and dependency (agent-queue.md step 3)
+		{"Rename 'Anual' to 'Annual' on the pricing page", "In app/pricing/table.tsx the header says 'Anual'. Change it to 'Annual'. Done when the pricing page shows 'Annual'.", want{act: "true"}}, // no tag check: a copy fix reads as neither bug nor feature
+		{"Make it better", "", want{status: "Needs info", act: "false"}},
+		{"Add a date-range filter to the CSV report export", "Once CSV export exists, add from/to date pickers so users export only that range.", want{tags: []string{"feature"}, dep: "OSF-2"}},
 	}
 	dir := filepath.Join("testdata", "live")
 	os.MkdirAll(dir, 0o755)
@@ -86,7 +92,9 @@ func TestLive(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d.request.json", i)), reqJSON, 0o644)
 		os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d.response.json", i)), raw, 0o644)
 
-		applied, suggested, err := Decide(in, fresh, res.Answers, nil)
+		cur := fresh
+		cur.Actionable = "" // judge it
+		applied, suggested, err := Decide(in, cur, res.Answers, nil)
 		if err != nil {
 			t.Fatalf("%q: %v", tc.title, err)
 		}
@@ -94,7 +102,7 @@ func TestLive(t *testing.T) {
 		for _, a := range append(applied, suggested...) {
 			got[a.Kind] = append(got[a.Kind], a.Value+"/"+a.State)
 		}
-		t.Logf("%-45q model=%s status=%v tags=%v priority=%v dup=%v", tc.title, res.Model, got[KindStatus], got[KindTag], got[KindPriority], got[KindDuplicate])
+		t.Logf("%-45q model=%s status=%v tags=%v priority=%v dup=%v act=%v dep=%v", tc.title, res.Model, got[KindStatus], got[KindTag], got[KindPriority], got[KindDuplicate], got[KindActionable], got[KindDependency])
 		for id, a := range res.Answers {
 			if a.Noul != nil {
 				t.Logf("    %-14s noul=%.2f", id, *a.Noul)
@@ -130,6 +138,14 @@ func TestLive(t *testing.T) {
 			check(len(got[KindPriority]) == 0, "no priority")
 		} else if tc.want.priority != "" {
 			check(has(KindPriority, tc.want.priority), "priority "+tc.want.priority)
+		}
+		if tc.want.act != "" {
+			check(has(KindActionable, tc.want.act), "actionable "+tc.want.act)
+		}
+		if tc.want.dep != "" {
+			check(has(KindDependency, tc.want.dep), "dependency "+tc.want.dep)
+		} else {
+			check(len(got[KindDependency]) == 0, "no dependency")
 		}
 		if tc.want.dup != "" {
 			check(has(KindDuplicate, tc.want.dup), "duplicate "+tc.want.dup)

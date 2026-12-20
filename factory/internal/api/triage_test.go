@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,6 +33,7 @@ func TestTriageFlow(t *testing.T) {
 
 	// Fake TypeSafe: only "good-key" works; answers every question it gets.
 	var lastReq triage.Request
+	dupP := 0.9 // answer to dup_* questions
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer good-key" {
 			http.Error(w, `{"detail":"bad key"}`, 401)
@@ -50,6 +52,8 @@ func TestTriageFlow(t *testing.T) {
 				ans[id] = map[string]any{"type": "choice", "choice": "Needs info", "probabilities": map[string]float64{"Needs info": 0.9, "To do": 0.1}}
 			case id == "priority":
 				ans[id] = map[string]any{"type": "score", "probabilities": map[string]float64{"0": 0.05, "1": 0.1, "2": 0.8, "3": 0.05}}
+			case strings.HasPrefix(id, "dup_"):
+				ans[id] = map[string]any{"type": "noul", "noul": dupP}
 			case strings.HasPrefix(id, "tag_"):
 				ans[id] = map[string]any{"type": "noul", "noul": 0.6} // unsure → suggestion
 			default:
@@ -151,16 +155,18 @@ func TestTriageFlow(t *testing.T) {
 		}
 	}
 	must(do(alice, "GET", base+"/tasks/"+task.ID+"/triage", ""), 200, "task triage", &tr)
-	if len(tr.Run.Applied) != 2 || len(tr.Run.Suggested) != 1 || tr.Run.Suggested[0].Kind != "tag" {
+	if len(tr.Run.Applied) != 3 || len(tr.Run.Suggested) != 1 || tr.Run.Suggested[0].Kind != "tag" { // status, actionable, priority
 		t.Fatalf("run: %+v", tr.Run)
 	}
 	var cur struct {
-		StatusID string `json:"status_id"`
-		Priority string
-		TagIDs   []string `json:"tag_ids"`
+		StatusID   string `json:"status_id"`
+		Priority   string
+		Actionable *bool
+		TagIDs     []string `json:"tag_ids"`
+		BlockerIDs []string `json:"blocker_ids"`
 	}
 	must(do(alice, "GET", base+"/tasks/1", ""), 200, "task", &cur)
-	if cur.StatusID != info.ID || cur.Priority != "high" || len(cur.TagIDs) != 0 {
+	if cur.StatusID != info.ID || cur.Priority != "high" || len(cur.TagIDs) != 0 || cur.Actionable == nil || !*cur.Actionable {
 		t.Fatalf("applied: %+v", cur)
 	}
 	var board struct {
@@ -182,7 +188,7 @@ func TestTriageFlow(t *testing.T) {
 	must(do(alice, "POST", run+"/undo", ""), 204, "undo")
 	must(do(alice, "POST", run+"/undo", ""), 409, "undo twice")
 	must(do(alice, "GET", base+"/tasks/1", ""), 200, "task after undo", &cur)
-	if cur.StatusID != todo || cur.Priority != "none" || len(cur.TagIDs) != 1 {
+	if cur.StatusID != todo || cur.Priority != "none" || len(cur.TagIDs) != 1 || cur.Actionable != nil {
 		t.Fatalf("after undo: %+v", cur)
 	}
 
@@ -239,6 +245,52 @@ func TestTriageFlow(t *testing.T) {
 		FROM tasks t JOIN triage_runs r ON r.task_id = t.id WHERE t.id = $1`, dup2.ID).Scan(&dupArchived, &nApplied, &nSuggested)
 	if dupArchived || nApplied != 0 || nSuggested == 0 {
 		t.Fatalf("auto-apply off: archived=%v applied=%d suggested=%d", dupArchived, nApplied, nSuggested)
+	}
+
+	// Dependency: not a duplicate but needs the first task → suggested only;
+	// accepting adds the blocked-by edge (source triage).
+	must(do(alice, "PATCH", base+"/triage", `{"auto_apply":true}`), 204, "auto-apply on")
+	dupP = 0.1
+	var dep struct {
+		ID     string
+		Number int
+	}
+	must(do(alice, "POST", base+"/tasks", `{"title":"Remember me on login","status_id":"`+todo+`"}`), 201, "dep task", &dep)
+	runAll()
+	must(do(alice, "GET", base+"/tasks/"+dep.ID+"/triage", ""), 200, "dep triage", &tr)
+	depIdx := -1
+	for i, a := range tr.Run.Suggested {
+		if a.Kind == "dependency" {
+			depIdx = i
+		}
+	}
+	for _, a := range tr.Run.Applied {
+		if a.Kind == "dependency" {
+			t.Fatal("dependency auto-applied")
+		}
+	}
+	if depIdx < 0 {
+		t.Fatalf("no dependency suggestion: %+v", tr.Run)
+	}
+	must(do(alice, "POST", fmt.Sprintf("%s/triage-runs/%s/suggestions/%d/accept", base, tr.Run.ID, depIdx), ""), 204, "accept dependency")
+	var depSource string
+	pool.QueryRow(ctx, "SELECT source FROM task_dependencies WHERE task_id = $1", dep.ID).Scan(&depSource)
+	if depSource != "triage" {
+		t.Fatalf("dependency edge: source %q", depSource)
+	}
+
+	// Not actionable + a person adds detail → cleared and queued again.
+	must(do(alice, "PATCH", base+"/tasks/"+dep.ID, `{"actionable":false}`), 200, "mark not actionable")
+	must(do(alice, "PATCH", base+"/tasks/"+dep.ID, `{"description":"Keep the session for 30 days when the box is ticked."}`), 200, "add detail", &cur)
+	var queued bool
+	pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM triage_jobs WHERE task_id = $1)", dep.ID).Scan(&queued)
+	if cur.Actionable != nil || !queued {
+		t.Fatalf("re-judge after edit: actionable=%v queued=%v", cur.Actionable, queued)
+	}
+	runAll()
+	must(do(alice, "GET", fmt.Sprintf("%s/tasks/%d", base, dep.Number), ""), 200, "re-judged", &cur)
+	if cur.Actionable == nil || !*cur.Actionable {
+		t.Fatalf("not re-judged: %v", cur.Actionable)
 	}
 
 	must(do(alice, "DELETE", base+"/triage-key", ""), 204, "delete key")

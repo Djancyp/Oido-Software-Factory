@@ -14,11 +14,13 @@ import (
 )
 
 const (
-	KindStatus    = "status"
-	KindTag       = "tag"
-	KindPriority  = "priority"
-	KindDuplicate = "duplicate"
-	KindNotTicket = "not_ticket" // archive: a placeholder, not a work item
+	KindStatus     = "status"
+	KindTag        = "tag"
+	KindPriority   = "priority"
+	KindDuplicate  = "duplicate"
+	KindNotTicket  = "not_ticket" // archive: a placeholder, not a work item
+	KindActionable = "actionable" // Value "true" | "false"; From "" = was not judged
+	KindDependency = "dependency" // blocked by TargetID; only ever suggested
 
 	StateApplied   = "applied"
 	StateUndone    = "undone"
@@ -48,7 +50,9 @@ type Current struct {
 	StatusCategory string // todo | active | done
 	Priority       string
 	TagIDs         map[string]bool
-	Linked         bool // to a GitHub issue: archiving wouldn't close it
+	Linked         bool            // to a GitHub issue: archiving wouldn't close it
+	Actionable     string          // "" (not judged), "true", "false"
+	BlockerIDs     map[string]bool // existing blocked-by edges
 }
 
 // Decide maps answers to actions. A missing or malformed answer is an
@@ -144,6 +148,33 @@ func Decide(in Input, cur Current, ans map[string]Answer, dismissed map[string]b
 		}
 		if !cur.TagIDs[o.ID] && p >= TagSuggest {
 			add(Action{Kind: KindTag, TargetID: o.ID, Value: o.Name, P: p}, p >= TagApply)
+		}
+	}
+
+	if cur.Actionable == "" { // fill blanks only, like priority
+		p, err := noul(ans, qActionable)
+		if err != nil {
+			return nil, nil, err
+		}
+		switch {
+		case p >= ActionableYes:
+			add(Action{Kind: KindActionable, Value: "true", P: p}, true)
+		case p <= ActionableNo:
+			add(Action{Kind: KindActionable, Value: "false", P: 1 - p}, true)
+		case p >= 0.5:
+			add(Action{Kind: KindActionable, Value: "true", P: p}, false)
+		default:
+			add(Action{Kind: KindActionable, Value: "false", P: 1 - p}, false)
+		}
+	}
+
+	for _, c := range in.Dups {
+		p, err := noul(ans, qDep(c.ID))
+		if err != nil {
+			return nil, nil, err
+		}
+		if p >= DepSuggest && !cur.BlockerIDs[c.ID] && (best == nil || best.ID != c.ID || bestP < DupSuggest) {
+			add(Action{Kind: KindDependency, TargetID: c.ID, Value: c.Key, P: p}, false)
 		}
 	}
 

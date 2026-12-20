@@ -1,6 +1,6 @@
 # Agent Work Queue: Dependencies, Ranking, Ready Gate, Claims — Design
 
-Status: **Proposed** (2026-12-20). Built: steps 1–2 (dependencies, ready gate and rank).
+Status: **Proposed** (2026-12-20). Built: steps 1–3 (dependencies, ready gate and rank, triage questions).
 Builds on board.md (tasks, statuses), triage.md (Jev, job and run tables) and github-issues.md.
 
 Goal: an LLM coding agent asks the factory "what next?", gets exactly one task that is unblocked,
@@ -281,7 +281,11 @@ tasks not claimed).
    `ready` in `GET /board`. UI: column switch, card "#n" / "Held" with reasons, "Ready for an agent" in
    the panel. Gate and rank run in Go rather than one SQL statement, so reasons and order share one
    tested function; claim (step 4) will call the same `queue.Rank`.
-3. Triage: `actionable` and `dep_<id>` questions, live probe again (triage.md step 4 method).
+3. ✅ Triage: `actionable` and `dep_<id>` questions (truth table in triage.md), re-judge on edit
+   (migration 000008), accept/undo for both kinds. Live probe 2026-12-20 on jev-1.16.0, 21 tickets:
+   every actionable answer pointed the right way (clear tickets ≥ 0.8 or suggested, vague ones
+   applied false); the one real dependency (CSV date filter → CSV export) was suggested, with no
+   false dependency on the other 20. 0.8/0.2 and 0.7 thresholds kept.
 4. Agent tokens + `/agent/*` router + Traefik route + claim/heartbeat/complete/release + reaper +
    `agent_events`. API test: 10 concurrent claims → 10 distinct tasks in rank order.
 5. GitHub: parse `blocked by #N`, write PR link on complete, `OSF-42` in PR title auto-links (board.md

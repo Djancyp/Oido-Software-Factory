@@ -26,12 +26,16 @@ func TestDecide(t *testing.T) {
 		Tags:     []Option{{ID: "g-bug", Name: "bug", Hint: "b"}},
 		Dups:     []Candidate{{ID: "d1", Key: "OSF-1"}},
 	}
-	fresh := Current{StatusID: "s-todo", StatusCategory: "todo", Priority: "none", TagIDs: map[string]bool{}}
+	// Actionable already judged: the base cases stay about columns, tags, priority.
+	fresh := Current{StatusID: "s-todo", StatusCategory: "todo", Priority: "none", TagIDs: map[string]bool{}, Actionable: "true"}
+	unjudged := fresh
+	unjudged.Actionable = ""
 	base := func() map[string]Answer {
 		return map[string]Answer{
 			qStatus: choice("Needs info", 0.9), qStatusFit: n(0.9),
 			qTag("g-bug"): n(0.95), qDup("d1"): n(0.1),
 			qPriority: prio(0.05, 0.1, 0.8, 0.05), qConcrete: n(0.9), qWorkItem: n(0.95),
+			qActionable: n(0.9), qDep("d1"): n(0.1),
 		}
 	}
 	kinds := func(as []Action) (s string) {
@@ -56,7 +60,7 @@ func TestDecide(t *testing.T) {
 			"tag=bug priority=high ", "status=Needs info "},
 		{"already in chosen column", fresh, func(a map[string]Answer) { a[qStatus] = choice("To do", 0.9) }, nil,
 			"tag=bug priority=high ", ""},
-		{"active task keeps its column, priority set by a person", Current{StatusID: "s-x", StatusCategory: "active", Priority: "low", TagIDs: map[string]bool{"g-bug": true}},
+		{"active task keeps its column, priority set by a person", Current{StatusID: "s-x", StatusCategory: "active", Priority: "low", TagIDs: map[string]bool{"g-bug": true}, Actionable: "true"},
 			nil, nil, "", ""},
 		{"tag unsure, priority two-peaked", fresh, func(a map[string]Answer) {
 			a[qTag("g-bug")] = n(0.6)
@@ -80,8 +84,23 @@ func TestDecide(t *testing.T) {
 			map[string]bool{"not_ticket::not a work item": true}, "status=Needs info tag=bug priority=high ", ""},
 		{"sure duplicate → archive only", fresh, func(a map[string]Answer) { a[qDup("d1")] = n(0.95) }, nil,
 			"duplicate=OSF-1 ", ""},
-		{"sure duplicate of a linked task → flag", Current{StatusID: "s-todo", StatusCategory: "todo", Priority: "none", TagIDs: map[string]bool{}, Linked: true},
+		{"sure duplicate of a linked task → flag", Current{StatusID: "s-todo", StatusCategory: "todo", Priority: "none", TagIDs: map[string]bool{}, Linked: true, Actionable: "true"},
 			func(a map[string]Answer) { a[qDup("d1")] = n(0.95) }, nil, "status=Needs info tag=bug priority=high ", "duplicate=OSF-1 "},
+		{"unjudged + clear → actionable", unjudged, nil, nil, "status=Needs info tag=bug actionable=true priority=high ", ""},
+		{"unjudged + vague → not actionable", unjudged, func(a map[string]Answer) { a[qActionable] = n(0.1) }, nil,
+			"status=Needs info tag=bug actionable=false priority=high ", ""},
+		{"unjudged + unsure → suggest nearer side", unjudged, func(a map[string]Answer) { a[qActionable] = n(0.4) }, nil,
+			"status=Needs info tag=bug priority=high ", "actionable=false "},
+		{"judged by a person → untouched", Current{StatusID: "s-todo", StatusCategory: "todo", Priority: "none", TagIDs: map[string]bool{}, Actionable: "false"},
+			nil, nil, "status=Needs info tag=bug priority=high ", ""},
+		{"depends on candidate → suggest only", fresh, func(a map[string]Answer) { a[qDep("d1")] = n(0.9) }, nil,
+			"status=Needs info tag=bug priority=high ", "dependency=OSF-1 "},
+		{"dependency already there → nothing", Current{StatusID: "s-todo", StatusCategory: "todo", Priority: "none", TagIDs: map[string]bool{}, Actionable: "true", BlockerIDs: map[string]bool{"d1": true}},
+			func(a map[string]Answer) { a[qDep("d1")] = n(0.9) }, nil, "status=Needs info tag=bug priority=high ", ""},
+		{"duplicate wins over dependency", fresh, func(a map[string]Answer) {
+			a[qDup("d1")] = n(0.7)
+			a[qDep("d1")] = n(0.9)
+		}, nil, "status=Needs info tag=bug priority=high ", "duplicate=OSF-1 "},
 		{"possible duplicate → flag", fresh, func(a map[string]Answer) { a[qDup("d1")] = n(0.7) }, nil,
 			"status=Needs info tag=bug priority=high ", "duplicate=OSF-1 "},
 	}
@@ -114,7 +133,7 @@ func TestBuildRequest(t *testing.T) {
 		Tags:     []Option{{ID: "g", Name: "bug", Hint: "b"}},
 		Dups:     []Candidate{{ID: "d", Key: "OSF-1", Title: "Can't log in"}},
 	})
-	for _, id := range []string{qPriority, qConcrete, qWorkItem, qStatus, qStatusFit, qTag("g"), qDup("d")} {
+	for _, id := range []string{qPriority, qConcrete, qWorkItem, qActionable, qStatus, qStatusFit, qTag("g"), qDup("d"), qDep("d")} {
 		if _, ok := req.Questions[id]; !ok {
 			t.Errorf("missing question %s", id)
 		}

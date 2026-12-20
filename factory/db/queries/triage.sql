@@ -101,7 +101,7 @@ DELETE FROM triage_jobs WHERE task_id = $1;
 
 -- name: TriageTask :one
 SELECT t.id, t.project_id, t.number, t.title, t.description, t.priority, t.status_id,
-       t.archived_at, s.category, p.key AS project_key,
+       t.archived_at, t.actionable, s.category, p.key AS project_key,
        COALESCE((SELECT ir.full_name FROM task_github l
         JOIN project_repos pr ON pr.project_id = l.project_id AND pr.github_repo_id = l.github_repo_id
         JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
@@ -154,6 +154,9 @@ DELETE FROM task_tags WHERE task_id = $1 AND tag_id = $2;
 
 -- name: SetTaskPriority :exec
 UPDATE tasks SET priority = $2, updated_at = now() WHERE id = $1;
+
+-- name: SetTaskActionable :exec
+UPDATE tasks SET actionable = $2, updated_at = now() WHERE id = $1;
 
 -- name: SetTaskArchived :exec
 UPDATE tasks SET archived_at = CASE WHEN sqlc.arg(archived)::bool THEN COALESCE(archived_at, now()) END,

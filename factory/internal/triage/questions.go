@@ -33,6 +33,12 @@ const (
 
 	NotTicketArchive = 0.1 // P(work item) at or below: archive (local tasks only)
 	NotTicketSuggest = 0.3 // below: suggest archiving
+
+	// Ready for an agent (agent-queue.md). Only fills a blank actionable.
+	ActionableYes = 0.8 // at or above: actionable
+	ActionableNo  = 0.2 // at or below: not actionable; between: suggest the nearer side
+
+	DepSuggest = 0.7 // dependencies are only ever suggested
 )
 
 // Priority levels, least to most urgent; index = Score level.
@@ -103,15 +109,17 @@ type Answer struct {
 
 // Question ids (not sent to the model).
 const (
-	qStatus    = "status"
-	qStatusFit = "status_fits"
-	qPriority  = "priority"
-	qConcrete  = "concrete"
-	qWorkItem  = "work_item"
+	qStatus     = "status"
+	qStatusFit  = "status_fits"
+	qPriority   = "priority"
+	qConcrete   = "concrete"
+	qWorkItem   = "work_item"
+	qActionable = "actionable"
 )
 
 func qTag(id string) string { return "tag_" + id }
 func qDup(id string) string { return "dup_" + id }
+func qDep(id string) string { return "dep_" + id }
 
 // BuildRequest asks everything in one call (shared state, speculative
 // fan-out): decide.go ignores what it doesn't need.
@@ -141,6 +149,15 @@ func BuildRequest(in Input) Request {
 				"true":  "It says what is wrong or what is wanted, so someone could judge how urgent it is",
 				"false": "It is a placeholder, or too vague to tell what is wrong or wanted",
 			},
+		},
+	}
+	// Could an agent (or a new engineer) start without asking anything?
+	qs[qActionable] = Question{
+		Type:         "noul",
+		Instructions: "Could an engineer start work on `ticket` without asking anyone a question, and tell when it is done?",
+		Criteria: map[string]string{
+			"true":  "It says what to change or what is broken, where, and what the result should be",
+			"false": "Steps, the expected result, the scope or what is wanted are missing or unclear",
 		},
 	}
 	if len(in.Statuses) > 0 {
@@ -183,6 +200,19 @@ func BuildRequest(in Input) Request {
 			Criteria: map[string]string{
 				"true":  "Fixing one ticket would also resolve the other",
 				"false": "The tickets are about different problems, even if they touch the same part of the product",
+			},
+		}
+		qs[qDep(c.ID)] = Question{
+			Type: "noul",
+			Instructions: map[string]any{
+				"question": "Must `existing_ticket` be finished before work on `ticket` can start?",
+				"existing_ticket": Ticket{
+					Key: c.Key, Title: c.Title, Description: clip(c.Description, dupDescRunes), Source: "already on the board",
+				},
+			},
+			Criteria: map[string]string{
+				"true":  "`ticket` builds on, extends or needs something that `existing_ticket` adds or fixes",
+				"false": "Both could be worked on at the same time, in any order",
 			},
 		}
 	}
