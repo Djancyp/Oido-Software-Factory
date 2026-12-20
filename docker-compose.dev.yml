@@ -87,7 +87,7 @@ services:
       timeout: 10s
       retries: 10
 
-  # S3-compatible object storage. Nothing uses it yet (board.md: attachments).
+  # S3-compatible object storage for project files (docs/architecture/files.md).
   # Console: http://localhost:9001/rustfs/console/ (dev only).
   rustfs:
     image: rustfs/rustfs:1.1.0
@@ -182,6 +182,10 @@ services:
       GATEWAY_INTERNAL_URL: http://auth-gateway:8081
       INTERNAL_TOKEN_FILE: /run/secrets/internal.token
       TRIAGE_KEY_FILE: /run/secrets/triage.key # seals projects' TypeSafe keys (triage.md)
+      # project files (files.md); dev uses RustFS's root keys
+      S3_ENDPOINT: http://rustfs:9000
+      S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      S3_SECRET_KEY: ${RUSTFS_SECRET_KEY}
     volumes:
       - ./factory:/app
       # only the shared secret: the App private key stays in the gateway (ADR-F03)
@@ -211,6 +215,7 @@ services:
     depends_on:
       factory-migrate: { condition: service_completed_successfully }
       auth-gateway: { condition: service_started }
+      rustfs: { condition: service_healthy }
 
   storefront:
     build:

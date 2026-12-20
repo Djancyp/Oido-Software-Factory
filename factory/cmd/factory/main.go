@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/api"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/files"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/syncer"
@@ -65,7 +66,11 @@ func run() error {
 	if err != nil || retention < 0 {
 		return fmt.Errorf("AUDIT_RETENTION_MONTHS must be a whole number of months (0 = keep all): %q", os.Getenv("AUDIT_RETENTION_MONTHS"))
 	}
-	apiSrv := &api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri, AuditRetentionMonths: retention}
+	fs, err := newFiles(ctx)
+	if err != nil {
+		return err
+	}
+	apiSrv := &api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri, Files: fs, AuditRetentionMonths: retention}
 	go apiSrv.ReapClaims(ctx)
 	go apiSrv.Listen(ctx, pool)
 	mux := http.NewServeMux()
@@ -151,4 +156,21 @@ func newTriage(pool *pgxpool.Pool) (*triage.Service, error) {
 		DB: pool, Q: store.New(pool), Keys: keys,
 		TS: &triage.Client{BaseURL: envOr("TYPESAFE_API_URL", "https://api.typesafe.ai"), HTTP: &http.Client{Timeout: 60 * time.Second}},
 	}, nil
+}
+
+// newFiles enables project files (docs/architecture/files.md) when
+// S3_ENDPOINT is set; the bucket is created if missing.
+func newFiles(ctx context.Context) (*files.Store, error) {
+	endpoint := os.Getenv("S3_ENDPOINT")
+	if endpoint == "" {
+		slog.Warn("S3_ENDPOINT not set: project files disabled")
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	fs, err := files.New(ctx, endpoint, os.Getenv("S3_ACCESS_KEY"), os.Getenv("S3_SECRET_KEY"), envOr("S3_BUCKET", "oido-files"))
+	if err != nil {
+		return nil, fmt.Errorf("S3_ENDPOINT: %w", err)
+	}
+	return fs, nil
 }

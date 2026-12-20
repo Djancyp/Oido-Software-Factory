@@ -39,7 +39,7 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 - Assignees and watchers — requires project members/sharing, explicitly out of scope in factory.md.
 - Real-time sync between users (SSE) — only matters once projects are shared.
 - Dependencies (blocked-by) — moved to agent-queue.md.
-- Attachments — object storage: RustFS (S3 API) is in the stack; client wiring and the attachment model are still to design.
+- Attachments — project files exist (files.md); linking a file to a task is still to design.
 - Custom fields, calendar/Gantt views, recurring tasks, time tracking.
 
 ### Non-functional

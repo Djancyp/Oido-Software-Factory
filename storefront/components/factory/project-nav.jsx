@@ -14,6 +14,7 @@ import {
 const PROJECT_PAGES = [
   { path: "", label: "Overview", icon: LayoutDashboardIcon },
   { path: "/board", label: "Project Board", icon: KanbanIcon },
+  { path: "/files", label: "Project Files", icon: FolderIcon },
   { path: "/docs", label: "Project Documentation", icon: BookOpenIcon },
   { path: "/settings", label: "Project Settings", icon: SettingsIcon },
 ];

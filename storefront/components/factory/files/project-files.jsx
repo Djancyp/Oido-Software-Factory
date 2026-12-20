@@ -1,0 +1,282 @@
+"use client";
+
+import { DownloadIcon, FileIcon, FolderIcon, FolderPlusIcon, Trash2Icon } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Fragment, useEffect, useState, useTransition } from "react";
+
+import { createFolder, deleteFile } from "@/app/factory/projects/[id]/board/actions";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
+const MAX_UPLOAD = 100 * 2 ** 20; // the factory's cap (files.go)
+
+const fmtSize = (n) =>
+  n < 1024 ? `${n} B` : n < 2 ** 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 2 ** 20).toFixed(1)} MB`;
+
+// Local time, formatted in the browser only (the server's zone would be wrong).
+function When({ iso }) {
+  const [text, setText] = useState("");
+  useEffect(() => setText(new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })), [iso]);
+  return <time dateTime={iso}>{text}</time>;
+}
+
+// Project files (docs/architecture/files.md). Every member can browse, make
+// folders, upload, download and delete. Uploads go from the browser to the
+// factory through Traefik (session cookie), so no file passes through Next.
+export function ProjectFiles({ projectId, prefix, folders, files }) {
+  const router = useRouter();
+  const [pending, start] = useTransition();
+  const [errors, setErrors] = useState([]);
+  const [progress, setProgress] = useState("");
+  const [replace, setReplace] = useState(false);
+  const [folderOpen, setFolderOpen] = useState(false);
+  const [folderError, setFolderError] = useState(null);
+  const [toDelete, setToDelete] = useState(null);
+
+  const api = `/api/factory/projects/${encodeURIComponent(projectId)}`;
+  const here = (p) => `/factory/projects/${encodeURIComponent(projectId)}/files${p ? `?prefix=${encodeURIComponent(p)}` : ""}`;
+  const join = (name) => (prefix ? `${prefix}/${name}` : name);
+  const crumbs = prefix ? prefix.split("/") : [];
+
+  async function upload(list) {
+    const picked = [...list];
+    const failed = [];
+    for (const [i, f] of picked.entries()) {
+      setProgress(`Uploading ${f.name} (${i + 1} of ${picked.length})…`);
+      if (f.size > MAX_UPLOAD) {
+        failed.push(`${f.name}: larger than 100 MB.`);
+        continue;
+      }
+      try {
+        const res = await fetch(`${api}/files?path=${encodeURIComponent(join(f.name))}${replace ? "&overwrite=1" : ""}`, {
+          method: "PUT",
+          body: f,
+          headers: { "content-type": f.type || "application/octet-stream" },
+          credentials: "same-origin",
+        });
+        if (res.status === 401) return window.location.assign("/");
+        if (!res.ok) failed.push(`${f.name}: ${(await res.text()).trim() || `error ${res.status}`}.`);
+      } catch {
+        failed.push(`${f.name}: the upload was interrupted.`);
+      }
+    }
+    setErrors(failed);
+    setProgress(failed.length ? "" : `Uploaded ${picked.length} file${picked.length === 1 ? "" : "s"}.`);
+    router.refresh();
+  }
+
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Breadcrumb>
+          <BreadcrumbList>
+            <BreadcrumbItem>
+              {crumbs.length ? <BreadcrumbLink render={<Link href={here("")} />}>Files</BreadcrumbLink> : <BreadcrumbPage>Files</BreadcrumbPage>}
+            </BreadcrumbItem>
+            {crumbs.map((c, i) => (
+              <Fragment key={i}>
+                <BreadcrumbSeparator />
+                <BreadcrumbItem>
+                  {i === crumbs.length - 1 ? (
+                    <BreadcrumbPage>{c}</BreadcrumbPage>
+                  ) : (
+                    <BreadcrumbLink render={<Link href={here(crumbs.slice(0, i + 1).join("/"))} />}>{c}</BreadcrumbLink>
+                  )}
+                </BreadcrumbItem>
+              </Fragment>
+            ))}
+          </BreadcrumbList>
+        </Breadcrumb>
+        <Button variant="outline" onClick={() => (setFolderError(null), setFolderOpen(true))}>
+          <FolderPlusIcon data-icon="inline-start" />
+          New folder
+        </Button>
+      </div>
+
+      <Field data-invalid={errors.length ? true : undefined}>
+        <FieldLabel htmlFor="file-upload">Upload files{prefix ? ` to ${prefix}` : ""}</FieldLabel>
+        <Input
+          id="file-upload"
+          type="file"
+          multiple
+          disabled={pending}
+          onChange={(e) => {
+            const list = e.currentTarget.files;
+            const input = e.currentTarget;
+            if (list?.length) start(() => upload(list).then(() => (input.value = "")));
+          }}
+        />
+        <FieldDescription aria-live="polite">{progress || "Up to 100 MB per file."}</FieldDescription>
+        {errors.length > 0 && <FieldError errors={errors.map((message) => ({ message }))} />}
+      </Field>
+      <Field orientation="horizontal">
+        <Switch id="file-replace" checked={replace} onCheckedChange={setReplace} />
+        <FieldLabel htmlFor="file-replace" className="font-normal">
+          Replace files with the same name
+        </FieldLabel>
+      </Field>
+
+      {folders.length + files.length === 0 ? (
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <FolderIcon />
+            </EmptyMedia>
+            <EmptyTitle>{prefix ? "This folder is empty" : "No files yet"}</EmptyTitle>
+            <EmptyDescription>Upload files or create a folder to get started.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead className="w-28 text-right">Size</TableHead>
+              <TableHead className="w-48">Modified</TableHead>
+              <TableHead className="w-24">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {folders.map((f) => (
+              <TableRow key={`d:${f.path}`}>
+                <TableCell>
+                  <Link href={here(f.path)} className="flex items-center gap-2 hover:underline">
+                    <FolderIcon className="size-4 text-muted-foreground" aria-hidden />
+                    {f.name}
+                  </Link>
+                </TableCell>
+                <TableCell />
+                <TableCell />
+                <TableCell className="text-right">
+                  <Button variant="ghost" size="icon-sm" aria-label={`Delete folder ${f.name}`} onClick={() => setToDelete({ ...f, folder: true })}>
+                    <Trash2Icon />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+            {files.map((f) => (
+              <TableRow key={`f:${f.path}`}>
+                <TableCell>
+                  <span className="flex items-center gap-2">
+                    <FileIcon className="size-4 text-muted-foreground" aria-hidden />
+                    {f.name}
+                  </span>
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{fmtSize(f.size ?? 0)}</TableCell>
+                <TableCell className="text-muted-foreground">{f.modified && <When iso={f.modified} />}</TableCell>
+                <TableCell className="text-right">
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    render={<a href={`${api}/files/content?path=${encodeURIComponent(f.path)}`} download={f.name} />}
+                    nativeButton={false}
+                    aria-label={`Download ${f.name}`}
+                  >
+                    <DownloadIcon />
+                  </Button>
+                  <Button variant="ghost" size="icon-sm" aria-label={`Delete ${f.name}`} onClick={() => setToDelete(f)}>
+                    <Trash2Icon />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+
+      <Dialog open={folderOpen} onOpenChange={setFolderOpen}>
+        <DialogContent>
+          <form
+            className="contents"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const name = String(new FormData(e.currentTarget).get("name") ?? "").trim();
+              if (!name) return;
+              start(async () => {
+                const res = await createFolder(projectId, join(name));
+                if (res.error) setFolderError(res.error);
+                else setFolderOpen(false);
+              });
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>New folder</DialogTitle>
+              <DialogDescription>{prefix ? `Inside ${prefix}.` : "At the top level."} Use “/” to create nested folders.</DialogDescription>
+            </DialogHeader>
+            <Field data-invalid={folderError ? true : undefined}>
+              <FieldLabel htmlFor="folder-name">Name</FieldLabel>
+              <Input id="folder-name" name="name" maxLength={255} autoComplete="off" autoFocus aria-invalid={folderError ? true : undefined} />
+              <FieldError>{folderError}</FieldError>
+            </Field>
+            <DialogFooter>
+              <Button type="submit" disabled={pending}>
+                Create
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={Boolean(toDelete)} onOpenChange={(o) => !o && setToDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {toDelete?.folder ? "folder" : "file"} “{toDelete?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {toDelete?.folder ? "Only empty folders can be deleted." : "Everyone in the project loses access to it. This can't be undone."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={pending}
+              onClick={() => {
+                const target = toDelete;
+                setToDelete(null);
+                start(async () => {
+                  const res = await deleteFile(projectId, target.path);
+                  setErrors(res.error ? [`${target.name}: ${res.error}`] : []);
+                });
+              }}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
