@@ -2,7 +2,6 @@ package syncer
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 
@@ -93,9 +93,8 @@ func (s *Syncer) feedback(ctx context.Context, repoID int64, prNumber int, detai
 			continue
 		}
 		detail["pr_url"] = t.Url
-		b, _ := json.Marshal(detail)
 		err := s.inProject(ctx, t.ProjectID, func(q *store.Queries) error {
-			if err := q.AddFeedback(ctx, store.AddFeedbackParams{ProjectID: t.ProjectID, TaskID: t.TaskID, Detail: b}); err != nil {
+			if err := audit.Record(ctx, q, t.ProjectID, t.TaskID, audit.GitHub, "pr.feedback", detail); err != nil {
 				return err
 			}
 			if t.Claimed {

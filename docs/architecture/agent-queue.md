@@ -287,7 +287,7 @@ tasks not claimed).
    applied false); the one real dependency (CSV date filter → CSV export) was suggested, with no
    false dependency on the other 20. 0.8/0.2 and 0.7 thresholds kept.
 4. ✅ Agent tokens + `/agent/*` + Traefik route + claim/heartbeat/complete/release + reaper +
-   `agent_events` (migration 000009). As built:
+   `agent_events` (migration 000009; folded into `audit_events` by 000018, see [audit.md](audit.md)). As built:
    - Agent routes are served on their own listener (`AGENT_PORT`, 8082), not just a separate router:
      nothing on that port reads `X-User-Id` or serves an owner route. Traefik's `factory-agent`
      router sends `/api/factory/agent/` there without forwardAuth.

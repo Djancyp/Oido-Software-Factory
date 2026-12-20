@@ -57,7 +57,5 @@ WHERE tp.github_repo_id = $1 AND tp.number = $2;
 UPDATE task_pull_requests SET review_state = $3 WHERE github_repo_id = $1 AND number = $2;
 
 -- name: CountFeedback :one
-SELECT count(*) FROM agent_events WHERE task_id = $1 AND kind = 'feedback';
+SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback';
 
--- name: AddFeedback :exec
-INSERT INTO agent_events (project_id, task_id, kind, detail) VALUES ($1, $2, 'feedback', $3);

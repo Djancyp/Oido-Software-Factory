@@ -7,28 +7,12 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const addFeedback = `-- name: AddFeedback :exec
-INSERT INTO agent_events (project_id, task_id, kind, detail) VALUES ($1, $2, 'feedback', $3)
-`
-
-type AddFeedbackParams struct {
-	ProjectID pgtype.UUID     `json:"project_id"`
-	TaskID    pgtype.UUID     `json:"task_id"`
-	Detail    json.RawMessage `json:"detail"`
-}
-
-func (q *Queries) AddFeedback(ctx context.Context, arg AddFeedbackParams) error {
-	_, err := q.db.Exec(ctx, addFeedback, arg.ProjectID, arg.TaskID, arg.Detail)
-	return err
-}
-
 const countFeedback = `-- name: CountFeedback :one
-SELECT count(*) FROM agent_events WHERE task_id = $1 AND kind = 'feedback'
+SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback'
 `
 
 func (q *Queries) CountFeedback(ctx context.Context, taskID pgtype.UUID) (int64, error) {

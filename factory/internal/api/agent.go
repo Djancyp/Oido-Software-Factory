@@ -13,7 +13,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/queue"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
@@ -669,6 +669,10 @@ func (s *Server) ReapClaims(ctx context.Context) {
 }
 
 func (s *Server) ReapOnce(ctx context.Context) error {
+	// ponytail: every 30 s; it's a few IF NOT EXISTS checks.
+	if err := s.Q.EnsureAuditPartitions(ctx); err != nil {
+		return err
+	}
 	expired, err := s.Q.ExpiredClaims(ctx)
 	if err != nil {
 		return err
@@ -759,12 +763,9 @@ func moveToColumnEnd(ctx context.Context, q *store.Queries, pid, tid, sid pgtype
 	return err
 }
 
+// event records an agent's action on a task in the audit trail.
 func event(ctx context.Context, q *store.Queries, pid, tid, tok pgtype.UUID, kind string, detail map[string]any) error {
-	b, err := json.Marshal(detail)
-	if err != nil {
-		return err
-	}
-	return q.AddAgentEvent(ctx, store.AddAgentEventParams{ProjectID: pid, TaskID: tid, TokenID: tok, Kind: kind, Detail: b})
+	return audit.Record(ctx, q, pid, tid, audit.Agent(tok), "agent."+kind, detail)
 }
 
 // slug: "Fix login (SSO)!" → "fix-login-sso", at most 40 chars.

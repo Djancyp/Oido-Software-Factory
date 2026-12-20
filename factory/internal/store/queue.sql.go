@@ -12,29 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const addAgentEvent = `-- name: AddAgentEvent :exec
-INSERT INTO agent_events (project_id, task_id, token_id, kind, detail) VALUES ($1, $2, $3, $4, $5)
-`
-
-type AddAgentEventParams struct {
-	ProjectID pgtype.UUID     `json:"project_id"`
-	TaskID    pgtype.UUID     `json:"task_id"`
-	TokenID   pgtype.UUID     `json:"token_id"`
-	Kind      string          `json:"kind"`
-	Detail    json.RawMessage `json:"detail"`
-}
-
-func (q *Queries) AddAgentEvent(ctx context.Context, arg AddAgentEventParams) error {
-	_, err := q.db.Exec(ctx, addAgentEvent,
-		arg.ProjectID,
-		arg.TaskID,
-		arg.TokenID,
-		arg.Kind,
-		arg.Detail,
-	)
-	return err
-}
-
 const agentTokenByHash = `-- name: AgentTokenByHash :one
 
 UPDATE agent_tokens SET last_used_at = now()
@@ -155,13 +132,13 @@ func (q *Queries) ClaimTask(ctx context.Context, id pgtype.UUID) (ClaimTaskRow, 
 
 const countTokenFiled = `-- name: CountTokenFiled :one
 
-SELECT count(*) FROM agent_events
-WHERE token_id = $1 AND kind = 'file' AND created_at > now() - interval '24 hours'
+SELECT count(*) FROM audit_events
+WHERE actor_id = $1 AND action = 'agent.file' AND created_at > now() - interval '24 hours'
 `
 
 // ---------- follow-ups (POST /agent/tasks) ----------
-func (q *Queries) CountTokenFiled(ctx context.Context, tokenID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countTokenFiled, tokenID)
+func (q *Queries) CountTokenFiled(ctx context.Context, actorID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countTokenFiled, actorID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -389,13 +366,13 @@ func (q *Queries) GetClaim(ctx context.Context, arg GetClaimParams) (TaskClaim, 
 }
 
 const latestRefinement = `-- name: LatestRefinement :one
-SELECT COALESCE((SELECT e.detail->>'summary' FROM agent_events e JOIN tasks t ON t.id = e.task_id
-  WHERE e.task_id = $1 AND e.kind = 'complete' AND e.detail->>'role' = 'refine' AND t.refined_at IS NOT NULL
-  ORDER BY e.created_at DESC LIMIT 1), '')::text AS summary
+SELECT COALESCE((SELECT e.detail->>'summary' FROM audit_events e JOIN tasks t ON t.id = e.task_id
+  WHERE e.task_id = $1 AND e.action = 'agent.complete' AND e.detail->>'role' = 'refine' AND t.refined_at IS NOT NULL
+  ORDER BY e.id DESC LIMIT 1), '')::text AS summary
 `
 
 // The latest refinement handed back for a task (” = never refined). Kept
-// in agent_events, not the description: a description edit on a linked task
+// in audit_events, not the description: a description edit on a linked task
 // would rewrite the GitHub issue.
 // Only while the task is refined: a requeued task (refined_at cleared) has
 // no spec until it is refined again.
@@ -506,9 +483,8 @@ func (q *Queries) ListClaims(ctx context.Context, projectID pgtype.UUID) ([]List
 }
 
 const listTaskAgentEvents = `-- name: ListTaskAgentEvents :many
-SELECT e.kind, e.detail, e.created_at, COALESCE(k.name, '')::text AS agent FROM agent_events e
-LEFT JOIN agent_tokens k ON k.id = e.token_id
-WHERE e.task_id = $1 ORDER BY e.created_at DESC LIMIT 10
+SELECT split_part(e.action, '.', 2)::text AS kind, e.detail, e.created_at, e.actor_name::text AS agent FROM audit_events e
+WHERE e.task_id = $1 AND (e.actor_kind = 'agent' OR e.action = 'pr.feedback') ORDER BY e.id DESC LIMIT 10
 `
 
 type ListTaskAgentEventsRow struct {
@@ -518,6 +494,7 @@ type ListTaskAgentEventsRow struct {
 	Agent     string             `json:"agent"`
 }
 
+// Agent work and PR feedback on a task, newest first ("Agent activity").
 func (q *Queries) ListTaskAgentEvents(ctx context.Context, taskID pgtype.UUID) ([]ListTaskAgentEventsRow, error) {
 	rows, err := q.db.Query(ctx, listTaskAgentEvents, taskID)
 	if err != nil {
@@ -560,10 +537,10 @@ func (q *Queries) NextActiveStatus(ctx context.Context, statusID pgtype.UUID) (p
 }
 
 const pendingFeedback = `-- name: PendingFeedback :many
-SELECT e.detail FROM agent_events e
-WHERE e.task_id = $1 AND e.kind = 'feedback'
-  AND e.created_at > COALESCE((SELECT max(created_at) FROM agent_events WHERE task_id = $1 AND kind = 'claim'), '-infinity')
-ORDER BY e.created_at
+SELECT e.detail FROM audit_events e
+WHERE e.task_id = $1 AND e.action = 'pr.feedback'
+  AND e.id > COALESCE((SELECT max(id) FROM audit_events WHERE task_id = $1 AND action = 'agent.claim'), 0)
+ORDER BY e.id
 `
 
 // CI failures and review requests since the task was last claimed: what

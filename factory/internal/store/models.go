@@ -63,6 +63,63 @@ func (e AgentRole) Valid() bool {
 	return false
 }
 
+type AuditActor string
+
+const (
+	AuditActorUser   AuditActor = "user"
+	AuditActorAgent  AuditActor = "agent"
+	AuditActorGithub AuditActor = "github"
+	AuditActorTriage AuditActor = "triage"
+	AuditActorSystem AuditActor = "system"
+)
+
+func (e *AuditActor) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AuditActor(s)
+	case string:
+		*e = AuditActor(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AuditActor: %T", src)
+	}
+	return nil
+}
+
+type NullAuditActor struct {
+	AuditActor AuditActor `json:"audit_actor"`
+	Valid      bool       `json:"valid"` // Valid is true if AuditActor is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAuditActor) Scan(value interface{}) error {
+	if value == nil {
+		ns.AuditActor, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AuditActor.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAuditActor) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AuditActor), nil
+}
+
+func (e AuditActor) Valid() bool {
+	switch e {
+	case AuditActorUser,
+		AuditActorAgent,
+		AuditActorGithub,
+		AuditActorTriage,
+		AuditActorSystem:
+		return true
+	}
+	return false
+}
+
 type BlastRadius string
 
 const (
@@ -226,16 +283,6 @@ func (e TaskPriority) Valid() bool {
 	return false
 }
 
-type AgentEvent struct {
-	ID        int64              `json:"id"`
-	ProjectID pgtype.UUID        `json:"project_id"`
-	TaskID    pgtype.UUID        `json:"task_id"`
-	TokenID   pgtype.UUID        `json:"token_id"`
-	Kind      string             `json:"kind"`
-	Detail    json.RawMessage    `json:"detail"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-}
-
 type AgentToken struct {
 	ID         pgtype.UUID        `json:"id"`
 	ProjectID  pgtype.UUID        `json:"project_id"`
@@ -245,6 +292,34 @@ type AgentToken struct {
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
 	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
 	UserID     pgtype.UUID        `json:"user_id"`
+}
+
+type AuditEvent struct {
+	ID        int64              `json:"id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	TaskKey   pgtype.Text        `json:"task_key"`
+	ActorKind AuditActor         `json:"actor_kind"`
+	ActorID   pgtype.UUID        `json:"actor_id"`
+	ActorUser pgtype.UUID        `json:"actor_user"`
+	ActorName string             `json:"actor_name"`
+	Action    string             `json:"action"`
+	Detail    json.RawMessage    `json:"detail"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type AuditEventsDefault struct {
+	ID        int64              `json:"id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	TaskKey   pgtype.Text        `json:"task_key"`
+	ActorKind AuditActor         `json:"actor_kind"`
+	ActorID   pgtype.UUID        `json:"actor_id"`
+	ActorUser pgtype.UUID        `json:"actor_user"`
+	ActorName string             `json:"actor_name"`
+	Action    string             `json:"action"`
+	Detail    json.RawMessage    `json:"detail"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type BoardStatus struct {

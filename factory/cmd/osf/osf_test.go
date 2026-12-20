@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -163,6 +164,9 @@ func TestMCPFlow(t *testing.T) {
 
 // done's touched list: files changed since the branch forked, in a real repo.
 func TestChangedFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
 	dir := t.TempDir()
 	t.Chdir(dir)
 	ctx := context.Background()

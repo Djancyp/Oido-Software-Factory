@@ -69,7 +69,7 @@ func TestQuality(t *testing.T) {
 		return
 	}
 	feedbacks := func() (k int) {
-		one(&k, "SELECT count(*) FROM agent_events WHERE task_id = $1 AND kind = 'feedback'", task)
+		one(&k, "SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback'", task)
 		return
 	}
 	t0 := time.Now()
@@ -101,7 +101,7 @@ func TestQuality(t *testing.T) {
 		t.Fatalf("red CI: %q %q %d", checks(), column(), feedbacks())
 	}
 	var summary string
-	one(&summary, "SELECT detail->>'summary' FROM agent_events WHERE task_id = $1 AND kind = 'feedback'", task)
+	one(&summary, "SELECT detail->>'summary' FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback' ORDER BY id LIMIT 1", task)
 	if summary != "GitHub Actions: failure on abcdef1" {
 		t.Fatalf("summary %q", summary)
 	}

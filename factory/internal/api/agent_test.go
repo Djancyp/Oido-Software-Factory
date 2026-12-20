@@ -151,7 +151,7 @@ func TestAgentFlow(t *testing.T) {
 		}
 		seen[c.Task.ID] = true
 	}
-	rows, _ := pool.Query(ctx, "SELECT task_id::text FROM agent_events WHERE project_id = $1 AND kind = 'claim' ORDER BY id", proj.ID)
+	rows, _ := pool.Query(ctx, "SELECT task_id::text FROM audit_events WHERE project_id = $1 AND action = 'agent.claim' ORDER BY id", proj.ID)
 	var order []string
 	for rows.Next() {
 		var id string
@@ -194,7 +194,7 @@ func TestAgentFlow(t *testing.T) {
 	}
 	must(do(alice, "GET", P+"/tasks/1", ""), 200, "completed task", &withEvents)
 	if withEvents.StatusID != review || len(withEvents.Events) != 2 || withEvents.Events[0].Kind != "complete" ||
-		withEvents.Events[0].Detail["pr_url"] != "https://github.com/o/r/pull/1" || withEvents.Events[0].Agent != "claude-1" {
+		withEvents.Events[0].Detail["pr_url"] != "https://github.com/o/r/pull/1" || !strings.HasPrefix(withEvents.Events[0].Agent, "claude-1 · ") {
 		t.Fatalf("after complete: %+v", withEvents)
 	}
 
@@ -250,7 +250,7 @@ func TestAgentFlow(t *testing.T) {
 		Agent    []struct{ Kind, Agent string } `json:"agent_events"`
 	}
 	must(do(alice, "GET", P+"/tasks/"+filed.Key, ""), 200, "filed task", &ft)
-	if ft.StatusID != b.Statuses[0].ID || ft.Priority != "none" || ft.Actionable != nil || len(ft.Agent) != 1 || ft.Agent[0].Kind != "file" || ft.Agent[0].Agent != "claude-2" {
+	if ft.StatusID != b.Statuses[0].ID || ft.Priority != "none" || ft.Actionable != nil || len(ft.Agent) != 1 || ft.Agent[0].Kind != "file" || !strings.HasPrefix(ft.Agent[0].Agent, "claude-2 · ") {
 		t.Fatalf("filed task: %+v", ft)
 	}
 	var q struct {
@@ -262,8 +262,8 @@ func TestAgentFlow(t *testing.T) {
 			t.Fatal("unjudged follow-up is in the ready queue")
 		}
 	}
-	pool.Exec(ctx, `INSERT INTO agent_events (project_id, task_id, token_id, kind, detail)
-		SELECT $1, $2, $3, 'file', '{}' FROM generate_series(1, $4)`, proj.ID, filed.ID, tok2.ID, maxFiledPerDay-1)
+	pool.Exec(ctx, `INSERT INTO audit_events (project_id, task_id, actor_kind, actor_id, actor_name, action)
+		SELECT $1, $2, 'agent', $3, 'claude-2', 'agent.file' FROM generate_series(1, $4)`, proj.ID, filed.ID, tok2.ID, maxFiledPerDay-1)
 	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"one too many"}`), 429, "daily cap")
 
 	// --- refine role: vague ticket → refiner → code column, actionable, spec in the code claim
@@ -318,7 +318,10 @@ func TestAgentFlow(t *testing.T) {
 	must(do(bob, "PUT", P+"/protected-paths", `{"paths":["db/"]}`), 404, "protected paths, not owner")
 	must(do(alice, "PUT", P+"/protected-paths", `{"paths":["/abs"]}`), 400, "absolute protected path")
 	must(do(alice, "PUT", P+"/protected-paths", `{"paths":["factory/db/migrations/"," ",""]}`), 200, "protected paths")
-	pool.Exec(ctx, "DELETE FROM agent_events WHERE token_id = $1 AND kind = 'file'", tok2.ID) // reset the daily cap hit above
+	// reset the daily cap hit above (audit rows are append-only outside maintenance)
+	if _, err := pool.Exec(ctx, "BEGIN; SET LOCAL audit.maintenance = on; DELETE FROM audit_events WHERE actor_id = '"+tok2.ID+"' AND action = 'agent.file'; COMMIT"); err != nil {
+		t.Fatal(err)
+	}
 	var risky task
 	must(do(alice, "POST", P+"/tasks", `{"title":"Add column","status_id":"`+refineCol.ID+`"}`), 201, "risky", &risky)
 	var rc3 claimResp
@@ -437,4 +440,15 @@ func TestAgentFlow(t *testing.T) {
 		t.Fatal("requeued a claimed task")
 	}
 	must(do(alice, "DELETE", P, ""), 204, "delete project cascades")
+
+	// --- audit trail outlives the project, names and keys copied in; append-only
+	var n int
+	var key, actor string
+	if err := pool.QueryRow(ctx, `SELECT count(*), max(task_key), max(actor_name) FILTER (WHERE action = 'agent.claim')
+		FROM audit_events WHERE project_id = $1`, proj.ID).Scan(&n, &key, &actor); err != nil || n == 0 || key == "" || !strings.Contains(actor, " · ") {
+		t.Fatalf("audit after delete: n=%d key=%q actor=%q err=%v", n, key, actor, err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM audit_events WHERE project_id = $1", proj.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
+		t.Fatalf("audit delete allowed: %v", err)
+	}
 }

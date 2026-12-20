@@ -134,22 +134,22 @@ SELECT b.number, b.title FROM task_dependencies d JOIN tasks b ON b.id = d.block
 WHERE d.task_id = $1 ORDER BY b.number;
 
 -- The latest refinement handed back for a task ('' = never refined). Kept
--- in agent_events, not the description: a description edit on a linked task
+-- in audit_events, not the description: a description edit on a linked task
 -- would rewrite the GitHub issue.
 -- name: LatestRefinement :one
 -- Only while the task is refined: a requeued task (refined_at cleared) has
 -- no spec until it is refined again.
-SELECT COALESCE((SELECT e.detail->>'summary' FROM agent_events e JOIN tasks t ON t.id = e.task_id
-  WHERE e.task_id = $1 AND e.kind = 'complete' AND e.detail->>'role' = 'refine' AND t.refined_at IS NOT NULL
-  ORDER BY e.created_at DESC LIMIT 1), '')::text AS summary;
+SELECT COALESCE((SELECT e.detail->>'summary' FROM audit_events e JOIN tasks t ON t.id = e.task_id
+  WHERE e.task_id = $1 AND e.action = 'agent.complete' AND e.detail->>'role' = 'refine' AND t.refined_at IS NOT NULL
+  ORDER BY e.id DESC LIMIT 1), '')::text AS summary;
 
 -- CI failures and review requests since the task was last claimed: what
 -- the next coding agent must fix.
 -- name: PendingFeedback :many
-SELECT e.detail FROM agent_events e
-WHERE e.task_id = $1 AND e.kind = 'feedback'
-  AND e.created_at > COALESCE((SELECT max(created_at) FROM agent_events WHERE task_id = $1 AND kind = 'claim'), '-infinity')
-ORDER BY e.created_at;
+SELECT e.detail FROM audit_events e
+WHERE e.task_id = $1 AND e.action = 'pr.feedback'
+  AND e.id > COALESCE((SELECT max(id) FROM audit_events WHERE task_id = $1 AND action = 'agent.claim'), 0)
+ORDER BY e.id;
 
 -- name: ProjectRepoNames :many
 SELECT ir.full_name FROM project_repos pr
@@ -159,9 +159,6 @@ WHERE pr.project_id = $1 ORDER BY ir.full_name;
 -- name: SetTaskNotActionable :exec
 UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1;
 
--- name: AddAgentEvent :exec
-INSERT INTO agent_events (project_id, task_id, token_id, kind, detail) VALUES ($1, $2, $3, $4, $5);
-
 -- ---------- owner views ----------
 
 -- name: ListClaims :many
@@ -170,10 +167,10 @@ JOIN agent_tokens k ON k.id = c.token_id
 JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1;
 
+-- Agent work and PR feedback on a task, newest first ("Agent activity").
 -- name: ListTaskAgentEvents :many
-SELECT e.kind, e.detail, e.created_at, COALESCE(k.name, '')::text AS agent FROM agent_events e
-LEFT JOIN agent_tokens k ON k.id = e.token_id
-WHERE e.task_id = $1 ORDER BY e.created_at DESC LIMIT 10;
+SELECT split_part(e.action, '.', 2)::text AS kind, e.detail, e.created_at, e.actor_name::text AS agent FROM audit_events e
+WHERE e.task_id = $1 AND (e.actor_kind = 'agent' OR e.action = 'pr.feedback') ORDER BY e.id DESC LIMIT 10;
 
 -- name: ProjectKeyByID :one
 SELECT key FROM projects WHERE id = $1;
@@ -181,8 +178,8 @@ SELECT key FROM projects WHERE id = $1;
 -- ---------- follow-ups (POST /agent/tasks) ----------
 
 -- name: CountTokenFiled :one
-SELECT count(*) FROM agent_events
-WHERE token_id = $1 AND kind = 'file' AND created_at > now() - interval '24 hours';
+SELECT count(*) FROM audit_events
+WHERE actor_id = $1 AND action = 'agent.file' AND created_at > now() - interval '24 hours';
 
 -- name: ProjectTask :one
 SELECT id FROM tasks WHERE id = $1 AND project_id = $2;

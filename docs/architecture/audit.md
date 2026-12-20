@@ -1,0 +1,196 @@
+# Audit trail and live project dashboard
+
+Status: accepted (2026-12-20); step 1 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
+and the live board in [board.md](board.md).
+
+## Why
+
+The pipeline runs agents on developers' own machines. A team can see *that* a ticket moved, but not
+reliably *who* moved it, *which agent on whose computer* worked it, *what it did*, and *how long each
+stage took*. Leads need that to trust the automation; developers need it to pick up where an agent
+left off.
+
+## What exists today, and the gaps
+
+| Exists | Gap |
+|---|---|
+| `agent_events` (claim, complete, release, expire, file, feedback) with a JSON `detail` | Only agent actions. A person moving, editing, approving, archiving or merging leaves no record. Triage applying changes is in `triage_runs`, GitHub sync in nowhere. |
+| FK `ON DELETE CASCADE` to tasks, `SET NULL` to tokens | Deleting a task or project erases its history; revoking or deleting a token erases *who*. An audit that can be deleted by the thing it audits is not an audit. |
+| Claims carry token, user (since step 1) | No "how": which agent runtime/model, which machine, `osf` version, commits pushed, tests run, progress while working. A claim is a black box between `claim` and `complete`. |
+| Task panel "Agent activity" (per task) | No project view: who is working on what right now, what happened today, what is stuck, how the pipeline is performing. |
+| Live board: row triggers `pg_notify('board', project_id)` → per-replica LISTEN → SSE `change` → browser re-reads the whole board | Fine for the board. For a feed, re-reading everything on every change does not scale with history size; the browser needs "what is new since event N". |
+| Events stored forever in one table | Unbounded growth, no retention, no partition to drop. |
+
+## Requirements
+
+Functional
+1. Record every state-changing action on a project, by any actor: person (UI), agent (token), GitHub
+   (webhook sync), triage (model), system (reaper, requeue trigger).
+2. For each: who (actor kind + id + name snapshot), what (action, task key snapshot), when, and the
+   relevant before/after or detail.
+3. For agent work, "how": runtime (e.g. Claude Code + model), host label, `osf` version, progress notes,
+   commits and files changed, PR, check results, feedback rounds.
+4. Project dashboard, live: active claims with last heartbeat and progress note; activity feed with
+   filters (actor, task, action, time); queue depth per role and hold reasons; flow metrics (lead time
+   per stage, feedback rounds, throughput per day).
+5. History survives task deletion, token revocation and member removal.
+
+Non-functional
+- **Integrity:** written in the same transaction as the change (no change without a record, no record
+  without a change); append-only.
+- **Scale target:** 10k projects, 1M audit rows/day, 5k concurrent dashboard viewers, several factory
+  replicas. Reads of a feed page and "since N" must stay O(page), not O(history).
+- **Latency:** dashboard shows an event < 2 s after commit.
+- **Security:** visible to project members only; agent-written text is untrusted data (rendered as
+  text, never as HTML or instructions); no secrets or full transcripts stored.
+- **Retention:** configurable per deployment (default 13 months), cheap to enforce.
+
+## Design
+
+```mermaid
+graph LR
+  UI["Storefront (people)"] -->|API| F
+  OSF["osf / MCP (agents)"] -->|agent API| F
+  GH["GitHub webhooks"] --> GW["auth-gateway"] -->|RabbitMQ| SY["factory syncer"]
+  RP["reaper / triggers"] --> DB
+  subgraph F["factory replicas"]
+    API["handlers"] -->|"same tx: change + audit.record()"| DB
+    SY -->|same tx| DB
+    L["LISTEN activity, board"] --> HUB["in-process hub"] --> SSE["SSE /projects/{id}/events"]
+  end
+  DB[("Postgres\naudit_events (monthly partitions)\nAFTER INSERT → pg_notify('activity', project:id)")] --> L
+  SSE -->|"event: activity id=N"| DASH["Dashboard"]
+  DASH -->|"GET /activity?after=N"| API
+```
+
+### 1. One append-only table: `audit_events`
+
+```sql
+CREATE TABLE audit_events (
+  id          BIGINT GENERATED ALWAYS AS IDENTITY,
+  project_id  UUID NOT NULL,            -- no FK: history outlives the project
+  task_id     UUID,                     -- no FK: outlives the task
+  task_key    TEXT,                     -- snapshot, e.g. "OE-1"
+  actor_kind  audit_actor NOT NULL,     -- user | agent | github | triage | system
+  actor_id    UUID,                     -- user id or token id
+  actor_user  UUID,                     -- for agents: the token's owner
+  actor_name  TEXT NOT NULL,            -- snapshot: "djan", "laptop-claude · djan", "GitHub", "reaper"
+  action      TEXT NOT NULL,            -- task.move, task.edit, task.approve, claim.start, claim.progress,
+                                        -- claim.complete, pr.opened, pr.check, pr.review, pr.merged, ...
+  detail      JSONB NOT NULL DEFAULT '{}',
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, created_at, id)
+) PARTITION BY RANGE (created_at);
+CREATE INDEX ON audit_events (project_id, id);            -- feed + "since N"
+CREATE INDEX ON audit_events (task_id, id) WHERE task_id IS NOT NULL;
+CREATE INDEX ON audit_events (project_id, actor_id, id);  -- per-agent / per-person view
+```
+
+- Monthly partitions, created ahead by the existing reaper loop; retention = `DROP` a partition (no
+  vacuum storm, no long DELETE).
+- Append-only: a trigger raises on UPDATE/DELETE. Partition drops are the only removal.
+- `agent_events` is folded in (migration copies rows; the few queries reading it — caps, feedback
+  counts, latest refinement — move to `audit_events` with `action` filters). One history, one place.
+- Names and keys are snapshots, so the record reads correctly after renames, revocations, deletions.
+
+### 2. Recording: one helper, called in the transaction that makes the change
+
+`audit.Record(ctx, q, Event{...})` in a new `internal/audit` package; handlers already run inside
+`s.tx(...)` under the project lock, so the write is atomic with the change. Actor comes from the
+request context (user id → name; token → token name + owner), the syncer (`github`), the triage
+service (`triage`), and the reaper (`system`).
+
+The one trigger-made change (refine requeue, step 7) records itself from the trigger as `system`.
+
+### 3. "How": what agents report
+
+- **On claim**, `osf` sends `client: {osf, runtime, model, host}` (all optional, short strings, host is
+  a label the developer sets, default hostname). Stored on the claim and in `claim.start`.
+- **Progress**: `osf heartbeat --note "running tests"` and an MCP `report_progress` tool. The newest
+  note is kept on the claim (for "now"); a note is audited at most once per minute per claim, so a
+  chatty agent cannot flood the log.
+- **On complete**: already `summary`, `branch`, `pr_url`, `touched`; add `commits` (SHAs, ≤ 50) and
+  optional `checks_run` (e.g. "npm test: pass"), as reported, marked agent-reported.
+- **From GitHub** (independent of the agent, so it cross-checks it): PR opened, pushes, check suites,
+  reviews, merge — audited by the syncer.
+- Not stored: transcripts, prompts, tool-by-tool logs. Too large, may contain secrets and private code.
+  If needed later, a link to an artifact the developer chose to share.
+
+### 4. Live dashboard
+
+- `AFTER INSERT ON audit_events` → `pg_notify('activity', project_id)`; the existing listener also
+  LISTENs `activity` and wakes subscribers with an `activity` SSE event on the same stream as `change`.
+  Postgres folds duplicate notifications per transaction, so a bulk change is one wake-up.
+- The browser keeps the last seen `id` and calls `GET /projects/{id}/activity?after=N&limit=100`
+  (index range scan). On reconnect it does the same, so nothing is missed — unlike today's best-effort
+  board stream, the feed is gap-free because the cursor, not the notification, is the truth.
+- Dashboard page `projects/[id]` (it already exists as the project landing page):
+  - **Now:** active claims — task, role, agent · user, runtime, since, last heartbeat, progress note.
+  - **Queue:** ready count per role, held count per reason (from `queue.Rank`).
+  - **Feed:** filterable activity list, with links to tasks and PRs.
+  - **Flow (last 7/30 days):** throughput, median time per stage, feedback rounds, refinement
+    prediction misses. Computed from `audit_events` with time-bounded queries; moved to a daily rollup
+    table when a project's history makes them slow (not before).
+
+## ADRs
+
+### ADR-A01: Application-level audit writes, in the same transaction
+- **Decision:** handlers call `audit.Record` inside their transaction.
+- **Alternatives:** row triggers on every table (captures raw SQL too, but knows no actor and records
+  low-level row diffs, not intent — would need `SET LOCAL app.actor` everywhere and still produce noisy
+  "UPDATE tasks position" rows); CDC/logical replication to a log store (strong, but a new moving part
+  and still no actor).
+- **Trade-off:** a forgotten call means a missing record. Mitigated by one test that walks every
+  mutating route and asserts an audit row (route table is in one place: `Routes()`).
+
+### ADR-A02: Postgres table, partitioned monthly; no separate audit store
+- **Alternatives:** RabbitMQ → ClickHouse/OpenSearch (great for analytics at 100× the target, but a
+  second datastore, eventual consistency, and the record is no longer atomic with the change).
+- **Decision:** Postgres until a single partition passes ~100M rows or flow queries miss the budget;
+  then stream `audit_events` out (the cursor `id` already makes that easy) and keep Postgres as the
+  system of record.
+
+### ADR-A03: No foreign keys, snapshots instead
+- **Decision:** `project_id`, `task_id`, actor ids are plain columns; names/keys are copied in.
+- **Trade-off:** orphan rows by design. Access is checked against current membership of the project;
+  a deleted project's history is reachable only by an operator (or dropped with retention).
+
+### ADR-A04: Notification is a wake-up; the cursor is the source of truth
+- **Decision:** NOTIFY carries only the project id; clients fetch `after=N` through the
+  membership-checked API.
+- **Alternatives:** push event bodies over SSE (fewer round trips, but every replica would need to
+  re-check membership per event per viewer, and NOTIFY's 8 KB payload limit would bite).
+- **Scale path:** per-replica LISTEN + in-process hub handles thousands of streams per replica. If
+  NOTIFY becomes the bottleneck (it serialises commits that notify), switch the wake-up to the existing
+  RabbitMQ: publish `activity.<project>` after commit to a fanout exchange; nothing else changes.
+
+### ADR-A05: Agent "how" is self-reported, bounded, and cross-checked
+- **Decision:** accept small, validated client metadata and rate-limited progress notes; corroborate
+  with GitHub-sourced events (pushes, checks, merges). The UI labels agent-reported fields as such.
+- **Rejected:** collecting agent transcripts or tool logs (size, secrets, privacy).
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| Missed `Record` call on a new route | Route-walk test (ADR-A01); review checklist in `AGENTS.md`. |
+| Feed queries slow on big projects | `(project_id, id)` index; partition pruning on time filters; rollups later. |
+| Notification storm during bulk sync | Per-transaction folding; client debounces fetches (already does for the board). |
+| Agent floods progress notes | One audited note per minute per claim; note length cap; existing token caps. |
+| Personal data in snapshots | Only display names/logins; on account deletion, pseudonymise `actor_name` in place (the one allowed UPDATE, by an operator function). |
+| Partition not created in time | Reaper creates 2 months ahead; a `DEFAULT` partition catches strays. |
+
+## Build order
+
+1. `audit_events` + partitions + append-only trigger; `internal/audit.Record`; fold `agent_events` in. ✅
+   As built (migration 000018): `PRIMARY KEY (created_at, id)` (a partition key must be in it),
+   `action` is `area.verb` (`agent.claim|complete|release|expire|file`, `pr.feedback`); the task
+   panel's agent activity now reads `actor_kind = 'agent' OR action = 'pr.feedback'`. Partitions: this
+   month + 2, kept up by the reaper; `audit_events_default` catches strays. Escape hatch for
+   operators/tests: `SET LOCAL audit.maintenance = on`. The down migration is lossy (history of
+   deleted tasks can't go back into the FK'd `agent_events`).
+2. Record person, triage, GitHub and system actions; route-walk test.
+3. Agent "how": client metadata on claim, progress notes (`osf heartbeat --note`, MCP tool), commits.
+4. `GET /activity?after=`, `activity` NOTIFY + SSE event.
+5. Dashboard: Now, Queue, Feed. Then Flow metrics.
+6. Retention job (drop old partitions), operator pseudonymise function.
