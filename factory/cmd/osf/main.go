@@ -1,0 +1,367 @@
+// Command osf runs next to a coding agent on a developer's machine
+// (docs/architecture/pipeline.md step 4): it claims tickets from the factory,
+// checks out their branch, keeps the lease alive and hands them back.
+// `osf mcp` serves the same over MCP stdio, so Claude Code drives it itself.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const usage = `osf: claim and work factory tickets
+
+  osf login --url https://<domain>/api/factory --token osf_…
+  osf next [--role code|refine] [--no-git]   claim a ticket, write .osf/task.md, check out its branch
+  osf heartbeat [--note "running tests"]     keep the claim alive (runs until Ctrl-C); --note: report progress once and exit
+  osf done --summary "…" [--pr-url URL] [--no-push] [--check "npm test: pass"]…
+  osf done --refine refinement.json          hand back a refinement
+  osf release --reason needs_info|blocked|failed [--note "…"]
+  osf file --title "…" [--description "…"]   file a follow-up ticket
+  osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
+
+Env OSF_URL / OSF_TOKEN override the saved login. OSF_RUNTIME, OSF_MODEL and
+OSF_HOST describe this agent to the team (default runtime "osf cli", host = hostname).
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, os.Args[1], os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, "osf:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, cmd string, args []string) error {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	if cmd == "login" {
+		url := fs.String("url", "", "factory API base, https://<domain>/api/factory")
+		token := fs.String("token", "", "agent token (osf_…)")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if !strings.HasPrefix(*url, "https://") && !strings.HasPrefix(*url, "http://localhost") {
+			return errors.New("--url must be https (the token is sent with every call)")
+		}
+		if !strings.HasPrefix(*token, "osf_") {
+			return errors.New("--token must be an osf_ agent token")
+		}
+		p, err := saveConfig(config{URL: *url, Token: *token})
+		if err == nil {
+			fmt.Println("saved to", p)
+		}
+		return err
+	}
+	if cmd == "help" || cmd == "-h" || cmd == "--help" {
+		fmt.Print(usage)
+		return nil
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	c := newClient(cfg)
+	switch cmd {
+	case "next":
+		role := fs.String("role", "code", "code or refine")
+		noGit := fs.Bool("no-git", false, "don't check out the branch")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		cl, err := c.claim(ctx, *role, clientInfo(""))
+		if errors.Is(err, errNothing) {
+			fmt.Println("nothing ready for", *role)
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if cl.Role == "code" && !*noGit {
+			if err := checkout(ctx, cl.Branch); err != nil {
+				saveTask(cl) // still held: release or heartbeat it from here
+				return fmt.Errorf("claimed %s but couldn't check out %s: %w", cl.Task.Key, cl.Branch, err)
+			}
+			cl.Base = mergeBase(ctx)
+		}
+		if err := saveTask(cl); err != nil {
+			return err
+		}
+		fmt.Printf("claimed %s (%s), lease until %s\nbrief: .osf/task.md · keep it alive: osf heartbeat\n", cl.Task.Key, cl.Role, cl.LeaseUntil)
+		return nil
+	case "heartbeat":
+		note := fs.String("note", "", "progress note: what you're doing now (sends once and exits)")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		cl, err := loadTask()
+		if err != nil {
+			return err
+		}
+		if *note != "" {
+			return c.heartbeat(ctx, cl.Task.ID, *note)
+		}
+		return keepAlive(ctx, c, cl, func(err error) { fmt.Fprintln(os.Stderr, "osf: heartbeat:", err) })
+	case "done":
+		summary := fs.String("summary", "", "what was done (code) — required unless --refine")
+		prURL := fs.String("pr-url", "", "PR link; default: push and `gh pr create`")
+		noPush := fs.Bool("no-push", false, "don't push or open a PR")
+		refineFile := fs.String("refine", "", "JSON file with the refinement")
+		var checks multi
+		fs.Var(&checks, "check", `a check you ran and its result, e.g. "go test ./...: pass" (repeatable)`)
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		cl, err := loadTask()
+		if err != nil {
+			return err
+		}
+		body := map[string]any{}
+		if *refineFile != "" {
+			b, err := os.ReadFile(*refineFile)
+			if err != nil {
+				return err
+			}
+			if err := json.Unmarshal(b, &body); err != nil {
+				return fmt.Errorf("%s: %w", *refineFile, err)
+			}
+		} else {
+			if strings.TrimSpace(*summary) == "" {
+				return errors.New("--summary is required")
+			}
+			body["summary"] = *summary
+			if cl.Role == "code" {
+				body["branch"] = cl.Branch
+				if touched := changedFiles(ctx, cl.Base); len(touched) > 0 {
+					body["touched"] = touched
+				}
+				if commits := commitsSince(ctx, cl.Base); len(commits) > 0 {
+					body["commits"] = commits
+				}
+				if len(checks) > 0 {
+					body["checks"] = []string(checks)
+				}
+				if *prURL == "" && !*noPush {
+					if *prURL, err = pushAndOpenPR(ctx, cl); err != nil {
+						return err
+					}
+				}
+				if *prURL != "" {
+					body["pr_url"] = *prURL
+				}
+			}
+		}
+		if err := c.complete(ctx, cl.Task.ID, body); err != nil {
+			return err
+		}
+		clearTask()
+		fmt.Println("handed back", cl.Task.Key)
+		return nil
+	case "release":
+		reason := fs.String("reason", "", "needs_info, blocked or failed")
+		note := fs.String("note", "", "why, or the question to ask")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		cl, err := loadTask()
+		if err != nil {
+			return err
+		}
+		if err := c.release(ctx, cl.Task.ID, *reason, *note); err != nil {
+			return err
+		}
+		clearTask()
+		fmt.Println("released", cl.Task.Key)
+		return nil
+	case "file":
+		title := fs.String("title", "", "ticket title")
+		desc := fs.String("description", "", "ticket description")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		from := ""
+		if cl, err := loadTask(); err == nil {
+			from = cl.Task.ID
+		}
+		key, err := c.file(ctx, *title, *desc, from)
+		if err == nil {
+			fmt.Println("filed", key)
+		}
+		return err
+	case "mcp":
+		return serveMCP(ctx, c, os.Stdin, os.Stdout)
+	}
+	return fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
+}
+
+// keepAlive heartbeats until ctx ends or the claim is gone (410). Network
+// errors are reported and retried: the lease outlives a few misses.
+func keepAlive(ctx context.Context, c *client, cl claim, report func(error)) error {
+	every := time.Duration(max(cl.HeartbeatSecs, 30)) * time.Second
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+		err := c.heartbeat(ctx, cl.Task.ID, "")
+		if isStatus(err, 410) {
+			return fmt.Errorf("lost %s: %w", cl.Task.Key, err)
+		} else if err != nil && ctx.Err() == nil {
+			report(err)
+		}
+	}
+}
+
+// ---------- .osf/ in the working directory ----------
+
+func taskFile(name string) string { return filepath.Join(".osf", name) }
+
+func saveTask(cl claim) error {
+	if err := os.MkdirAll(".osf", 0o755); err != nil {
+		return err
+	}
+	// keep .osf/ out of commits without touching the repo's .gitignore
+	os.WriteFile(taskFile(".gitignore"), []byte("*\n"), 0o644)
+	b, _ := json.MarshalIndent(cl, "", "  ")
+	if err := os.WriteFile(taskFile("task.json"), b, 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(taskFile("task.md"), []byte(brief(cl)), 0o644)
+}
+
+// clearTask forgets the handed-back claim (task.md would be a stale brief).
+func clearTask() {
+	os.Remove(taskFile("task.json"))
+	os.Remove(taskFile("task.md"))
+}
+
+func loadTask() (claim, error) {
+	var cl claim
+	b, err := os.ReadFile(taskFile("task.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return cl, errors.New("no claimed task here: run `osf next` in this directory first")
+	} else if err != nil {
+		return cl, err
+	}
+	return cl, json.Unmarshal(b, &cl)
+}
+
+// ---------- git / gh ----------
+
+func git(ctx context.Context, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, "git", args...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// checkout switches to the claim's branch, creating it from HEAD if new.
+// Refuses on a dirty tree rather than carrying someone's edits along.
+func checkout(ctx context.Context, branch string) error {
+	if st, err := git(ctx, "status", "--porcelain", "--untracked-files=no"); err != nil {
+		return err
+	} else if st != "" {
+		return errors.New("working tree has uncommitted changes")
+	}
+	if _, err := git(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		_, err = git(ctx, "switch", branch)
+		return err
+	}
+	_, err := git(ctx, "switch", "-c", branch)
+	return err
+}
+
+// mergeBase: where the work starts, so `done` can list what it changed. A
+// reused branch (feedback round) diffs from where it forked off the default
+// branch, not from its own tip. "" if git can't tell.
+func mergeBase(ctx context.Context) string {
+	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
+		if b, err := git(ctx, "merge-base", "HEAD", ref); err == nil {
+			return b
+		}
+	}
+	b, _ := git(ctx, "rev-parse", "HEAD")
+	return b
+}
+
+// commitsSince: SHAs on the branch since base, oldest first, capped at 50.
+func commitsSince(ctx context.Context, base string) []string {
+	if base == "" {
+		return nil
+	}
+	out, err := git(ctx, "rev-list", "--reverse", "--max-count=50", base+"..HEAD")
+	if err != nil || out == "" {
+		return nil
+	}
+	return strings.Split(out, "\n")
+}
+
+// multi is a repeatable string flag.
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ", ") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+// changedFiles: files changed since base, capped at the API's 500.
+func changedFiles(ctx context.Context, base string) []string {
+	if base == "" {
+		return nil
+	}
+	out, err := git(ctx, "diff", "--name-only", base+"..HEAD")
+	if err != nil || out == "" {
+		return nil
+	}
+	fs := strings.Split(out, "\n")
+	return fs[:min(len(fs), 500)]
+}
+
+// pushAndOpenPR pushes the branch and opens a PR titled with the key (which
+// links it to the task), or returns the existing PR's URL.
+func pushAndOpenPR(ctx context.Context, cl claim) (string, error) {
+	if _, err := git(ctx, "push", "-u", "origin", cl.Branch); err != nil {
+		return "", err
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		fmt.Fprintln(os.Stderr, "osf: pushed; gh not installed, open the PR yourself (title must start with "+cl.Task.Key+")")
+		return "", nil
+	}
+	if out, err := exec.CommandContext(ctx, "gh", "pr", "view", cl.Branch, "--json", "url", "-q", ".url").Output(); err == nil {
+		return strings.TrimSpace(string(out)), nil
+	}
+	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--head", cl.Branch,
+		"--title", cl.Task.Key+" "+cl.Task.Title, "--body", "Closes "+cl.Task.Key+" (Oido Software Factory).")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("gh pr create: %w\n%s", err, stderr.String())
+	}
+	return prURL(string(out)), nil
+}
+
+// prURL picks the PR link out of gh's output (it may print notices around
+// it); "" if none, so complete still goes through without a link.
+func prURL(out string) string {
+	for _, f := range strings.Fields(out) {
+		if strings.HasPrefix(f, "https://") && strings.Contains(f, "/pull/") {
+			return f
+		}
+	}
+	return ""
+}

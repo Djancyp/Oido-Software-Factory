@@ -12,7 +12,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle }
 const fmt = (t) => (t ? new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : null);
 
 // Agent tokens (docs/architecture/agent-queue.md): create (shown once), list, revoke.
-export function AgentTokens({ projectId, tokens }) {
+export function AgentTokens({ projectId, tokens, isOwner }) {
   const [pending, start] = useTransition();
   const [error, setError] = useState(null);
   const [created, setCreated] = useState(null); // { name, token }
@@ -54,7 +54,7 @@ export function AgentTokens({ projectId, tokens }) {
             </Button>
           </div>
           <FieldDescription>
-            An agent with this token can take ready tasks from this project only, report them done or hand them back. It
+            The token is yours: the board shows your name on the tasks its agent takes. It can take ready tasks from this project only, report them done or hand them back. It
             can&apos;t edit, delete or close anything.
           </FieldDescription>
           <FieldError>{error}</FieldError>
@@ -88,7 +88,10 @@ export function AgentTokens({ projectId, tokens }) {
           {tokens.map((t) => (
             <Item key={t.id} role="listitem" variant="outline" size="sm" className={t.revoked_at ? "opacity-60" : undefined}>
               <ItemContent>
-                <ItemTitle>{t.name}</ItemTitle>
+                <ItemTitle>
+                  {t.name}
+                  <span className="font-normal text-muted-foreground">{t.mine ? "(yours)" : `· ${t.user_name}`}</span>
+                </ItemTitle>
                 <ItemDescription>
                   {t.revoked_at
                     ? `Revoked ${fmt(t.revoked_at)}`
@@ -97,7 +100,7 @@ export function AgentTokens({ projectId, tokens }) {
                       : `Created ${fmt(t.created_at)}, not used yet`}
                 </ItemDescription>
               </ItemContent>
-              {!t.revoked_at && (
+              {!t.revoked_at && (t.mine || isOwner) && (
                 <ItemActions>
                   <Button
                     variant="ghost"

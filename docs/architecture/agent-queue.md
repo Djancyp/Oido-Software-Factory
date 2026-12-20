@@ -1,6 +1,6 @@
 # Agent Work Queue: Dependencies, Ranking, Ready Gate, Claims — Design
 
-Status: **Proposed** (2026-12-20). Built: steps 1–5 (dependencies, ready gate and rank, triage questions, tokens and claims, GitHub link-up).
+Status: **Proposed** (2026-12-20). `agent_ready` is now `agent_role` (pipeline.md step 2). Built: steps 1–5 (dependencies, ready gate and rank, triage questions, tokens and claims, GitHub link-up).
 Builds on board.md (tasks, statuses), triage.md (Jev, job and run tables) and github-issues.md.
 
 Goal: an LLM coding agent asks the factory "what next?", gets exactly one task that is unblocked,
@@ -287,7 +287,7 @@ tasks not claimed).
    applied false); the one real dependency (CSV date filter → CSV export) was suggested, with no
    false dependency on the other 20. 0.8/0.2 and 0.7 thresholds kept.
 4. ✅ Agent tokens + `/agent/*` + Traefik route + claim/heartbeat/complete/release + reaper +
-   `agent_events` (migration 000009). As built:
+   `agent_events` (migration 000009; folded into `audit_events` by 000018, see [audit.md](audit.md)). As built:
    - Agent routes are served on their own listener (`AGENT_PORT`, 8082), not just a separate router:
      nothing on that port reads `X-User-Id` or serves an owner route. Traefik's `factory-agent`
      router sends `/api/factory/agent/` there without forwardAuth.

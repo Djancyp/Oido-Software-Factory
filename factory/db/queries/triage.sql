@@ -32,12 +32,12 @@ WHERE pt.project_id = p.id AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc
 -- name: SetStatusHint :execrows
 UPDATE board_statuses s SET triage_hint = sqlc.narg(hint)
 FROM projects p
-WHERE s.project_id = p.id AND s.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id);
+WHERE s.project_id = p.id AND s.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.id IN (SELECT project_id FROM project_members WHERE user_id = sqlc.arg(user_id));
 
 -- name: SetTagHint :execrows
 UPDATE tags g SET triage_hint = sqlc.narg(hint)
 FROM projects p
-WHERE g.project_id = p.id AND g.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id);
+WHERE g.project_id = p.id AND g.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.id IN (SELECT project_id FROM project_members WHERE user_id = sqlc.arg(user_id));
 
 -- ---- jobs
 
@@ -47,7 +47,7 @@ INSERT INTO triage_jobs (task_id)
 SELECT t.id FROM tasks t
 JOIN projects p ON p.id = t.project_id
 JOIN project_triage pt ON pt.project_id = p.id
-WHERE t.id = $1 AND p.id = $2 AND p.owner_id = $3
+WHERE t.id = $1 AND p.id = $2 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $3)
 ON CONFLICT (task_id) DO UPDATE SET next_attempt = now(), attempts = 0, last_error = NULL, enqueued_at = now();
 
 -- Open tasks never triaged and not queued, oldest first.
@@ -57,7 +57,7 @@ SELECT t.id FROM tasks t
 JOIN projects p ON p.id = t.project_id
 JOIN project_triage pt ON pt.project_id = p.id
 JOIN board_statuses s ON s.id = t.status_id
-WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+WHERE p.id = sqlc.arg(project_id) AND p.id IN (SELECT project_id FROM project_members WHERE user_id = sqlc.arg(user_id))
   AND t.archived_at IS NULL AND s.category <> 'done'
   AND NOT EXISTS (SELECT 1 FROM triage_runs r WHERE r.task_id = t.id)
 ORDER BY t.number
@@ -72,7 +72,7 @@ SELECT t.id FROM tasks t
 JOIN projects p ON p.id = t.project_id
 JOIN project_triage pt ON pt.project_id = p.id
 JOIN board_statuses s ON s.id = t.status_id
-WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id) AND s.id = sqlc.arg(status_id)
+WHERE p.id = sqlc.arg(project_id) AND p.id IN (SELECT project_id FROM project_members WHERE user_id = sqlc.arg(user_id)) AND s.id = sqlc.arg(status_id)
   AND t.archived_at IS NULL AND s.category <> 'done'
 ORDER BY t.number
 LIMIT sqlc.arg(max_tasks)
@@ -176,7 +176,7 @@ RETURNING id;
 -- name: LatestTriageRun :one
 SELECT r.* FROM triage_runs r
 JOIN projects p ON p.id = r.project_id
-WHERE r.task_id = $1 AND p.id = $2 AND p.owner_id = $3
+WHERE r.task_id = $1 AND p.id = $2 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $3)
 ORDER BY r.created_at DESC LIMIT 1;
 
 -- name: GetTriageRunForUpdate :one

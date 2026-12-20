@@ -14,9 +14,15 @@ import {
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
-import { Switch } from "@/components/ui/switch";
 
 import { TAG_COLORS } from "./task-sheet";
+
+// Which agents take tasks from a not-started column (pipeline.md, ADR-P01).
+const AGENT_ROLES = {
+  "": "No agents",
+  refine: "Refining agents: write the spec, then move it to the coding column",
+  code: "Coding agents",
+};
 
 const CATEGORIES = {
   todo: "Not started",
@@ -35,7 +41,7 @@ export function StatusDialog({ status, onClose, onSave }) {
 
 function StatusForm({ status, onClose, onSave }) {
   const [category, setCategory] = useState(status.category);
-  const [agentReady, setAgentReady] = useState(status.agent_ready);
+  const [agentRole, setAgentRole] = useState(status.agent_role ?? "");
   return (
     <form
       className="contents"
@@ -47,7 +53,7 @@ function StatusForm({ status, onClose, onSave }) {
           color: String(f.get("color")),
           category: String(f.get("category")),
           wip_limit: wip > 0 ? wip : null,
-          agent_ready: category === "todo" && agentReady,
+          agent_role: category === "todo" && agentRole ? agentRole : null,
         });
       }}
     >
@@ -87,24 +93,31 @@ function StatusForm({ status, onClose, onSave }) {
           <Input id="status-wip" name="wip_limit" type="number" min={1} defaultValue={status.wip_limit ?? ""} />
           <FieldDescription>Leave empty for no limit. Over the limit, the column turns red.</FieldDescription>
         </Field>
-        <Field orientation="horizontal" className="items-start">
-          <Switch
-            id="status-agent-ready"
-            checked={category === "todo" && agentReady}
+        <Field>
+          <FieldLabel htmlFor="status-agent-role">Agents</FieldLabel>
+          <NativeSelect
+            id="status-agent-role"
+            value={category === "todo" ? agentRole : ""}
             disabled={category !== "todo"}
-            onCheckedChange={setAgentReady}
-            aria-describedby="status-agent-ready-desc"
-          />
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <FieldLabel htmlFor="status-agent-ready" className="font-normal">
-              Agents take tasks from this column
-            </FieldLabel>
-            <FieldDescription id="status-agent-ready-desc">
-              {category === "todo"
-                ? "A task is handed out once it's unblocked, has a priority, is marked actionable and has no open triage suggestions."
-                : "Only for “Not started” columns."}
-            </FieldDescription>
-          </div>
+            onChange={(e) => setAgentRole(e.currentTarget.value)}
+            aria-describedby="status-agent-role-desc"
+            className="w-full"
+          >
+            {Object.entries(AGENT_ROLES).map(([v, l]) => (
+              <NativeSelectOption key={v} value={v}>
+                {l}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <FieldDescription id="status-agent-role-desc">
+            {category !== "todo"
+              ? "Only for “Not started” columns."
+              : agentRole === "refine"
+                ? "Any task here is handed out once its triage suggestions are reviewed. The refiner's spec goes with it to the coding agent."
+                : agentRole === "code"
+                  ? "A task is handed out once it's unblocked, has a priority, is marked actionable and has no open triage suggestions."
+                  : "Agents don't take tasks from this column."}
+          </FieldDescription>
         </Field>
       </FieldGroup>
       <DialogFooter>

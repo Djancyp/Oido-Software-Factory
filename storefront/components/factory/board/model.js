@@ -125,7 +125,7 @@ export function dependencyIndex(deps, tasks) {
   return idx;
 }
 
-// ---- agent queue (board.ready = {task id: {rank, reasons}}, agent_ready columns only)
+// ---- agent queue (board.ready = {task id: {role, rank, reasons}}, agent columns only)
 
 export const HOLD_REASONS = {
   blocked: "blocked",
@@ -133,6 +133,24 @@ export const HOLD_REASONS = {
   unjudged: "not marked actionable yet",
   not_actionable: "not actionable",
   suggestions: "triage suggestions to review",
+  approval: "needs approval",
+  overlap: "changes files another agent is working on",
 };
 
 export const holdText = (reasons) => (reasons ?? []).map((r) => HOLD_REASONS[r] ?? r).join(", ");
+
+// ---- refinement vs reality (pipeline.md step 7)
+
+const inside = (path, prefix) => {
+  const p = prefix.replace(/^\.\//, "").replace(/\/$/, "");
+  return p !== "" && (path === p || path.startsWith(p + "/"));
+};
+
+// Files the last coding agent changed that the refiner's touches didn't
+// predict. null when there's nothing to compare (not refined, or no report).
+export function unpredicted(touches, events) {
+  const done = (events ?? []).find((e) => e.kind === "complete" && e.detail?.role === "code" && e.detail?.touched?.length);
+  if (!touches?.length || !done) return null;
+  const touched = done.detail.touched;
+  return { touched, extra: touched.filter((f) => !touches.some((p) => inside(f.replace(/^\.\//, ""), p))) };
+}

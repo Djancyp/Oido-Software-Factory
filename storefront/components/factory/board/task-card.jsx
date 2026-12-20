@@ -43,16 +43,32 @@ export function IssueRef({ github }) {
 }
 
 // Open PR first, else merged, else the latest closed one.
+// CI state of a PR (pipeline.md step 6): failing checks send the task back to coding agents.
+const CI = {
+  success: { mark: "✓", label: "checks passed", tone: "text-green-600 dark:text-green-400" },
+  failure: { mark: "✗", label: "checks failed", tone: "text-destructive" },
+  pending: { mark: "…", label: "checks running", tone: "text-muted-foreground" },
+};
+
 function PullRequestRef({ prs }) {
   const pr = prs.find((p) => p.state === "open") ?? prs.find((p) => p.state === "merged") ?? prs[0];
   const Icon = pr.state === "merged" ? GitMergeIcon : GitPullRequestIcon;
   const tone = { open: "text-green-600 dark:text-green-400", merged: "text-purple-600 dark:text-purple-400" }[pr.state];
+  const ci = pr.state === "open" && CI[pr.checks];
+  const changes = pr.state === "open" && pr.review_state === "changes_requested";
   return (
     <span className={cn("inline-flex items-center gap-1", tone)}>
       <Icon className="size-3" aria-hidden />
       <span>
         <span className="sr-only">Pull request, {pr.state}: </span>#{pr.number}
       </span>
+      {ci && (
+        <span className={ci.tone} title={ci.label}>
+          <span aria-hidden>{ci.mark}</span>
+          <span className="sr-only">, {ci.label}</span>
+        </span>
+      )}
+      {changes && <span className="font-medium text-orange-600 dark:text-orange-400">changes requested</span>}
     </span>
   );
 }
@@ -156,14 +172,22 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
             <span>
               <span className="sr-only">Being worked on by agent </span>
               {claim.agent}
+              {claim.user && <span className="font-normal text-muted-foreground"> · {claim.user}</span>}
             </span>
+          </span>
+        )}
+        {claim?.note && (
+          <span className="w-full truncate text-muted-foreground" title={claim.note}>
+            <span className="sr-only">Agent progress: </span>
+            {claim.note}
           </span>
         )}
         {queue?.rank > 0 && (
           <span className="inline-flex items-center gap-1 font-medium text-primary">
             <BotIcon className="size-3" aria-hidden />
             <span>
-              <span className="sr-only">Agent queue position </span>#{queue.rank}
+              <span className="sr-only">{queue.role === "refine" ? "Refine" : "Agent"} queue position </span>
+              {queue.role === "refine" ? "Refine " : ""}#{queue.rank}
             </span>
           </span>
         )}

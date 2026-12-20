@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -60,7 +61,11 @@ func run() error {
 		go tri.Run(ctx)
 	}
 
-	apiSrv := &api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri}
+	retention, err := strconv.Atoi(envOr("AUDIT_RETENTION_MONTHS", "13"))
+	if err != nil || retention < 0 {
+		return fmt.Errorf("AUDIT_RETENTION_MONTHS must be a whole number of months (0 = keep all): %q", os.Getenv("AUDIT_RETENTION_MONTHS"))
+	}
+	apiSrv := &api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri, AuditRetentionMonths: retention}
 	go apiSrv.ReapClaims(ctx)
 	go apiSrv.Listen(ctx, pool)
 	mux := http.NewServeMux()

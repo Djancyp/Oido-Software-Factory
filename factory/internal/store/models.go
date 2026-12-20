@@ -12,6 +12,167 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AgentRole string
+
+const (
+	AgentRoleRefine AgentRole = "refine"
+	AgentRoleCode   AgentRole = "code"
+)
+
+func (e *AgentRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AgentRole(s)
+	case string:
+		*e = AgentRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AgentRole: %T", src)
+	}
+	return nil
+}
+
+type NullAgentRole struct {
+	AgentRole AgentRole `json:"agent_role"`
+	Valid     bool      `json:"valid"` // Valid is true if AgentRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAgentRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.AgentRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AgentRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAgentRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AgentRole), nil
+}
+
+func (e AgentRole) Valid() bool {
+	switch e {
+	case AgentRoleRefine,
+		AgentRoleCode:
+		return true
+	}
+	return false
+}
+
+type AuditActor string
+
+const (
+	AuditActorUser   AuditActor = "user"
+	AuditActorAgent  AuditActor = "agent"
+	AuditActorGithub AuditActor = "github"
+	AuditActorTriage AuditActor = "triage"
+	AuditActorSystem AuditActor = "system"
+)
+
+func (e *AuditActor) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AuditActor(s)
+	case string:
+		*e = AuditActor(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AuditActor: %T", src)
+	}
+	return nil
+}
+
+type NullAuditActor struct {
+	AuditActor AuditActor `json:"audit_actor"`
+	Valid      bool       `json:"valid"` // Valid is true if AuditActor is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAuditActor) Scan(value interface{}) error {
+	if value == nil {
+		ns.AuditActor, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AuditActor.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAuditActor) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AuditActor), nil
+}
+
+func (e AuditActor) Valid() bool {
+	switch e {
+	case AuditActorUser,
+		AuditActorAgent,
+		AuditActorGithub,
+		AuditActorTriage,
+		AuditActorSystem:
+		return true
+	}
+	return false
+}
+
+type BlastRadius string
+
+const (
+	BlastRadiusLow    BlastRadius = "low"
+	BlastRadiusMedium BlastRadius = "medium"
+	BlastRadiusHigh   BlastRadius = "high"
+)
+
+func (e *BlastRadius) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = BlastRadius(s)
+	case string:
+		*e = BlastRadius(s)
+	default:
+		return fmt.Errorf("unsupported scan type for BlastRadius: %T", src)
+	}
+	return nil
+}
+
+type NullBlastRadius struct {
+	BlastRadius BlastRadius `json:"blast_radius"`
+	Valid       bool        `json:"valid"` // Valid is true if BlastRadius is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullBlastRadius) Scan(value interface{}) error {
+	if value == nil {
+		ns.BlastRadius, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.BlastRadius.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullBlastRadius) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.BlastRadius), nil
+}
+
+func (e BlastRadius) Valid() bool {
+	switch e {
+	case BlastRadiusLow,
+		BlastRadiusMedium,
+		BlastRadiusHigh:
+		return true
+	}
+	return false
+}
+
 type StatusCategory string
 
 const (
@@ -122,16 +283,6 @@ func (e TaskPriority) Valid() bool {
 	return false
 }
 
-type AgentEvent struct {
-	ID        int64              `json:"id"`
-	ProjectID pgtype.UUID        `json:"project_id"`
-	TaskID    pgtype.UUID        `json:"task_id"`
-	TokenID   pgtype.UUID        `json:"token_id"`
-	Kind      string             `json:"kind"`
-	Detail    json.RawMessage    `json:"detail"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-}
-
 type AgentToken struct {
 	ID         pgtype.UUID        `json:"id"`
 	ProjectID  pgtype.UUID        `json:"project_id"`
@@ -140,6 +291,35 @@ type AgentToken struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
 	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+	UserID     pgtype.UUID        `json:"user_id"`
+}
+
+type AuditEvent struct {
+	ID        int64              `json:"id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	TaskKey   pgtype.Text        `json:"task_key"`
+	ActorKind AuditActor         `json:"actor_kind"`
+	ActorID   pgtype.UUID        `json:"actor_id"`
+	ActorUser pgtype.UUID        `json:"actor_user"`
+	ActorName string             `json:"actor_name"`
+	Action    string             `json:"action"`
+	Detail    json.RawMessage    `json:"detail"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type AuditEventsDefault struct {
+	ID        int64              `json:"id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	TaskKey   pgtype.Text        `json:"task_key"`
+	ActorKind AuditActor         `json:"actor_kind"`
+	ActorID   pgtype.UUID        `json:"actor_id"`
+	ActorUser pgtype.UUID        `json:"actor_user"`
+	ActorName string             `json:"actor_name"`
+	Action    string             `json:"action"`
+	Detail    json.RawMessage    `json:"detail"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type BoardStatus struct {
@@ -151,7 +331,7 @@ type BoardStatus struct {
 	WipLimit   pgtype.Int4    `json:"wip_limit"`
 	Position   string         `json:"position"`
 	TriageHint pgtype.Text    `json:"triage_hint"`
-	AgentReady bool           `json:"agent_ready"`
+	AgentRole  NullAgentRole  `json:"agent_role"`
 }
 
 type GithubInstallation struct {
@@ -189,6 +369,15 @@ type InstallationRepo struct {
 	Languages       json.RawMessage `json:"languages"`
 }
 
+type PrCheck struct {
+	GithubRepoID int64              `json:"github_repo_id"`
+	PrNumber     int32              `json:"pr_number"`
+	App          string             `json:"app"`
+	HeadSha      string             `json:"head_sha"`
+	Conclusion   pgtype.Text        `json:"conclusion"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Project struct {
 	ID             pgtype.UUID        `json:"id"`
 	OwnerID        pgtype.UUID        `json:"owner_id"`
@@ -197,6 +386,13 @@ type Project struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 	Key            string             `json:"key"`
 	NextTaskNumber int32              `json:"next_task_number"`
+	ProtectedPaths []string           `json:"protected_paths"`
+}
+
+type ProjectMember struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	UserID    pgtype.UUID        `json:"user_id"`
+	AddedAt   pgtype.Timestamptz `json:"added_at"`
 }
 
 type ProjectRepo struct {
@@ -225,32 +421,43 @@ type Tag struct {
 }
 
 type Task struct {
-	ID          pgtype.UUID        `json:"id"`
-	ProjectID   pgtype.UUID        `json:"project_id"`
-	Number      int32              `json:"number"`
-	StatusID    pgtype.UUID        `json:"status_id"`
-	Position    string             `json:"position"`
-	Title       string             `json:"title"`
-	Description string             `json:"description"`
-	Priority    TaskPriority       `json:"priority"`
-	StartAt     pgtype.Date        `json:"start_at"`
-	DueAt       pgtype.Date        `json:"due_at"`
-	EstimateMin pgtype.Int4        `json:"estimate_min"`
-	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
-	CompletedAt pgtype.Timestamptz `json:"completed_at"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-	Actionable  pgtype.Bool        `json:"actionable"`
+	ID               pgtype.UUID        `json:"id"`
+	ProjectID        pgtype.UUID        `json:"project_id"`
+	Number           int32              `json:"number"`
+	StatusID         pgtype.UUID        `json:"status_id"`
+	Position         string             `json:"position"`
+	Title            string             `json:"title"`
+	Description      string             `json:"description"`
+	Priority         TaskPriority       `json:"priority"`
+	StartAt          pgtype.Date        `json:"start_at"`
+	DueAt            pgtype.Date        `json:"due_at"`
+	EstimateMin      pgtype.Int4        `json:"estimate_min"`
+	ArchivedAt       pgtype.Timestamptz `json:"archived_at"`
+	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	Actionable       pgtype.Bool        `json:"actionable"`
+	BlastRadius      NullBlastRadius    `json:"blast_radius"`
+	Touches          []string           `json:"touches"`
+	RefinedAt        pgtype.Timestamptz `json:"refined_at"`
+	ApprovalRequired bool               `json:"approval_required"`
+	ApprovedAt       pgtype.Timestamptz `json:"approved_at"`
+	ApprovedBy       pgtype.UUID        `json:"approved_by"`
 }
 
 type TaskClaim struct {
-	TaskID     pgtype.UUID        `json:"task_id"`
-	ProjectID  pgtype.UUID        `json:"project_id"`
-	TokenID    pgtype.UUID        `json:"token_id"`
-	StatusID   pgtype.UUID        `json:"status_id"`
-	FromStatus pgtype.UUID        `json:"from_status"`
-	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
-	ClaimedAt  pgtype.Timestamptz `json:"claimed_at"`
+	TaskID      pgtype.UUID        `json:"task_id"`
+	ProjectID   pgtype.UUID        `json:"project_id"`
+	TokenID     pgtype.UUID        `json:"token_id"`
+	StatusID    pgtype.UUID        `json:"status_id"`
+	FromStatus  pgtype.UUID        `json:"from_status"`
+	LeaseUntil  pgtype.Timestamptz `json:"lease_until"`
+	ClaimedAt   pgtype.Timestamptz `json:"claimed_at"`
+	Role        AgentRole          `json:"role"`
+	Client      json.RawMessage    `json:"client"`
+	Note        pgtype.Text        `json:"note"`
+	NoteAt      pgtype.Timestamptz `json:"note_at"`
+	NoteAudited pgtype.Timestamptz `json:"note_audited"`
 }
 
 type TaskDependency struct {
@@ -281,6 +488,7 @@ type TaskPullRequest struct {
 	Url          string             `json:"url"`
 	State        string             `json:"state"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	ReviewState  pgtype.Text        `json:"review_state"`
 }
 
 type TaskTag struct {

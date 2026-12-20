@@ -81,7 +81,7 @@ func TestAgentFlow(t *testing.T) {
 	inProgress, review := b.Statuses[1].ID, b.Statuses[2].ID
 	var ready struct{ ID string }
 	must(do(alice, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`), 201, "ready col", &ready)
-	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"agent_ready":true}`), 200, "flag ready")
+	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"agent_role":"code"}`), 200, "flag ready")
 
 	// --- tokens: owner-only, shown once, hash never listed
 	var tok, tok2 struct{ ID, Token string }
@@ -151,7 +151,7 @@ func TestAgentFlow(t *testing.T) {
 		}
 		seen[c.Task.ID] = true
 	}
-	rows, _ := pool.Query(ctx, "SELECT task_id::text FROM agent_events WHERE project_id = $1 AND kind = 'claim' ORDER BY id", proj.ID)
+	rows, _ := pool.Query(ctx, "SELECT task_id::text FROM audit_events WHERE project_id = $1 AND action = 'agent.claim' ORDER BY id", proj.ID)
 	var order []string
 	for rows.Next() {
 		var id string
@@ -175,15 +175,30 @@ func TestAgentFlow(t *testing.T) {
 		t.Fatalf("board claims: %+v", bc.Claims)
 	}
 
-	// --- heartbeat: holder only
+	// --- heartbeat: holder only; progress notes, audited at most once a minute
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 200, "heartbeat")
-	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 410, "other agent's heartbeat")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", `{"note":"hijack"}`), 410, "other agent's heartbeat")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", `{"note":" "}`), 400, "blank note")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", `{"note":"reading the code"}`), 200, "note")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", `{"note":"writing tests"}`), 200, "note within a minute")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 200, "plain heartbeat keeps the note")
+	var bn struct {
+		Claims map[string]struct{ Note string }
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board note", &bn)
+	var progress int
+	pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'agent.progress'", ids[0]).Scan(&progress)
+	if bn.Claims[ids[0]].Note != "writing tests" || progress != 1 {
+		t.Fatalf("note %q, progress audited %d times", bn.Claims[ids[0]].Note, progress)
+	}
 
 	// --- complete → next active column (Review); validation first
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":""}`), 400, "empty summary")
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x","pr_url":"http://evil"}`), 400, "non-https pr")
 	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x"}`), 410, "complete someone else's")
-	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"Fixed it","branch":"osf-1","pr_url":"https://github.com/o/r/pull/1"}`), 204, "complete")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x","commits":["not-a-sha"]}`), 400, "bad commit")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"Fixed it","branch":"osf-1","pr_url":"https://github.com/o/r/pull/1",
+		"commits":["abc1234"],"checks":["go test ./...: pass"]}`), 204, "complete")
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 410, "heartbeat after complete")
 	var withEvents struct {
 		StatusID string `json:"status_id"`
@@ -193,8 +208,8 @@ func TestAgentFlow(t *testing.T) {
 		} `json:"agent_events"`
 	}
 	must(do(alice, "GET", P+"/tasks/1", ""), 200, "completed task", &withEvents)
-	if withEvents.StatusID != review || len(withEvents.Events) != 2 || withEvents.Events[0].Kind != "complete" ||
-		withEvents.Events[0].Detail["pr_url"] != "https://github.com/o/r/pull/1" || withEvents.Events[0].Agent != "claude-1" {
+	if withEvents.StatusID != review || len(withEvents.Events) != 3 || withEvents.Events[0].Kind != "complete" ||
+		withEvents.Events[0].Detail["pr_url"] != "https://github.com/o/r/pull/1" || !strings.HasPrefix(withEvents.Events[0].Agent, "claude-1 · ") {
 		t.Fatalf("after complete: %+v", withEvents)
 	}
 
@@ -250,7 +265,7 @@ func TestAgentFlow(t *testing.T) {
 		Agent    []struct{ Kind, Agent string } `json:"agent_events"`
 	}
 	must(do(alice, "GET", P+"/tasks/"+filed.Key, ""), 200, "filed task", &ft)
-	if ft.StatusID != b.Statuses[0].ID || ft.Priority != "none" || ft.Actionable != nil || len(ft.Agent) != 1 || ft.Agent[0].Kind != "file" || ft.Agent[0].Agent != "claude-2" {
+	if ft.StatusID != b.Statuses[0].ID || ft.Priority != "none" || ft.Actionable != nil || len(ft.Agent) != 1 || ft.Agent[0].Kind != "file" || !strings.HasPrefix(ft.Agent[0].Agent, "claude-2 · ") {
 		t.Fatalf("filed task: %+v", ft)
 	}
 	var q struct {
@@ -262,8 +277,213 @@ func TestAgentFlow(t *testing.T) {
 			t.Fatal("unjudged follow-up is in the ready queue")
 		}
 	}
-	pool.Exec(ctx, `INSERT INTO agent_events (project_id, task_id, token_id, kind, detail)
-		SELECT $1, $2, $3, 'file', '{}' FROM generate_series(1, $4)`, proj.ID, filed.ID, tok2.ID, maxFiledPerDay-1)
+	pool.Exec(ctx, `INSERT INTO audit_events (project_id, task_id, actor_kind, actor_id, actor_name, action)
+		SELECT $1, $2, 'agent', $3, 'claude-2', 'agent.file' FROM generate_series(1, $4)`, proj.ID, filed.ID, tok2.ID, maxFiledPerDay-1)
 	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"one too many"}`), 429, "daily cap")
+
+	// --- refine role: vague ticket → refiner → code column, actionable, spec in the code claim
+	must(ag(tok2.Token, "POST", "/agent/claim?role=review", ""), 400, "bad role")
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 204, "no refine column yet")
+	var refineCol struct{ ID string }
+	must(do(alice, "POST", P+"/statuses", `{"name":"Refine","category":"todo"}`), 201, "refine col", &refineCol)
+	must(do(alice, "PATCH", P+"/statuses/"+refineCol.ID, `{"agent_role":"refine"}`), 200, "flag refine")
+	var vague, vague2 task
+	must(do(alice, "POST", P+"/tasks", `{"title":"Slow","status_id":"`+refineCol.ID+`"}`), 201, "vague", &vague)
+	must(do(alice, "POST", P+"/tasks", `{"title":"Ugly","status_id":"`+refineCol.ID+`"}`), 201, "vague2", &vague2)
+	var rc claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 200, "refine claim", &rc)
+	if rc.Task.ID != vague.ID {
+		t.Fatalf("refine claim got %s, want the unprioritised, unjudged %s", rc.Task.ID, vague.ID)
+	}
+	must(do(alice, "GET", P+"/tasks/"+rc.Task.Key, ""), 200, "refining task", &cur)
+	if cur.StatusID != refineCol.ID {
+		t.Fatal("a refine claim moved the task")
+	}
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"x"}`), 400, "refine needs blast_radius")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"x","blast_radius":"low","touches":["../etc"]}`), 400, "touches escape")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"x","blast_radius":"low","blockers":["NOPE-1"]}`), 400, "unknown blocker")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"Spec: cache the board query. Done when p95 < 200ms.","blast_radius":"low","touches":["factory/internal/api/board.go"]}`), 204, "refine done")
+	must(do(alice, "GET", P+"/tasks/"+rc.Task.Key, ""), 200, "refined task", &cur)
+	if cur.StatusID != ready.ID || cur.Actionable == nil || !*cur.Actionable {
+		t.Fatalf("refined task: %+v, want actionable in the code column", cur)
+	}
+	// released by a refiner → parked in the first plain todo column, not re-handed out
+	var rc2 claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 200, "refine claim 2", &rc2)
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague2.ID+"/release", `{"reason":"needs_info","note":"which page?"}`), 204, "refine release")
+	must(do(alice, "GET", P+"/tasks/"+rc2.Task.Key, ""), 200, "released refine", &cur)
+	if cur.StatusID != b.Statuses[0].ID {
+		t.Fatalf("refine release went to %s, want the plain To do column", cur.StatusID)
+	}
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 204, "refine queue empty")
+	// a code claim needs a priority; then it carries the refinement
+	must(do(alice, "PATCH", P+"/tasks/"+vague.ID, `{"priority":"urgent"}`), 200, "prioritise")
+	var cc struct {
+		claimResp
+		Role, Refinement string
+	}
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "code claim", &cc)
+	if cc.Task.ID != vague.ID || cc.Role != "code" || !strings.HasPrefix(cc.Refinement, "Spec: cache") {
+		t.Fatalf("code claim: %+v", cc)
+	}
+	must(ag(tok2.Token, "POST", "/agent/claims/"+cc.Task.ID+"/complete", `{"summary":"x","blast_radius":"low"}`), 400, "refine fields on a code claim")
+
+	// --- policy gate: protected path → held for approval; split parts block the parent;
+	// a refiner's priority fills the blank; any member approves
+	must(do(bob, "PUT", P+"/protected-paths", `{"paths":["db/"]}`), 404, "protected paths, not owner")
+	must(do(alice, "PUT", P+"/protected-paths", `{"paths":["/abs"]}`), 400, "absolute protected path")
+	must(do(alice, "PUT", P+"/protected-paths", `{"paths":["factory/db/migrations/"," ",""]}`), 200, "protected paths")
+	// reset the daily cap hit above (audit rows are append-only outside maintenance)
+	if _, err := pool.Exec(ctx, "BEGIN; SET LOCAL audit.maintenance = on; DELETE FROM audit_events WHERE actor_id = '"+tok2.ID+"' AND action = 'agent.file'; COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	var risky task
+	must(do(alice, "POST", P+"/tasks", `{"title":"Add column","status_id":"`+refineCol.ID+`"}`), 201, "risky", &risky)
+	var rc3 claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 200, "refine risky", &rc3)
+	must(ag(tok2.Token, "POST", "/agent/claims/"+risky.ID+"/complete", `{"summary":"Add a column","acceptance":["migrates up and down"],
+		"blast_radius":"medium","touches":["factory/db/migrations/000099_x.up.sql"],"priority":"high",
+		"blockers":["`+cc.Task.Key+`"],"split":[{"title":"Backfill script"}]}`), 204, "refine risky done")
+	var rt struct {
+		task
+		Priority         string
+		BlastRadius      string   `json:"blast_radius"`
+		ApprovalRequired bool     `json:"approval_required"`
+		BlockerIDs       []string `json:"blocker_ids"`
+	}
+	must(do(alice, "GET", P+"/tasks/"+rc3.Task.Key, ""), 200, "risky after refine", &rt)
+	if rt.StatusID != ready.ID || rt.Priority != "high" || rt.BlastRadius != "medium" || !rt.ApprovalRequired || len(rt.BlockerIDs) != 2 {
+		t.Fatalf("risky refined: %+v", rt)
+	}
+	var rq struct {
+		Tasks []struct {
+			ID      string
+			Reasons []string
+		}
+	}
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready with risky", &rq)
+	for _, e := range rq.Tasks {
+		if e.ID == risky.ID && !slices.Contains(e.Reasons, "approval") {
+			t.Fatalf("risky reasons: %v", e.Reasons)
+		}
+	}
+	must(do(bob, "POST", P+"/tasks/"+risky.ID+"/approve", ""), 404, "foreign approve")
+	must(do(alice, "POST", P+"/tasks/"+vague.ID+"/approve", ""), 409, "approve unheld task")
+	must(do(alice, "POST", P+"/tasks/"+risky.ID+"/approve", ""), 200, "approve")
+	must(do(alice, "POST", P+"/tasks/"+risky.ID+"/approve", ""), 409, "approve twice")
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready after approve", &rq)
+	for _, e := range rq.Tasks {
+		if e.ID == risky.ID && slices.Contains(e.Reasons, "approval") {
+			t.Fatal("still held after approval")
+		}
+	}
+
+	// --- overlap: a coding claim on api/ holds back another api/ task until it's handed back
+	must(ag(tok2.Token, "POST", "/agent/claims/"+cc.Task.ID+"/complete", `{"summary":"done"}`), 204, "hand back Slow (it holds api/board.go)")
+	if _, err := pool.Exec(ctx, "UPDATE tasks SET archived_at = now() WHERE project_id = $1", proj.ID); err != nil { // clear the code queue
+		t.Fatal(err)
+	}
+	mkRefined := func(title, touch string) string {
+		var x task
+		must(do(alice, "POST", P+"/tasks", `{"title":"`+title+`","status_id":"`+ready.ID+`","priority":"normal"}`), 201, title, &x)
+		if _, err := pool.Exec(ctx, "UPDATE tasks SET actionable = true, blast_radius = 'low', touches = $2 WHERE id = $1", x.ID, []string{touch}); err != nil {
+			t.Fatal(err)
+		}
+		return x.ID
+	}
+	a1, a2, other := mkRefined("api one", "factory/internal/api/board.go"), mkRefined("api two", "factory/internal/api/"), mkRefined("ui", "storefront/")
+	var o1, o2 claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "claim api one", &o1)
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "claim next", &o2)
+	if o1.Task.ID != a1 || o2.Task.ID != other {
+		t.Fatalf("overlap: got %s then %s, want api one then ui (api two waits)", o1.Task.Key, o2.Task.Key)
+	}
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready with overlap", &rq)
+	if len(rq.Tasks) != 1 || rq.Tasks[0].ID != a2 || !slices.Equal(rq.Tasks[0].Reasons, []string{"overlap"}) {
+		t.Fatalf("held for overlap: %+v", rq.Tasks)
+	}
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 204, "only an overlapping task left")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+a1+"/complete", `{"summary":"done","touched":["/etc/passwd"]}`), 400, "absolute touched path")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+a1+"/complete", `{"summary":"done","touched":["factory/internal/api/board.go","README.md"]}`), 204, "hand back api one")
+	var a1t struct {
+		Agent []struct {
+			Kind   string
+			Detail struct{ Touched []string }
+		} `json:"agent_events"`
+	}
+	must(do(alice, "GET", P+"/tasks/"+o1.Task.Key, ""), 200, "api one events", &a1t)
+	if len(a1t.Agent) == 0 || a1t.Agent[0].Kind != "complete" || len(a1t.Agent[0].Detail.Touched) != 2 {
+		t.Fatalf("touched not recorded: %+v", a1t.Agent)
+	}
+	var o3 claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "api two after hand-back", &o3)
+	if o3.Task.ID != a2 {
+		t.Fatalf("after hand-back got %s, want api two", o3.Task.ID)
+	}
+
+	// --- requeue: editing a refined task waiting in a code column sends it back to Refine
+	var rq2 task
+	must(do(alice, "POST", P+"/tasks", `{"title":"Stale spec","status_id":"`+ready.ID+`","priority":"normal"}`), 201, "stale", &rq2)
+	if _, err := pool.Exec(ctx, "UPDATE tasks SET actionable = true, blast_radius = 'high', touches = '{x/}', refined_at = now(), approval_required = true WHERE id = $1", rq2.ID); err != nil {
+		t.Fatal(err)
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+rq2.ID, `{"priority":"high"}`), 200, "non-text edit")
+	var st struct {
+		task
+		BlastRadius *string `json:"blast_radius"`
+		RefinedAt   *string `json:"refined_at"`
+		Touches     []string
+	}
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(rq2.Number), ""), 200, "after priority edit", &st)
+	if st.StatusID != ready.ID || st.RefinedAt == nil {
+		t.Fatal("a priority edit requeued the task")
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+rq2.ID, `{"description":"Now it also needs an export button."}`), 200, "description edit")
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(rq2.Number), ""), 200, "after description edit", &st)
+	if st.StatusID != refineCol.ID || st.RefinedAt != nil || st.BlastRadius != nil || len(st.Touches) != 0 {
+		t.Fatalf("not requeued: %+v", st)
+	}
+	var requeued int
+	pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'task.requeue' AND actor_kind = 'system'", rq2.ID).Scan(&requeued)
+	if requeued != 1 {
+		t.Fatalf("requeue audited %d times", requeued)
+	}
+	// claimed: an edit stays with the holder
+	if _, err := pool.Exec(ctx, "UPDATE tasks SET status_id = $2, position = 'zzz', refined_at = now() WHERE id = $1", rq2.ID, ready.ID); err != nil {
+		t.Fatal(err)
+	}
+	pool.Exec(ctx, "UPDATE tasks SET archived_at = now() WHERE project_id = $1 AND id <> $2", proj.ID, rq2.ID)
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "claim stale")
+	must(do(alice, "PATCH", P+"/tasks/"+rq2.ID, `{"title":"Stale spec, renamed"}`), 200, "edit while claimed")
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(rq2.Number), ""), 200, "while claimed", &st)
+	if st.StatusID == refineCol.ID || st.RefinedAt == nil {
+		t.Fatal("requeued a claimed task")
+	}
 	must(do(alice, "DELETE", P, ""), 204, "delete project cascades")
+
+	// --- audit trail outlives the project, names and keys copied in; append-only
+	var n int
+	var key, actor string
+	if err := pool.QueryRow(ctx, `SELECT count(*), max(task_key), max(actor_name) FILTER (WHERE action = 'agent.claim')
+		FROM audit_events WHERE project_id = $1`, proj.ID).Scan(&n, &key, &actor); err != nil || n == 0 || key == "" || !strings.Contains(actor, " · ") {
+		t.Fatalf("audit after delete: n=%d key=%q actor=%q err=%v", n, key, actor, err)
+	}
+	// people's actions, with who did them
+	for _, action := range []string{"project.create", "status.create", "status.update", "task.create", "task.update", "task.move",
+		"task.approve", "token.create", "token.revoke", "project.protected_paths", "project.delete"} {
+		var who string
+		if err := pool.QueryRow(ctx, "SELECT actor_user::text FROM audit_events WHERE project_id = $1 AND action = $2 AND actor_kind = 'user' LIMIT 1",
+			proj.ID, action).Scan(&who); err != nil || who != alice {
+			t.Errorf("%s: not recorded as alice (%q, %v)", action, who, err)
+		}
+	}
+	// a refused write leaves no record
+	var foreign int
+	pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE project_id = $1 AND actor_user = $2", proj.ID, bob).Scan(&foreign)
+	if foreign != 0 {
+		t.Errorf("bob's refused writes were recorded: %d", foreign)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM audit_events WHERE project_id = $1", proj.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
+		t.Fatalf("audit delete allowed: %v", err)
+	}
 }

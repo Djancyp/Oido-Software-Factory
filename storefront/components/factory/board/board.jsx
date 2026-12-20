@@ -479,8 +479,11 @@ function Column({
               className={cn("truncate text-sm font-medium", collapsed && "[writing-mode:vertical-rl]")}
             >
               {status.name}
-              {status.agent_ready && (
-                <BotIcon className="ml-1.5 inline size-3.5 align-[-2px] text-primary" aria-label="(agents take tasks from here)" />
+              {status.agent_role && (
+                <BotIcon
+                  className="ml-1.5 inline size-3.5 align-[-2px] text-primary"
+                  aria-label={status.agent_role === "refine" ? "(refining agents take tasks from here)" : "(coding agents take tasks from here)"}
+                />
               )}
             </h2>
           )}

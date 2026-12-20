@@ -21,7 +21,51 @@ const (
 	Unjudged      = "unjudged"    // actionable not set yet (triage or a person)
 	NotActionable = "not_actionable"
 	Suggestions   = "suggestions" // open triage suggestions to review
+	Approval      = "approval"    // refined as risky: a person must approve
+	Overlap       = "overlap"     // touches paths a coding agent is changing now
 )
+
+// NeedsApproval is the policy gate after refining (pipeline.md): high blast
+// radius, or a touched path overlapping a protected one, needs a person's OK;
+// anything else goes straight to the coding queue. Prefixes overlap when one
+// starts the other at a path boundary, so "auth/" covers "auth/login.go" and
+// "auth" covers "auth/x" but not "author.go".
+func NeedsApproval(blast store.BlastRadius, touches, protected []string) bool {
+	if blast == store.BlastRadiusHigh {
+		return true
+	}
+	return Overlaps(touches, protected)
+}
+
+// Overlaps: some path in a lies inside one in b, or the other way round.
+func Overlaps(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if within(x, y) || within(y, x) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Outside lists the paths of changed that lie inside none of predicted:
+// what a refinement didn't foresee.
+func Outside(changed, predicted []string) []string {
+	out := []string{}
+	for _, c := range changed {
+		if !slices.ContainsFunc(predicted, func(p string) bool { return within(c, p) }) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// within: path a lies inside prefix b ("auth/x" in "auth"; "author" not).
+func within(a, b string) bool {
+	a, b = strings.TrimPrefix(a, "./"), strings.TrimSuffix(strings.TrimPrefix(b, "./"), "/")
+	return b != "" && (a == b || strings.HasPrefix(a, b+"/"))
+}
 
 type Entry struct {
 	store.QueueFactsRow
@@ -29,9 +73,19 @@ type Entry struct {
 	Reasons []string `json:"reasons"`
 }
 
-// Gate lists why t can't be handed out; empty = ready.
-func Gate(t store.QueueFactsRow) []string {
+// Gate lists why t can't be handed out; empty = ready. busy: paths coding
+// agents hold right now; a coding task touching them waits, so two
+// developers don't land in the same files (pipeline.md step 5). Refine columns feed
+// refining agents, which make a ticket actionable and find its blockers, so
+// they only wait for a person to review triage's suggestions.
+func Gate(t store.QueueFactsRow, busy []string) []string {
 	r := []string{}
+	if t.Role == store.AgentRoleRefine {
+		if t.OpenSuggestions > 0 {
+			r = append(r, Suggestions)
+		}
+		return r
+	}
 	if t.OpenBlockers > 0 {
 		r = append(r, Blocked)
 	}
@@ -47,21 +101,28 @@ func Gate(t store.QueueFactsRow) []string {
 	if t.OpenSuggestions > 0 {
 		r = append(r, Suggestions)
 	}
+	if t.AwaitingApproval {
+		r = append(r, Approval)
+	}
+	if Overlaps(t.Touches, busy) {
+		r = append(r, Overlap)
+	}
 	return r
 }
 
 // Rank returns ready tasks first, best first, then held-back ones by board
-// order. Order: priority, due within DueSoon (earliest first), how many open
-// tasks it unblocks, column position, card position. Card position last
-// means dragging a card up is the human override.
-func Rank(facts []store.QueueFactsRow, today time.Time) []Entry {
+// order. Ranks count per role: each role has its own rank 1. Order: priority,
+// due within DueSoon (earliest first), how many open tasks it unblocks, lower
+// blast radius (unrefined counts as medium), column position, card position.
+// Card position last means dragging a card up is the human override.
+func Rank(facts []store.QueueFactsRow, busy []string, today time.Time) []Entry {
 	soon := today.AddDate(0, 0, DueSoon)
 	due := func(t store.QueueFactsRow) (bool, time.Time) {
 		return t.DueAt.Valid && !t.DueAt.Time.After(soon), t.DueAt.Time
 	}
 	out := make([]Entry, len(facts))
 	for i, f := range facts {
-		out[i] = Entry{QueueFactsRow: f, Reasons: Gate(f)}
+		out[i] = Entry{QueueFactsRow: f, Reasons: Gate(f, busy)}
 	}
 	slices.SortStableFunc(out, func(a, b Entry) int {
 		if ra, rb := len(a.Reasons) == 0, len(b.Reasons) == 0; ra != rb {
@@ -86,17 +147,21 @@ func Rank(facts []store.QueueFactsRow, today time.Time) []Entry {
 			if c := int(b.Unblocks) - int(a.Unblocks); c != 0 {
 				return c
 			}
+			if c := blast(a.BlastRadius) - blast(b.BlastRadius); c != 0 {
+				return c // smaller change first
+			}
 		}
 		if c := strings.Compare(a.StatusPosition, b.StatusPosition); c != 0 {
 			return c
 		}
 		return strings.Compare(a.Position, b.Position)
 	})
+	next := map[store.AgentRole]int{}
 	for i := range out {
-		if len(out[i].Reasons) > 0 {
-			break
+		if len(out[i].Reasons) == 0 {
+			next[out[i].Role]++
+			out[i].Rank = next[out[i].Role]
 		}
-		out[i].Rank = i + 1
 	}
 	return out
 }
@@ -106,4 +171,11 @@ func prio(p store.TaskPriority) int {
 	return slices.Index([]store.TaskPriority{
 		store.TaskPriorityUrgent, store.TaskPriorityHigh, store.TaskPriorityNormal, store.TaskPriorityLow, store.TaskPriorityNone,
 	}, p)
+}
+
+func blast(b store.NullBlastRadius) int {
+	if !b.Valid {
+		return 1
+	}
+	return slices.Index([]store.BlastRadius{store.BlastRadiusLow, store.BlastRadiusMedium, store.BlastRadiusHigh}, b.BlastRadius)
 }

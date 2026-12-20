@@ -88,4 +88,18 @@ func TestBoardEvents(t *testing.T) {
 			t.Fatal("no change event after a board write")
 		}
 	}
+	// an audit row → an activity event (board writes may still send change events)
+	if _, err := pool.Exec(ctx, `INSERT INTO audit_events (project_id, actor_kind, actor_name, action) VALUES ($1, 'system', 'Factory', 'test.ping')`, pid); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case e := <-events:
+			if e == "event: activity" {
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no activity event after an audit write")
+		}
+	}
 }

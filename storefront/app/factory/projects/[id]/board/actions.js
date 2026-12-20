@@ -112,7 +112,7 @@ export async function deleteTag(projectId, tagId) {
 // patch: any of name, color, category, wip_limit (null clears the limit).
 export async function updateStatus(projectId, statusId, patch) {
   const body = Object.fromEntries(
-    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_ready"].includes(k)),
+    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_role"].includes(k)),
   );
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", body);
 }
@@ -215,4 +215,38 @@ export async function createAgentToken(projectId, name) {
 
 export async function revokeAgentToken(projectId, tokenId) {
   return call(`${p(projectId)}/agent-tokens/${seg(tokenId)}`, "DELETE");
+}
+
+// ---- refinement (pipeline.md step 3)
+
+export async function approveTask(projectId, taskId) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/approve`, "POST");
+}
+
+export async function setProtectedPaths(projectId, text) {
+  const paths = String(text ?? "")
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return call(`${p(projectId)}/protected-paths`, "PUT", { paths });
+}
+
+// ---- members (pipeline.md). Owner adds by GitHub login; anyone can leave.
+
+export async function addMember(projectId, login) {
+  let res;
+  try {
+    res = await factory(`${p(projectId)}/members`, { method: "POST", body: { login: String(login) } });
+  } catch {
+    return { error: "The server had a problem. Try again." };
+  }
+  if (res.status === 401) redirect("/");
+  refresh();
+  if (res.status === 422) return { error: "Nobody with that GitHub login has signed in here yet. Ask them to sign in once." };
+  if (res.status !== 201) return { error: typeof res.data === "string" && res.data ? cap(res.data) : "Couldn't add them." };
+  return { error: null };
+}
+
+export async function removeMember(projectId, userId) {
+  return call(`${p(projectId)}/members/${seg(userId)}`, "DELETE");
 }

@@ -403,17 +403,17 @@ func (q *Queries) RequestReconcile(ctx context.Context, githubRepoID int64) erro
 const requestReconcileOwned = `-- name: RequestReconcileOwned :execrows
 UPDATE project_repos pr SET issues_synced_at = NULL
 FROM projects p
-WHERE pr.project_id = p.id AND p.id = $1 AND p.owner_id = $2 AND pr.github_repo_id = $3 AND pr.issues_sync
+WHERE pr.project_id = p.id AND p.id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2) AND pr.github_repo_id = $3 AND pr.issues_sync
 `
 
 type RequestReconcileOwnedParams struct {
 	ID           pgtype.UUID `json:"id"`
-	OwnerID      pgtype.UUID `json:"owner_id"`
+	UserID       pgtype.UUID `json:"user_id"`
 	GithubRepoID int64       `json:"github_repo_id"`
 }
 
 func (q *Queries) RequestReconcileOwned(ctx context.Context, arg RequestReconcileOwnedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, requestReconcileOwned, arg.ID, arg.OwnerID, arg.GithubRepoID)
+	result, err := q.db.Exec(ctx, requestReconcileOwned, arg.ID, arg.UserID, arg.GithubRepoID)
 	if err != nil {
 		return 0, err
 	}

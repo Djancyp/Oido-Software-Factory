@@ -12,33 +12,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const addAgentEvent = `-- name: AddAgentEvent :exec
-INSERT INTO agent_events (project_id, task_id, token_id, kind, detail) VALUES ($1, $2, $3, $4, $5)
-`
-
-type AddAgentEventParams struct {
-	ProjectID pgtype.UUID     `json:"project_id"`
-	TaskID    pgtype.UUID     `json:"task_id"`
-	TokenID   pgtype.UUID     `json:"token_id"`
-	Kind      string          `json:"kind"`
-	Detail    json.RawMessage `json:"detail"`
-}
-
-func (q *Queries) AddAgentEvent(ctx context.Context, arg AddAgentEventParams) error {
-	_, err := q.db.Exec(ctx, addAgentEvent,
-		arg.ProjectID,
-		arg.TaskID,
-		arg.TokenID,
-		arg.Kind,
-		arg.Detail,
-	)
-	return err
-}
-
 const agentTokenByHash = `-- name: AgentTokenByHash :one
 
 UPDATE agent_tokens SET last_used_at = now()
 WHERE hash = $1 AND revoked_at IS NULL
+  AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = agent_tokens.project_id AND m.user_id = agent_tokens.user_id)
 RETURNING id, project_id, name
 `
 
@@ -54,6 +32,33 @@ func (q *Queries) AgentTokenByHash(ctx context.Context, hash []byte) (AgentToken
 	var i AgentTokenByHashRow
 	err := row.Scan(&i.ID, &i.ProjectID, &i.Name)
 	return i, err
+}
+
+const busyTouches = `-- name: BusyTouches :many
+SELECT DISTINCT unnest(t.touches)::text AS path FROM task_claims c JOIN tasks t ON t.id = c.task_id
+WHERE c.project_id = $1 AND c.role = 'code'
+`
+
+// First 'active' column: where a claimed task goes.
+// Paths coding agents are changing right now (pipeline.md step 5).
+func (q *Queries) BusyTouches(ctx context.Context, projectID pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, busyTouches, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		items = append(items, path)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const claimBlockers = `-- name: ClaimBlockers :many
@@ -127,13 +132,13 @@ func (q *Queries) ClaimTask(ctx context.Context, id pgtype.UUID) (ClaimTaskRow, 
 
 const countTokenFiled = `-- name: CountTokenFiled :one
 
-SELECT count(*) FROM agent_events
-WHERE token_id = $1 AND kind = 'file' AND created_at > now() - interval '24 hours'
+SELECT count(*) FROM audit_events
+WHERE actor_id = $1 AND action = 'agent.file' AND created_at > now() - interval '24 hours'
 `
 
 // ---------- follow-ups (POST /agent/tasks) ----------
-func (q *Queries) CountTokenFiled(ctx context.Context, tokenID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countTokenFiled, tokenID)
+func (q *Queries) CountTokenFiled(ctx context.Context, actorID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countTokenFiled, actorID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -141,9 +146,9 @@ func (q *Queries) CountTokenFiled(ctx context.Context, tokenID pgtype.UUID) (int
 
 const createAgentToken = `-- name: CreateAgentToken :one
 
-INSERT INTO agent_tokens (project_id, name, hash)
-SELECT p.id, $1, $2 FROM projects p
-WHERE p.id = $3 AND p.owner_id = $4
+INSERT INTO agent_tokens (project_id, user_id, name, hash)
+SELECT m.project_id, m.user_id, $1, $2 FROM project_members m
+WHERE m.project_id = $3 AND m.user_id = $4
 RETURNING id, name, created_at
 `
 
@@ -151,7 +156,7 @@ type CreateAgentTokenParams struct {
 	Name      string      `json:"name"`
 	Hash      []byte      `json:"hash"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 type CreateAgentTokenRow struct {
@@ -161,12 +166,13 @@ type CreateAgentTokenRow struct {
 }
 
 // ---------- tokens (owner, session) ----------
+// A member mints a token for themselves.
 func (q *Queries) CreateAgentToken(ctx context.Context, arg CreateAgentTokenParams) (CreateAgentTokenRow, error) {
 	row := q.db.QueryRow(ctx, createAgentToken,
 		arg.Name,
 		arg.Hash,
 		arg.ProjectID,
-		arg.OwnerID,
+		arg.UserID,
 	)
 	var i CreateAgentTokenRow
 	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
@@ -174,18 +180,20 @@ func (q *Queries) CreateAgentToken(ctx context.Context, arg CreateAgentTokenPara
 }
 
 const createClaim = `-- name: CreateClaim :one
-INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, lease_until)
-VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6::float8))
+INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, role, client, lease_until)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8::float8))
 RETURNING lease_until
 `
 
 type CreateClaimParams struct {
-	TaskID     pgtype.UUID `json:"task_id"`
-	ProjectID  pgtype.UUID `json:"project_id"`
-	TokenID    pgtype.UUID `json:"token_id"`
-	StatusID   pgtype.UUID `json:"status_id"`
-	FromStatus pgtype.UUID `json:"from_status"`
-	LeaseSecs  float64     `json:"lease_secs"`
+	TaskID     pgtype.UUID     `json:"task_id"`
+	ProjectID  pgtype.UUID     `json:"project_id"`
+	TokenID    pgtype.UUID     `json:"token_id"`
+	StatusID   pgtype.UUID     `json:"status_id"`
+	FromStatus pgtype.UUID     `json:"from_status"`
+	Role       AgentRole       `json:"role"`
+	Client     json.RawMessage `json:"client"`
+	LeaseSecs  float64         `json:"lease_secs"`
 }
 
 func (q *Queries) CreateClaim(ctx context.Context, arg CreateClaimParams) (pgtype.Timestamptz, error) {
@@ -195,6 +203,8 @@ func (q *Queries) CreateClaim(ctx context.Context, arg CreateClaimParams) (pgtyp
 		arg.TokenID,
 		arg.StatusID,
 		arg.FromStatus,
+		arg.Role,
+		arg.Client,
 		arg.LeaseSecs,
 	)
 	var lease_until pgtype.Timestamptz
@@ -222,7 +232,7 @@ func (q *Queries) ExpireTokenClaims(ctx context.Context, tokenID pgtype.UUID) er
 }
 
 const expiredClaim = `-- name: ExpiredClaim :one
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE
 `
 
 // Re-checked under the project lock: renewed meanwhile → no row.
@@ -237,12 +247,17 @@ func (q *Queries) ExpiredClaim(ctx context.Context, taskID pgtype.UUID) (TaskCla
 		&i.FromStatus,
 		&i.LeaseUntil,
 		&i.ClaimedAt,
+		&i.Role,
+		&i.Client,
+		&i.Note,
+		&i.NoteAt,
+		&i.NoteAudited,
 	)
 	return i, err
 }
 
 const expiredClaims = `-- name: ExpiredClaims :many
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100
 `
 
 // Expired claims, oldest first; the reaper locks each project in turn.
@@ -263,6 +278,11 @@ func (q *Queries) ExpiredClaims(ctx context.Context) ([]TaskClaim, error) {
 			&i.FromStatus,
 			&i.LeaseUntil,
 			&i.ClaimedAt,
+			&i.Role,
+			&i.Client,
+			&i.Note,
+			&i.NoteAt,
+			&i.NoteAudited,
 		); err != nil {
 			return nil, err
 		}
@@ -274,11 +294,25 @@ func (q *Queries) ExpiredClaims(ctx context.Context) ([]TaskClaim, error) {
 	return items, nil
 }
 
+const fillTaskPriority = `-- name: FillTaskPriority :exec
+UPDATE tasks SET priority = $2, updated_at = now() WHERE id = $1 AND priority = 'none'
+`
+
+type FillTaskPriorityParams struct {
+	ID       pgtype.UUID  `json:"id"`
+	Priority TaskPriority `json:"priority"`
+}
+
+// A refiner's priority fills a blank only (triage.md ADR-T05).
+func (q *Queries) FillTaskPriority(ctx context.Context, arg FillTaskPriorityParams) error {
+	_, err := q.db.Exec(ctx, fillTaskPriority, arg.ID, arg.Priority)
+	return err
+}
+
 const firstActiveStatus = `-- name: FirstActiveStatus :one
 SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'active' ORDER BY position LIMIT 1
 `
 
-// First 'active' column: where a claimed task goes.
 func (q *Queries) FirstActiveStatus(ctx context.Context, projectID pgtype.UUID) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, firstActiveStatus, projectID)
 	var id pgtype.UUID
@@ -286,8 +320,37 @@ func (q *Queries) FirstActiveStatus(ctx context.Context, projectID pgtype.UUID) 
 	return id, err
 }
 
+const firstPlainTodoStatus = `-- name: FirstPlainTodoStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'todo' AND agent_role IS NULL ORDER BY position LIMIT 1
+`
+
+// First todo column no agent takes from: where a refiner hands a task back.
+func (q *Queries) FirstPlainTodoStatus(ctx context.Context, projectID pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, firstPlainTodoStatus, projectID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const firstRoleStatus = `-- name: FirstRoleStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND agent_role = $2 ORDER BY position LIMIT 1
+`
+
+type FirstRoleStatusParams struct {
+	ProjectID pgtype.UUID   `json:"project_id"`
+	AgentRole NullAgentRole `json:"agent_role"`
+}
+
+// First column feeding coding agents: where a refined task goes.
+func (q *Queries) FirstRoleStatus(ctx context.Context, arg FirstRoleStatusParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, firstRoleStatus, arg.ProjectID, arg.AgentRole)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getClaim = `-- name: GetClaim :one
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at FROM task_claims WHERE task_id = $1 AND token_id = $2
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited FROM task_claims WHERE task_id = $1 AND token_id = $2
 `
 
 type GetClaimParams struct {
@@ -307,20 +370,46 @@ func (q *Queries) GetClaim(ctx context.Context, arg GetClaimParams) (TaskClaim, 
 		&i.FromStatus,
 		&i.LeaseUntil,
 		&i.ClaimedAt,
+		&i.Role,
+		&i.Client,
+		&i.Note,
+		&i.NoteAt,
+		&i.NoteAudited,
 	)
 	return i, err
 }
 
+const latestRefinement = `-- name: LatestRefinement :one
+SELECT COALESCE((SELECT e.detail->>'summary' FROM audit_events e JOIN tasks t ON t.id = e.task_id
+  WHERE e.task_id = $1 AND e.action = 'agent.complete' AND e.detail->>'role' = 'refine' AND t.refined_at IS NOT NULL
+  ORDER BY e.id DESC LIMIT 1), '')::text AS summary
+`
+
+// The latest refinement handed back for a task (” = never refined). Kept
+// in audit_events, not the description: a description edit on a linked task
+// would rewrite the GitHub issue.
+// Only while the task is refined: a requeued task (refined_at cleared) has
+// no spec until it is refined again.
+func (q *Queries) LatestRefinement(ctx context.Context, taskID pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, latestRefinement, taskID)
+	var summary string
+	err := row.Scan(&summary)
+	return summary, err
+}
+
 const listAgentTokens = `-- name: ListAgentTokens :many
-SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at FROM agent_tokens k
-JOIN projects p ON p.id = k.project_id
-WHERE k.project_id = $1 AND p.owner_id = $2
+SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at, k.user_id,
+       u.name AS user_name, (k.user_id = $1) AS mine
+FROM agent_tokens k
+JOIN users u ON u.id = k.user_id
+WHERE k.project_id = $2
+  AND k.project_id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = $1)
 ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC
 `
 
 type ListAgentTokensParams struct {
+	UserID    pgtype.UUID `json:"user_id"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
 }
 
 type ListAgentTokensRow struct {
@@ -329,10 +418,14 @@ type ListAgentTokensRow struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
 	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+	UserID     pgtype.UUID        `json:"user_id"`
+	UserName   string             `json:"user_name"`
+	Mine       bool               `json:"mine"`
 }
 
+// Every member sees every token (whose agent holds what); mine = caller's.
 func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams) ([]ListAgentTokensRow, error) {
-	rows, err := q.db.Query(ctx, listAgentTokens, arg.ProjectID, arg.OwnerID)
+	rows, err := q.db.Query(ctx, listAgentTokens, arg.UserID, arg.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -346,6 +439,9 @@ func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams
 			&i.CreatedAt,
 			&i.LastUsedAt,
 			&i.RevokedAt,
+			&i.UserID,
+			&i.UserName,
+			&i.Mine,
 		); err != nil {
 			return nil, err
 		}
@@ -359,15 +455,23 @@ func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams
 
 const listClaims = `-- name: ListClaims :many
 
-SELECT c.task_id, c.lease_until, k.name AS agent FROM task_claims c
+SELECT c.task_id, c.lease_until, c.role, k.name AS agent, u.name AS user_name,
+       c.claimed_at, c.client, c.note, c.note_at FROM task_claims c
 JOIN agent_tokens k ON k.id = c.token_id
+JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1
 `
 
 type ListClaimsRow struct {
 	TaskID     pgtype.UUID        `json:"task_id"`
 	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+	Role       AgentRole          `json:"role"`
 	Agent      string             `json:"agent"`
+	UserName   string             `json:"user_name"`
+	ClaimedAt  pgtype.Timestamptz `json:"claimed_at"`
+	Client     json.RawMessage    `json:"client"`
+	Note       pgtype.Text        `json:"note"`
+	NoteAt     pgtype.Timestamptz `json:"note_at"`
 }
 
 // ---------- owner views ----------
@@ -380,7 +484,17 @@ func (q *Queries) ListClaims(ctx context.Context, projectID pgtype.UUID) ([]List
 	var items []ListClaimsRow
 	for rows.Next() {
 		var i ListClaimsRow
-		if err := rows.Scan(&i.TaskID, &i.LeaseUntil, &i.Agent); err != nil {
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.LeaseUntil,
+			&i.Role,
+			&i.Agent,
+			&i.UserName,
+			&i.ClaimedAt,
+			&i.Client,
+			&i.Note,
+			&i.NoteAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -392,9 +506,8 @@ func (q *Queries) ListClaims(ctx context.Context, projectID pgtype.UUID) ([]List
 }
 
 const listTaskAgentEvents = `-- name: ListTaskAgentEvents :many
-SELECT e.kind, e.detail, e.created_at, COALESCE(k.name, '')::text AS agent FROM agent_events e
-LEFT JOIN agent_tokens k ON k.id = e.token_id
-WHERE e.task_id = $1 ORDER BY e.created_at DESC LIMIT 10
+SELECT split_part(e.action, '.', 2)::text AS kind, e.detail, e.created_at, e.actor_name::text AS agent FROM audit_events e
+WHERE e.task_id = $1 AND (e.actor_kind = 'agent' OR e.action = 'pr.feedback') ORDER BY e.id DESC LIMIT 10
 `
 
 type ListTaskAgentEventsRow struct {
@@ -404,6 +517,7 @@ type ListTaskAgentEventsRow struct {
 	Agent     string             `json:"agent"`
 }
 
+// Agent work and PR feedback on a task, newest first ("Agent activity").
 func (q *Queries) ListTaskAgentEvents(ctx context.Context, taskID pgtype.UUID) ([]ListTaskAgentEventsRow, error) {
 	rows, err := q.db.Query(ctx, listTaskAgentEvents, taskID)
 	if err != nil {
@@ -445,6 +559,35 @@ func (q *Queries) NextActiveStatus(ctx context.Context, statusID pgtype.UUID) (p
 	return id, err
 }
 
+const pendingFeedback = `-- name: PendingFeedback :many
+SELECT e.detail FROM audit_events e
+WHERE e.task_id = $1 AND e.action = 'pr.feedback'
+  AND e.id > COALESCE((SELECT max(id) FROM audit_events WHERE task_id = $1 AND action = 'agent.claim'), 0)
+ORDER BY e.id
+`
+
+// CI failures and review requests since the task was last claimed: what
+// the next coding agent must fix.
+func (q *Queries) PendingFeedback(ctx context.Context, taskID pgtype.UUID) ([]json.RawMessage, error) {
+	rows, err := q.db.Query(ctx, pendingFeedback, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []json.RawMessage
+	for rows.Next() {
+		var detail json.RawMessage
+		if err := rows.Scan(&detail); err != nil {
+			return nil, err
+		}
+		items = append(items, detail)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const projectKeyByID = `-- name: ProjectKeyByID :one
 SELECT key FROM projects WHERE id = $1
 `
@@ -454,6 +597,19 @@ func (q *Queries) ProjectKeyByID(ctx context.Context, id pgtype.UUID) (string, e
 	var key string
 	err := row.Scan(&key)
 	return key, err
+}
+
+const projectProtectedPaths = `-- name: ProjectProtectedPaths :one
+
+SELECT protected_paths FROM projects WHERE id = $1
+`
+
+// ---------- refinement (pipeline.md step 3, under the project lock) ----------
+func (q *Queries) ProjectProtectedPaths(ctx context.Context, id pgtype.UUID) ([]string, error) {
+	row := q.db.QueryRow(ctx, projectProtectedPaths, id)
+	var protected_paths []string
+	err := row.Scan(&protected_paths)
+	return protected_paths, err
 }
 
 const projectRepoNames = `-- name: ProjectRepoNames :many
@@ -505,7 +661,8 @@ WITH RECURSIVE down AS (
     UNION
     SELECT down.root, d.task_id FROM down JOIN task_dependencies d ON d.blocker_id = down.task_id
 )
-SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable,
+SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role::agent_role AS role,
+       t.blast_radius, t.touches, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        s.position AS status_position, t.position,
        (SELECT count(*) FROM task_dependencies d
           JOIN tasks b ON b.id = d.blocker_id
@@ -517,28 +674,32 @@ SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable,
 FROM tasks t
 JOIN board_statuses s ON s.id = t.status_id
 LEFT JOIN LATERAL (SELECT suggested FROM triage_runs WHERE task_id = t.id ORDER BY created_at DESC LIMIT 1) r ON true
-WHERE t.project_id = $1 AND s.agent_ready AND t.archived_at IS NULL
+WHERE t.project_id = $1 AND s.agent_role IS NOT NULL AND t.archived_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id)
 `
 
 type QueueFactsRow struct {
-	ID              pgtype.UUID  `json:"id"`
-	Number          int32        `json:"number"`
-	Title           string       `json:"title"`
-	Priority        TaskPriority `json:"priority"`
-	DueAt           pgtype.Date  `json:"due_at"`
-	Actionable      pgtype.Bool  `json:"actionable"`
-	StatusPosition  string       `json:"status_position"`
-	Position        string       `json:"position"`
-	OpenBlockers    int32        `json:"open_blockers"`
-	OpenSuggestions int32        `json:"open_suggestions"`
-	Unblocks        int32        `json:"unblocks"`
+	ID               pgtype.UUID     `json:"id"`
+	Number           int32           `json:"number"`
+	Title            string          `json:"title"`
+	Priority         TaskPriority    `json:"priority"`
+	DueAt            pgtype.Date     `json:"due_at"`
+	Actionable       pgtype.Bool     `json:"actionable"`
+	Role             AgentRole       `json:"role"`
+	BlastRadius      NullBlastRadius `json:"blast_radius"`
+	Touches          []string        `json:"touches"`
+	AwaitingApproval bool            `json:"awaiting_approval"`
+	StatusPosition   string          `json:"status_position"`
+	Position         string          `json:"position"`
+	OpenBlockers     int32           `json:"open_blockers"`
+	OpenSuggestions  int32           `json:"open_suggestions"`
+	Unblocks         int32           `json:"unblocks"`
 }
 
 // Agent work queue (docs/architecture/agent-queue.md). Facts only; the gate
 // and rank live in internal/queue (one place, table-tested). Callers do the
 // owner check (session) or token check (agents) first.
-// Every open task in an agent_ready column, with what the gate needs.
+// Every open task in a column with an agent role, with what the gate needs.
 // unblocks: open tasks that (transitively) wait on this one.
 func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]QueueFactsRow, error) {
 	rows, err := q.db.Query(ctx, queueFacts, projectID)
@@ -556,6 +717,10 @@ func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]Queu
 			&i.Priority,
 			&i.DueAt,
 			&i.Actionable,
+			&i.Role,
+			&i.BlastRadius,
+			&i.Touches,
+			&i.AwaitingApproval,
 			&i.StatusPosition,
 			&i.Position,
 			&i.OpenBlockers,
@@ -573,42 +738,121 @@ func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]Queu
 }
 
 const renewClaim = `-- name: RenewClaim :one
-UPDATE task_claims SET lease_until = now() + make_interval(secs => $1::float8)
-WHERE task_id = $2 AND token_id = $3 AND lease_until >= now()
-RETURNING lease_until
+WITH old AS (SELECT note, note_audited FROM task_claims WHERE task_id = $3 FOR UPDATE)
+UPDATE task_claims c SET lease_until = now() + make_interval(secs => $1::float8),
+  note = COALESCE($2, c.note),
+  note_at = CASE WHEN $2 IS NULL THEN c.note_at ELSE now() END,
+  note_audited = CASE WHEN $2 IS NOT NULL AND $2 IS DISTINCT FROM old.note
+    AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END
+FROM old
+WHERE c.task_id = $3 AND c.token_id = $4 AND c.lease_until >= now()
+RETURNING c.lease_until, c.project_id, (c.note_audited IS NOT DISTINCT FROM now())::bool AS audit
 `
 
 type RenewClaimParams struct {
 	LeaseSecs float64     `json:"lease_secs"`
+	Note      pgtype.Text `json:"note"`
 	TaskID    pgtype.UUID `json:"task_id"`
 	TokenID   pgtype.UUID `json:"token_id"`
 }
 
-func (q *Queries) RenewClaim(ctx context.Context, arg RenewClaimParams) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, renewClaim, arg.LeaseSecs, arg.TaskID, arg.TokenID)
-	var lease_until pgtype.Timestamptz
-	err := row.Scan(&lease_until)
-	return lease_until, err
+type RenewClaimRow struct {
+	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+	ProjectID  pgtype.UUID        `json:"project_id"`
+	Audit      bool               `json:"audit"`
+}
+
+// A note (NULL = none sent) replaces the claim's progress note. audit is
+// true when this note should also go to the audit trail: it changed and the
+// last audited one is a minute old, so a chatty agent can't flood the log.
+func (q *Queries) RenewClaim(ctx context.Context, arg RenewClaimParams) (RenewClaimRow, error) {
+	row := q.db.QueryRow(ctx, renewClaim,
+		arg.LeaseSecs,
+		arg.Note,
+		arg.TaskID,
+		arg.TokenID,
+	)
+	var i RenewClaimRow
+	err := row.Scan(&i.LeaseUntil, &i.ProjectID, &i.Audit)
+	return i, err
 }
 
 const revokeAgentToken = `-- name: RevokeAgentToken :execrows
 UPDATE agent_tokens k SET revoked_at = COALESCE(k.revoked_at, now())
 FROM projects p
-WHERE k.project_id = p.id AND k.id = $1 AND p.id = $2 AND p.owner_id = $3
+WHERE k.project_id = p.id AND k.id = $1 AND p.id = $2
+  AND (k.user_id = $3 OR p.owner_id = $3)
 `
 
 type RevokeAgentTokenParams struct {
 	ID        pgtype.UUID `json:"id"`
 	ProjectID pgtype.UUID `json:"project_id"`
-	OwnerID   pgtype.UUID `json:"owner_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
+// Its holder or the project owner may revoke.
 func (q *Queries) RevokeAgentToken(ctx context.Context, arg RevokeAgentTokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeAgentToken, arg.ID, arg.ProjectID, arg.OwnerID)
+	result, err := q.db.Exec(ctx, revokeAgentToken, arg.ID, arg.ProjectID, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const revokeMemberTokens = `-- name: RevokeMemberTokens :many
+UPDATE agent_tokens SET revoked_at = now()
+WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL
+RETURNING id
+`
+
+type RevokeMemberTokensParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	UserID    pgtype.UUID `json:"user_id"`
+}
+
+// Removing a member revokes their tokens (claims then expire, below).
+func (q *Queries) RevokeMemberTokens(ctx context.Context, arg RevokeMemberTokensParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, revokeMemberTokens, arg.ProjectID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setRefinement = `-- name: SetRefinement :exec
+UPDATE tasks SET blast_radius = $2, touches = $3, approval_required = $4,
+    refined_at = now(), approved_at = NULL, approved_by = NULL, actionable = true, updated_at = now()
+WHERE id = $1
+`
+
+type SetRefinementParams struct {
+	ID               pgtype.UUID     `json:"id"`
+	BlastRadius      NullBlastRadius `json:"blast_radius"`
+	Touches          []string        `json:"touches"`
+	ApprovalRequired bool            `json:"approval_required"`
+}
+
+// Re-refining resets the approval: the new scope needs its own OK.
+func (q *Queries) SetRefinement(ctx context.Context, arg SetRefinementParams) error {
+	_, err := q.db.Exec(ctx, setRefinement,
+		arg.ID,
+		arg.BlastRadius,
+		arg.Touches,
+		arg.ApprovalRequired,
+	)
+	return err
 }
 
 const setTaskNotActionable = `-- name: SetTaskNotActionable :exec
@@ -618,4 +862,20 @@ UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1
 func (q *Queries) SetTaskNotActionable(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, setTaskNotActionable, id)
 	return err
+}
+
+const taskIDByNumber = `-- name: TaskIDByNumber :one
+SELECT id FROM tasks WHERE project_id = $1 AND number = $2
+`
+
+type TaskIDByNumberParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	Number    int32       `json:"number"`
+}
+
+func (q *Queries) TaskIDByNumber(ctx context.Context, arg TaskIDByNumberParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, taskIDByNumber, arg.ProjectID, arg.Number)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }

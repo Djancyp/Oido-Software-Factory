@@ -1,0 +1,94 @@
+// Project activity (docs/architecture/audit.md step 5): wording for audit
+// events and merging live pages. Pure, so model.test.mjs can run it.
+
+const fields = (d) => (d?.fields?.length ? ` (${d.fields.join(", ")})` : "");
+const pr = (d) => (d?.pr ? ` #${d.pr}` : "");
+
+// action → text after the actor's name; `t` is the task key ("" if none).
+const TEXT = {
+  "agent.claim": (d, t) => `took ${t}${d?.role === "refine" ? " to refine" : ""}`,
+  "agent.complete": (d, t) => (d?.role === "refine" ? `refined ${t}` : `finished ${t}`),
+  "agent.release": (d, t) => `handed back ${t}${d?.reason ? ` (${d.reason.replace("_", " ")})` : ""}`,
+  "agent.expire": (_, t) => `stopped responding; ${t} went back to the queue`,
+  "agent.file": (_, t) => `filed ${t} as a follow-up`,
+  "agent.progress": (_, t) => `is working on ${t}`,
+  "pr.feedback": (d, t) => `sent ${t} back to coding agents (${d?.source === "review" ? "review" : "CI"})`,
+  "pr.linked": (d, t) => `linked PR${pr(d)} to ${t}`,
+  "pr.open": (d, t) => `reopened PR${pr(d)} for ${t}`,
+  "pr.closed": (d, t) => `closed PR${pr(d)} for ${t}`,
+  "pr.merged": (d, t) => `merged PR${pr(d)} for ${t}`,
+  "issue.imported": (d, t) => `imported issue #${d?.issue} as ${t}`,
+  "issue.updated": (d, t) => `updated ${t} from its issue${fields(d)}`,
+  "issue.deleted": (_, t) => `deleted the issue of ${t}`,
+  "issue.transferred": (_, t) => `transferred the issue of ${t} away`,
+  "issue.created": (d, t) => `created issue #${d?.issue} from ${t}`,
+  "task.create": (_, t) => `created ${t}`,
+  "task.update": (d, t) => (d?.archived === true ? `archived ${t}` : d?.archived === false ? `restored ${t}` : `edited ${t}${fields(d)}`),
+  "task.move": (d, t) => `moved ${t} from ${d?.from} to ${d?.to}`,
+  "task.delete": (_, t) => `deleted ${t}`,
+  "task.approve": (_, t) => `approved ${t} for coding agents`,
+  "task.requeue": (_, t) => `sent ${t} back to refining: it was edited after refinement`,
+  "task.tag": (_, t) => `tagged ${t}`,
+  "task.untag": (_, t) => `untagged ${t}`,
+  "task.block": (_, t) => `marked ${t} as blocked`,
+  "task.unblock": (_, t) => `removed a blocker from ${t}`,
+  "triage.run": (d, t) => `sorted ${t}${d?.applied?.length ? ` (${d.applied.join(", ")})` : ""}`,
+  "triage.accept": (_, t) => `accepted a triage suggestion on ${t}`,
+  "triage.dismiss": (_, t) => `dismissed a triage suggestion on ${t}`,
+  "triage.undo": (_, t) => `undid triage on ${t}`,
+  "triage.request": (d, t) => (t ? `asked triage to sort ${t}` : `queued ${d?.queued ?? "some"} tasks for triage`),
+  "triage.key_set": () => "set the TypeSafe key",
+  "triage.key_delete": () => "removed the TypeSafe key",
+  "triage.auto_apply": (d) => `turned triage auto-apply ${d?.auto_apply ? "on" : "off"}`,
+  "project.create": (d) => `created the project${d?.name ? ` “${d.name}”` : ""}`,
+  "project.rename": (d) => `renamed the project to “${d?.name}”`,
+  "project.protected_paths": () => "changed the protected paths",
+  "status.create": (d) => `added the column ${d?.name}`,
+  "status.update": (d) => `changed the column ${d?.name}${fields(d)}`,
+  "status.move": (d) => `moved the column ${d?.name}`,
+  "status.delete": (d) => `deleted the column ${d?.name}`,
+  "tag.create": (d) => `added the tag ${d?.name}`,
+  "tag.update": (d) => `changed the tag ${d?.name}`,
+  "tag.delete": () => "deleted a tag",
+  "member.add": (d) => `added ${d?.login ? `@${d.login}` : "a member"}`,
+  "member.remove": () => "removed a member",
+  "token.create": (d) => `created the agent token ${d?.name}`,
+  "token.revoke": () => "revoked an agent token",
+  "repo.allocate": () => "linked a repository",
+  "repo.unallocate": () => "unlinked a repository",
+  "repo.issues_sync": (d) => `turned issue sync ${d?.enabled ? "on" : "off"}`,
+  "repo.resync": () => "asked for a full issue resync",
+};
+
+// describe: what happened, after the actor's name.
+export function describe(e) {
+  const f = TEXT[e.action];
+  return f ? f(e.detail ?? {}, e.task_key ?? "a deleted task") : e.action;
+}
+
+// The agent's own words worth showing under the line (summary, note), as data.
+export const quote = (e) =>
+  e.action.startsWith("agent.") || e.action === "pr.feedback" ? (e.detail?.note || e.detail?.summary || "") : "";
+
+// merge newer events onto a newest-first list, without duplicates.
+export function merge(list, newer) {
+  const seen = new Set(list.map((e) => e.id));
+  return [...newer.filter((e) => !seen.has(e.id)), ...list];
+}
+
+// A claim is "quiet" when its lease runs out within 10 minutes: the agent
+// hasn't checked in for a while (heartbeats renew it to 30 minutes).
+export const quiet = (claim, now = Date.now()) => new Date(claim.lease_until).getTime() - now < 10 * 60_000;
+
+// Filter choices for the feed.
+export const AREAS = { "": "Everything", agent: "Agents", task: "Tickets", pr: "Pull requests", issue: "GitHub issues", triage: "Triage", project: "Project settings" };
+
+// duration: seconds → "45 s", "12 min", "3 h 5 min", "2 d 4 h".
+export function duration(secs) {
+  const m = Math.round(secs / 60);
+  if (secs < 60) return `${Math.round(secs)} s`;
+  if (m < 60) return `${m} min`;
+  if (m < 24 * 60) return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
+  const h = Math.round(m / 60);
+  return `${Math.floor(h / 24)} d${h % 24 ? ` ${h % 24} h` : ""}`;
+}

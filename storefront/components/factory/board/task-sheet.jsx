@@ -17,6 +17,7 @@ import { useState, useTransition } from "react";
 
 import {
   answerSuggestion,
+  approveTask,
   createIssue,
   createTagOnTask,
   deleteTask,
@@ -45,7 +46,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "cn";
 
-import { PRIORITY, holdText } from "./model";
+import { PRIORITY, holdText, unpredicted } from "./model";
 
 export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#87909e"];
 
@@ -247,10 +248,69 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
             {!queue
               ? "Agents only take tasks from a column marked for agents."
               : queue.rank
-                ? `Agent queue position #${queue.rank}.`
+                ? `${queue.role === "refine" ? "Refine" : "Agent"} queue position #${queue.rank}.`
                 : `Agents skip it: ${holdText(queue.reasons)}.`}
           </FieldDescription>
         </Field>
+
+        {task.blast_radius && (
+          <Field>
+            <FieldLabel id="task-refined-label">Refinement</FieldLabel>
+            <p className="text-sm" aria-labelledby="task-refined-label">
+              Blast radius: <span className="font-medium">{task.blast_radius}</span>
+              {task.refined_at && (
+                <span className="text-muted-foreground">
+                  {" "}
+                  · refined {new Date(task.refined_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+                </span>
+              )}
+            </p>
+            {task.touches?.length > 0 && (
+              <ul className="flex flex-wrap gap-1 text-xs" aria-label="Paths it changes">
+                {task.touches.map((p) => (
+                  <li key={p} className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                    {p}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(() => {
+              const cmp = unpredicted(task.touches, task.agent_events);
+              if (!cmp) return null;
+              return cmp.extra.length === 0 ? (
+                <FieldDescription>The coding agent changed {cmp.touched.length} file(s), all within these paths.</FieldDescription>
+              ) : (
+                <div className="flex flex-col gap-1">
+                  <FieldDescription>
+                    The coding agent also changed {cmp.extra.length} file(s) the refinement didn&apos;t predict:
+                  </FieldDescription>
+                  <ul className="flex flex-wrap gap-1 text-xs" aria-label="Changed outside the predicted paths">
+                    {cmp.extra.map((p) => (
+                      <li key={p} className="rounded bg-orange-100 px-1.5 py-0.5 font-mono text-orange-800 dark:bg-orange-950 dark:text-orange-300">
+                        {p}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })()}
+            {task.approval_required &&
+              (task.approved_at ? (
+                <FieldDescription>Approved for coding agents.</FieldDescription>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <FieldDescription className="flex-1">
+                    Held for approval: high blast radius or a protected path. Coding agents skip it until a member
+                    approves.
+                  </FieldDescription>
+                  <Button size="sm" disabled={pending} onClick={() => run(() => approveTask(projectId, task.id))}>
+                    <CheckIcon data-icon="inline-start" />
+                    Approve
+                  </Button>
+                </div>
+              ))}
+          </Field>
+        )}
 
         {prs?.length > 0 && (
           <Field>
@@ -261,7 +321,9 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
                   <a href={p.url} target="_blank" rel="noreferrer noopener" className="text-primary underline-offset-4 hover:underline">
                     #{p.number} {p.title}
                   </a>{" "}
-                  <span className="text-muted-foreground">({p.state})</span>
+                  <span className="text-muted-foreground">
+                    ({[p.state, p.checks && `checks ${p.checks}`, p.review_state && p.review_state.replace("_", " ")].filter(Boolean).join(", ")})
+                  </span>
                 </li>
               ))}
             </ul>
@@ -444,12 +506,21 @@ function TagPicker({ tags, selected, onToggle, onCreate }) {
 
 const AGENT_EVENT = {
   claim: "took the task",
+  progress: "reported progress",
   complete: "finished",
   release: "handed it back",
   expire: "stopped responding; task handed back",
   file: "filed this task as a follow-up",
+  feedback: "sent it back to coding agents",
 };
 const RELEASE_REASON = { needs_info: "needs more information", blocked: "blocked", failed: "couldn't finish" };
+
+// "Claude Code 2.1 · opus · laptop (osf 0.2.0), agent-reported" — or "".
+function clientText(c) {
+  if (!c) return "";
+  const parts = [c.runtime, c.model, c.host].filter(Boolean).join(" · ");
+  return parts && `${parts}${c.osf ? ` (osf ${c.osf})` : ""}, as reported by the agent`;
+}
 
 // What agents did with this task, newest first (claims, hand-backs, results).
 function AgentActivity({ events }) {
@@ -460,7 +531,10 @@ function AgentActivity({ events }) {
         {events.map((e, i) => (
           <li key={i} className="flex flex-col gap-0.5">
             <span>
-              <span className="font-medium">{e.agent || "A revoked agent"}</span> {AGENT_EVENT[e.kind] ?? e.kind}
+              <span className="font-medium">
+                {e.kind === "feedback" ? (e.detail?.source === "review" ? "Review" : "CI") : e.agent || "A revoked agent"}
+              </span>{" "}
+              {AGENT_EVENT[e.kind] ?? e.kind}
               {e.kind === "release" && e.detail?.reason && `: ${RELEASE_REASON[e.detail.reason] ?? e.detail.reason}`}
               <span className="text-muted-foreground">
                 {" "}
@@ -476,6 +550,21 @@ function AgentActivity({ events }) {
               </a>
             )}
             {e.detail?.branch && <span className="font-mono text-xs text-muted-foreground">{e.detail.branch}</span>}
+            {e.kind === "claim" && clientText(e.detail?.client) && (
+              <span className="text-xs text-muted-foreground">{clientText(e.detail.client)}</span>
+            )}
+            {e.detail?.commits?.length > 0 && (
+              <span className="font-mono text-xs text-muted-foreground">
+                {e.detail.commits.length} commit(s): {e.detail.commits.map((c) => c.slice(0, 7)).join(" ")}
+              </span>
+            )}
+            {e.detail?.checks?.length > 0 && (
+              <ul className="text-xs text-muted-foreground" aria-label="Checks the agent reports it ran">
+                {e.detail.checks.map((c, j) => (
+                  <li key={j}>✓ {c} <span className="sr-only">(reported by the agent)</span></li>
+                ))}
+              </ul>
+            )}
           </li>
         ))}
       </ul>

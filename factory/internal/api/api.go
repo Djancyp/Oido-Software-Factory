@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -30,6 +31,10 @@ type Server struct {
 	Sync   *syncer.Syncer  // nil → issue sync endpoints answer 503
 	Triage *triage.Service // nil → triage endpoints answer 503
 
+	// AuditRetentionMonths: audit months kept; older ones are dropped by the
+	// reaper (audit.md step 6). 0 keeps everything.
+	AuditRetentionMonths int
+
 	live hub // board change streams (live.go)
 }
 
@@ -41,12 +46,14 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /projects/{id}", requireUser(s.getProject))
 	mux.Handle("PATCH /projects/{id}", requireUser(s.renameProject))
 	mux.Handle("DELETE /projects/{id}", requireUser(s.deleteProject))
+	mux.Handle("PUT /projects/{id}/protected-paths", requireUser(s.setProtectedPaths))
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.allocateRepo))
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
 	s.boardRoutes(mux)
 	s.syncRoutes(mux)
 	s.triageRoutes(mux)
 	s.agentOwnerRoutes(mux)
+	s.memberRoutes(mux)
 	// forwardAuth always checks with GET, so cross-origin writes are
 	// rejected here, not by the gateway.
 	return http.NewCrossOriginProtection().Handler(mux)
@@ -90,7 +97,13 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.Q.CreateProject(r.Context(), store.CreateProjectParams{OwnerID: userID(r.Context()), Name: name, Key: board.ProjectKey(name)})
+	var p store.CreateProjectRow
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if p, err = q.CreateProject(r.Context(), store.CreateProjectParams{OwnerID: userID(r.Context()), Name: name, Key: board.ProjectKey(name)}); err != nil {
+			return err
+		}
+		return record(r, q, p.ID, noTask, "project.create", map[string]any{"name": name})
+	})
 	if s.writeErr(w, r, err) {
 		return
 	}
@@ -103,11 +116,11 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := userID(r.Context())
-	p, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: id, OwnerID: uid})
+	p, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: id, UserID: uid})
 	if s.writeErr(w, r, err) {
 		return
 	}
-	repos, err := s.Q.ListProjectRepos(r.Context(), store.ListProjectReposParams{ProjectID: id, OwnerID: uid})
+	repos, err := s.Q.ListProjectRepos(r.Context(), store.ListProjectReposParams{ProjectID: id, UserID: uid})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -127,7 +140,57 @@ func (s *Server) renameProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.Q.RenameProject(r.Context(), store.RenameProjectParams{ID: id, OwnerID: userID(r.Context()), Name: name})
+	var p store.Project
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if p, err = q.RenameProject(r.Context(), store.RenameProjectParams{ID: id, OwnerID: userID(r.Context()), Name: name}); err != nil {
+			return err
+		}
+		return record(r, q, id, noTask, "project.rename", map[string]any{"name": name})
+	})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// setProtectedPaths: {"paths": [...]} (owner). A refined task touching one of
+// these waits for a person's approval (pipeline.md). Replaces the list.
+func (s *Server) setProtectedPaths(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		Paths []string `json:"paths"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&b) != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	paths := []string{}
+	for _, p := range b.Paths {
+		if p = strings.TrimSpace(p); p == "" || slices.Contains(paths, p) {
+			continue
+		}
+		if utf8.RuneCountInString(p) > 300 || strings.HasPrefix(p, "/") {
+			http.Error(w, "paths must be repo-relative and at most 300 characters", http.StatusBadRequest)
+			return
+		}
+		paths = append(paths, p)
+	}
+	if len(paths) > 50 {
+		http.Error(w, "at most 50 protected paths", http.StatusBadRequest)
+		return
+	}
+	var p store.Project
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if p, err = q.SetProtectedPaths(r.Context(), store.SetProtectedPathsParams{ID: id, OwnerID: userID(r.Context()), ProtectedPaths: paths}); err != nil {
+			return err
+		}
+		return record(r, q, id, noTask, "project.protected_paths", map[string]any{"paths": paths})
+	})
 	if s.writeErr(w, r, err) {
 		return
 	}
@@ -139,7 +202,9 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.DeleteProject(r.Context(), store.DeleteProjectParams{ID: id, OwnerID: userID(r.Context())})
+	n, err := s.recordedRows(r, id, noTask, "project.delete", nil, func(q *store.Queries) (int64, error) {
+		return q.DeleteProject(r.Context(), store.DeleteProjectParams{ID: id, OwnerID: userID(r.Context())})
+	})
 	s.writeRows(w, r, n, err)
 }
 
@@ -154,7 +219,9 @@ func (s *Server) allocateRepo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.AllocateRepo(r.Context(), store.AllocateRepoParams{RepoID: repoID, ProjectID: id, OwnerID: userID(r.Context())})
+	n, err := s.recordedRows(r, id, noTask, "repo.allocate", map[string]any{"repo_id": repoID}, func(q *store.Queries) (int64, error) {
+		return q.AllocateRepo(r.Context(), store.AllocateRepoParams{RepoID: repoID, ProjectID: id, OwnerID: userID(r.Context())})
+	})
 	s.writeRows(w, r, n, err)
 }
 
@@ -167,7 +234,9 @@ func (s *Server) unallocateRepo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.UnallocateRepo(r.Context(), store.UnallocateRepoParams{ID: id, OwnerID: userID(r.Context()), GithubRepoID: repoID})
+	n, err := s.recordedRows(r, id, noTask, "repo.unallocate", map[string]any{"repo_id": repoID}, func(q *store.Queries) (int64, error) {
+		return q.UnallocateRepo(r.Context(), store.UnallocateRepoParams{ID: id, OwnerID: userID(r.Context()), GithubRepoID: repoID})
+	})
 	s.writeRows(w, r, n, err)
 }
 

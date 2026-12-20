@@ -1,7 +1,8 @@
--- Every query is scoped by owner_id: a project of another user is "not found".
+-- Reads are scoped by membership, settings by owner_id: a project you're not
+-- in is "not found"; one you're in but don't own answers 404 on owner writes.
 
 -- name: ListProjects :many
-SELECT * FROM projects WHERE owner_id = $1 ORDER BY created_at DESC;
+SELECT * FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id = $1) ORDER BY created_at DESC;
 
 -- Seeds the default board workflow in the same statement (atomic, no tx).
 -- name: CreateProject :one
@@ -20,10 +21,19 @@ WITH p AS (
 SELECT * FROM p;
 
 -- name: GetProject :one
-SELECT * FROM projects WHERE id = $1 AND owner_id = $2;
+SELECT * FROM projects WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2);
+
+-- Owner-only settings probe (triage key, members).
+-- name: OwnedProject :one
+SELECT id FROM projects WHERE id = $1 AND owner_id = $2;
 
 -- name: RenameProject :one
 UPDATE projects SET name = $3, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING *;
+
+-- name: SetProtectedPaths :one
+UPDATE projects SET protected_paths = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 RETURNING *;
 
@@ -37,7 +47,7 @@ SELECT ir.repo_id, ir.full_name, ir.private, ir.installation_id,
 FROM project_repos pr
 JOIN projects p ON p.id = pr.project_id
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
-WHERE pr.project_id = $1 AND p.owner_id = $2
+WHERE pr.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 ORDER BY ir.full_name;
 
 -- Allocates only if the project is the user's AND the repo is granted to an
@@ -57,3 +67,33 @@ ON CONFLICT (project_id, github_repo_id) DO UPDATE SET installation_id = EXCLUDE
 DELETE FROM project_repos pr
 USING projects p
 WHERE pr.project_id = p.id AND p.id = $1 AND p.owner_id = $2 AND pr.github_repo_id = $3;
+
+-- ---------- members (docs/architecture/pipeline.md) ----------
+
+-- name: ListMembers :many
+SELECT u.id, u.name, u.avatar_url, COALESCE(i.login, '')::text AS login, m.added_at,
+       (u.id = p.owner_id) AS owner
+FROM project_members m
+JOIN projects p ON p.id = m.project_id
+JOIN users u ON u.id = m.user_id
+LEFT JOIN identities i ON i.user_id = u.id AND i.provider = 'github'
+WHERE m.project_id = sqlc.arg(project_id)
+  AND m.project_id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = sqlc.arg(user_id))
+ORDER BY owner DESC, m.added_at;
+
+-- Owner only. Only users who have signed in once (they have an identity) can
+-- be added; 0 rows → no such user or not your project. Idempotent.
+-- name: AddMember :one
+INSERT INTO project_members (project_id, user_id)
+SELECT p.id, i.user_id FROM projects p
+JOIN identities i ON i.provider = 'github' AND lower(i.login) = lower(sqlc.arg(login))
+WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+ON CONFLICT (project_id, user_id) DO UPDATE SET added_at = project_members.added_at
+RETURNING project_members.user_id;
+
+-- The owner removes anyone but themselves; a member removes themselves.
+-- name: RemoveMember :execrows
+DELETE FROM project_members m USING projects p
+WHERE m.project_id = p.id AND p.id = sqlc.arg(project_id) AND m.user_id = sqlc.arg(member_id)
+  AND m.user_id <> p.owner_id
+  AND (p.owner_id = sqlc.arg(user_id) OR m.user_id = sqlc.arg(user_id));

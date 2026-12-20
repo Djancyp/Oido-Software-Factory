@@ -114,6 +114,11 @@ func TestRefs(t *testing.T) {
 	if state != "merged" || status != "done" || !queued {
 		t.Fatalf("after merge: state %q status %q push queued %v", state, status, queued)
 	}
+	var prEvents string // linked once, then each state change; the late edit adds nothing
+	one(&prEvents, "SELECT string_agg(action, ',' ORDER BY id) FROM audit_events WHERE task_id = $1 AND actor_kind = 'github' AND action LIKE 'pr.%'", taskOf(2))
+	if prEvents != "pr.linked,pr.merged" {
+		t.Fatalf("pr audit: %q", prEvents)
+	}
 	ev("pull_request.opened", map[string]any{"pull_request": map[string]any{"number": 11, "title": "REF-9999 and UTF-8", "state": "open", "updated_at": t0, "head": map[string]any{"ref": "x"}}})
 	var prs int
 	one(&prs, "SELECT count(*) FROM task_pull_requests WHERE project_id = $1", p.ID)

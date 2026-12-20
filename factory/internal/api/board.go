@@ -31,6 +31,8 @@ const MaxBoardTasks = 5000
 func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /projects/{id}/board", requireUser(s.getBoard))
 	mux.Handle("GET /projects/{id}/events", requireUser(s.boardEvents))
+	mux.Handle("GET /projects/{id}/activity", requireUser(s.getActivity))
+	mux.Handle("GET /projects/{id}/flow", requireUser(s.getFlow))
 
 	mux.Handle("POST /projects/{id}/statuses", requireUser(s.createStatus))
 	mux.Handle("PATCH /projects/{id}/statuses/{sid}", requireUser(s.updateStatus))
@@ -44,6 +46,7 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}", requireUser(s.deleteTask))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.attachTag))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.detachTag))
+	mux.Handle("POST /projects/{id}/tasks/{tid}/approve", requireUser(s.approveTask))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.addBlocker))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.removeBlocker))
 	mux.Handle("GET /projects/{id}/ready", requireUser(s.getReady))
@@ -61,20 +64,20 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, uid := r.Context(), userID(r.Context())
-	p, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: id, OwnerID: uid})
+	p, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: id, UserID: uid})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	statuses, err := s.Q.ListStatuses(ctx, store.ListStatusesParams{ProjectID: id, OwnerID: uid})
+	statuses, err := s.Q.ListStatuses(ctx, store.ListStatusesParams{ProjectID: id, UserID: uid})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	tags, err := s.Q.ListTags(ctx, store.ListTagsParams{ProjectID: id, OwnerID: uid})
+	tags, err := s.Q.ListTags(ctx, store.ListTagsParams{ProjectID: id, UserID: uid})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
 	tasks, err := s.Q.ListBoardTasks(ctx, store.ListBoardTasksParams{
-		ProjectID: id, OwnerID: uid,
+		ProjectID: id, UserID: uid,
 		IncludeArchived: r.URL.Query().Get("archived") == "1",
 		MaxTasks:        MaxBoardTasks + 1,
 	})
@@ -113,9 +116,10 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	claims := map[string]any{} // task id → {agent, lease_until}
+	claims := map[string]any{} // task id → {agent, user, lease_until}
 	for _, c := range claimRows {
-		claims[c.TaskID.String()] = map[string]any{"agent": c.Agent, "lease_until": c.LeaseUntil}
+		claims[c.TaskID.String()] = map[string]any{"agent": c.Agent, "user": c.UserName, "role": c.Role, "lease_until": c.LeaseUntil,
+			"claimed_at": c.ClaimedAt, "client": c.Client, "note": c.Note.String, "note_at": c.NoteAt}
 	}
 	prRows, err := s.Q.ListProjectPRs(ctx, id)
 	if s.boardErr(w, r, err, "") {
@@ -125,9 +129,13 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	for _, p := range prRows {
 		prs[p.TaskID.String()] = append(prs[p.TaskID.String()], p)
 	}
-	ready := map[string]any{} // task id → {rank, reasons}, tasks in agent_ready columns only
-	for _, e := range queue.Rank(facts, today()) {
-		ready[e.ID.String()] = map[string]any{"rank": e.Rank, "reasons": e.Reasons}
+	busy, err := s.Q.BusyTouches(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	ready := map[string]any{} // task id → {role, rank, reasons}, tasks in agent columns only
+	for _, e := range queue.Rank(facts, busy, today()) {
+		ready[e.ID.String()] = map[string]any{"role": e.Role, "rank": e.Rank, "reasons": e.Reasons}
 	}
 	if len(tasks) > MaxBoardTasks {
 		http.Error(w, "board too large: archive or delete tasks", http.StatusConflict)
@@ -155,7 +163,7 @@ type statusBody struct {
 	Category   opt[store.StatusCategory] `json:"category"`
 	WipLimit   opt[int32]                `json:"wip_limit"`
 	TriageHint opt[string]               `json:"triage_hint"` // PATCH only; "" / null clears
-	AgentReady opt[bool]                 `json:"agent_ready"` // agents take tasks from here; todo columns only
+	AgentRole  opt[store.AgentRole]      `json:"agent_role"`  // refine | code | null; todo columns only
 }
 
 // apply merges b onto st and validates the result.
@@ -172,10 +180,13 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 	if b.WipLimit.set {
 		st.WipLimit = int4(b.WipLimit)
 	}
-	if b.AgentReady.set {
-		st.AgentReady = b.AgentReady.or(false)
+	if b.AgentRole.set {
+		st.AgentRole = store.NullAgentRole{}
+		if v := b.AgentRole.or(""); v != "" {
+			st.AgentRole = store.NullAgentRole{AgentRole: v, Valid: true}
+		}
 	} else if b.Category.set && st.Category != store.StatusCategoryTodo {
-		st.AgentReady = false // a column that stops being "not started" stops feeding agents
+		st.AgentRole = store.NullAgentRole{} // a column that stops being "not started" stops feeding agents
 	}
 	switch {
 	case !runeLen(st.Name, 1, 50):
@@ -186,8 +197,10 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 		return "category must be todo, active or done"
 	case st.WipLimit.Valid && st.WipLimit.Int32 <= 0:
 		return "wip_limit must be positive or null"
-	case st.AgentReady && st.Category != store.StatusCategoryTodo:
-		return "agent_ready needs a not-started (todo) column"
+	case st.AgentRole.Valid && !st.AgentRole.AgentRole.Valid():
+		return "agent_role must be refine, code or null"
+	case st.AgentRole.Valid && st.Category != store.StatusCategoryTodo:
+		return "agent_role needs a not-started (todo) column"
 	}
 	return ""
 }
@@ -201,8 +214,8 @@ func (s *Server) createStatus(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	if b.TriageHint.set || b.AgentReady.set {
-		http.Error(w, "set triage_hint and agent_ready with PATCH", http.StatusBadRequest)
+	if b.TriageHint.set || b.AgentRole.set {
+		http.Error(w, "set triage_hint and agent_role with PATCH", http.StatusBadRequest)
 		return
 	}
 	st := store.BoardStatus{}
@@ -228,7 +241,10 @@ func (s *Server) createStatus(w http.ResponseWriter, r *http.Request) {
 		st, err = q.CreateStatus(r.Context(), store.CreateStatusParams{
 			ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, Position: pos,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return record(r, q, pid, noTask, "status.create", map[string]any{"status_id": st.ID, "name": st.Name})
 	})
 	if s.boardErr(w, r, err, "status name already used") {
 		return
@@ -259,17 +275,20 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 			if st.TriageHint, invalid = readHint(b.TriageHint); invalid != "" {
 				return errRollback
 			}
-			if _, err = q.SetStatusHint(r.Context(), store.SetStatusHintParams{Hint: st.TriageHint, ID: sid, ProjectID: pid, OwnerID: userID(r.Context())}); err != nil {
+			if _, err = q.SetStatusHint(r.Context(), store.SetStatusHintParams{Hint: st.TriageHint, ID: sid, ProjectID: pid, UserID: userID(r.Context())}); err != nil {
 				return err
 			}
 		}
 		st, err = q.UpdateStatus(r.Context(), store.UpdateStatusParams{
-			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, AgentReady: st.AgentReady,
+			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, AgentRole: st.AgentRole,
 		})
 		if err == nil && st.Category != oldCategory {
 			err = q.SyncCompleted(r.Context(), store.SyncCompletedParams{Category: st.Category, StatusID: sid})
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return record(r, q, pid, noTask, "status.update", map[string]any{"status_id": sid, "name": st.Name, "fields": setFields(b)})
 	})
 	if s.boardErr(w, r, err, "status name already used") || badRequest(w, invalid) {
 		return
@@ -318,8 +337,10 @@ func (s *Server) moveStatus(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		st, err = q.MoveStatus(ctx, store.MoveStatusParams{ID: sid, ProjectID: pid, Position: pos})
-		return err
+		if st, err = q.MoveStatus(ctx, store.MoveStatusParams{ID: sid, ProjectID: pid, Position: pos}); err != nil {
+			return err
+		}
+		return record(r, q, pid, noTask, "status.move", map[string]any{"status_id": sid, "name": st.Name})
 	})
 	if s.boardErr(w, r, err, "") || badRequest(w, invalid) {
 		return
@@ -341,7 +362,16 @@ func (s *Server) deleteStatus(w http.ResponseWriter, r *http.Request) {
 		if count <= 1 {
 			return errLastStatus
 		}
-		n, err = q.DeleteStatus(r.Context(), store.DeleteStatusParams{ID: sid, ProjectID: pid})
+		st, err := q.GetStatus(r.Context(), store.GetStatusParams{ID: sid, ProjectID: pid})
+		if err != nil {
+			return err
+		}
+		if err = record(r, q, pid, noTask, "status.delete", map[string]any{"status_id": sid, "name": st.Name}); err != nil {
+			return err
+		}
+		if n, err = q.DeleteStatus(r.Context(), store.DeleteStatusParams{ID: sid, ProjectID: pid}); err == nil && n == 0 {
+			return pgx.ErrNoRows
+		}
 		return err
 	})
 	if errors.Is(err, errLastStatus) {
@@ -443,7 +473,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	// NextTaskNumber is the owner check and takes the project row lock.
 	err := s.tx(r.Context(), func(q *store.Queries) error {
 		ctx := r.Context()
-		num, err := q.NextTaskNumber(ctx, store.NextTaskNumberParams{ID: pid, OwnerID: userID(ctx)})
+		num, err := q.NextTaskNumber(ctx, store.NextTaskNumberParams{ID: pid, UserID: userID(ctx)})
 		if err != nil {
 			return err
 		}
@@ -466,7 +496,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			Title: t.Title, Description: t.Description, Priority: t.Priority,
 			StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return record(r, q, pid, t.ID, "task.create", map[string]any{"title": t.Title})
 	})
 	if badRequest(w, invalid) || s.boardErr(w, r, err, "") {
 		return
@@ -496,7 +529,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	t, err := s.Q.GetTaskByNumber(ctx, store.GetTaskByNumberParams{ProjectID: pid, OwnerID: userID(ctx), Number: int32(num)})
+	t, err := s.Q.GetTaskByNumber(ctx, store.GetTaskByNumberParams{ProjectID: pid, UserID: userID(ctx), Number: int32(num)})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -557,6 +590,13 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		detail := map[string]any{"fields": setFields(b)}
+		if b.Archived.set {
+			detail["archived"] = t.ArchivedAt.Valid
+		}
+		if err = record(r, q, pid, tid, "task.update", detail); err != nil {
+			return err
+		}
 		tags, err = q.ListTaskTagIDs(ctx, tid)
 		return err
 	})
@@ -590,10 +630,16 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 	var invalid string
 	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
 		ctx := r.Context()
-		if _, err = q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); err != nil {
+		old, err := q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid})
+		if err != nil {
 			return err
 		}
-		if _, err = q.GetStatus(ctx, store.GetStatusParams{ID: b.StatusID, ProjectID: pid}); errors.Is(err, pgx.ErrNoRows) {
+		from, err := q.GetStatus(ctx, store.GetStatusParams{ID: old.StatusID, ProjectID: pid})
+		if err != nil {
+			return err
+		}
+		to, err := q.GetStatus(ctx, store.GetStatusParams{ID: b.StatusID, ProjectID: pid})
+		if errors.Is(err, pgx.ErrNoRows) {
 			invalid = "status_id is not a status of this project"
 			return errRollback
 		} else if err != nil {
@@ -621,6 +667,9 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 		if t, err = q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: tid, ProjectID: pid, StatusID: b.StatusID}); err != nil {
 			return err
 		}
+		if err = record(r, q, pid, tid, "task.move", map[string]any{"from": from.Name, "to": to.Name}); err != nil {
+			return err
+		}
 		tags, err = q.ListTaskTagIDs(ctx, tid)
 		return err
 	})
@@ -642,7 +691,7 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if linked {
 		if _, err := s.Q.GetTask(r.Context(), store.GetTaskParams{ID: tid, ProjectID: pid}); err == nil {
-			if _, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: pid, OwnerID: userID(r.Context())}); err == nil {
+			if _, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: pid, UserID: userID(r.Context())}); err == nil {
 				http.Error(w, "task is linked to a GitHub issue: archive it, or close the issue", http.StatusConflict)
 				return
 			}
@@ -650,9 +699,43 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	n, err := s.Q.DeleteTask(r.Context(), store.DeleteTaskParams{ID: tid, ID_2: pid, OwnerID: userID(r.Context())})
+	n, err := s.recordedRows(r, pid, tid, "task.delete", nil, func(q *store.Queries) (int64, error) {
+		return q.DeleteTask(r.Context(), store.DeleteTaskParams{ID: tid, ID_2: pid, UserID: userID(r.Context())})
+	})
 	s.writeRows(w, r, n, err)
 }
+
+// approveTask: a member OKs a refined task the policy held (high blast radius
+// or a protected path), so coding agents may take it. 409 if nothing to approve.
+func (s *Server) approveTask(w http.ResponseWriter, r *http.Request) {
+	pid, tid, ok := pathIDs(w, r, "tid")
+	if !ok {
+		return
+	}
+	var t store.Task
+	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
+		t, err = q.ApproveTask(r.Context(), store.ApproveTaskParams{UserID: userID(r.Context()), ID: tid, ProjectID: pid})
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, err = q.GetTask(r.Context(), store.GetTaskParams{ID: tid, ProjectID: pid}); err == nil {
+				return errNothing
+			}
+		}
+		if err != nil {
+			return err
+		}
+		return record(r, q, pid, tid, "task.approve", nil)
+	})
+	if errors.Is(err, errNothing) {
+		http.Error(w, "this task doesn't need approval, or is already approved", http.StatusConflict)
+		return
+	}
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+var errNothing = errors.New("nothing to do")
 
 // attachTag is idempotent; a task or tag of another project → 404 (composite FK).
 func (s *Server) attachTag(w http.ResponseWriter, r *http.Request) {
@@ -664,7 +747,9 @@ func (s *Server) attachTag(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.AttachTag(r.Context(), store.AttachTagParams{TaskID: tid, TagID: tagID, ProjectID: pid, OwnerID: userID(r.Context())})
+	n, err := s.recordedRows(r, pid, tid, "task.tag", map[string]any{"tag_id": tagID}, func(q *store.Queries) (int64, error) {
+		return q.AttachTag(r.Context(), store.AttachTagParams{TaskID: tid, TagID: tagID, ProjectID: pid, UserID: userID(r.Context())})
+	})
 	if isPg(err, "23503") {
 		http.NotFound(w, r)
 		return
@@ -681,7 +766,9 @@ func (s *Server) detachTag(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.DetachTag(r.Context(), store.DetachTagParams{TaskID: tid, TagID: tagID, ID: pid, OwnerID: userID(r.Context())})
+	n, err := s.recordedRows(r, pid, tid, "task.untag", map[string]any{"tag_id": tagID}, func(q *store.Queries) (int64, error) {
+		return q.DetachTag(r.Context(), store.DetachTagParams{TaskID: tid, TagID: tagID, ID: pid, UserID: userID(r.Context())})
+	})
 	s.writeRows(w, r, n, err)
 }
 
@@ -715,8 +802,11 @@ func (s *Server) addBlocker(w http.ResponseWriter, r *http.Request) {
 		} else if cycle {
 			return errCycle
 		}
-		_, err := q.AddDependency(ctx, store.AddDependencyParams{ProjectID: pid, TaskID: tid, BlockerID: bid, Source: "user"})
-		return err
+		n, err := q.AddDependency(ctx, store.AddDependencyParams{ProjectID: pid, TaskID: tid, BlockerID: bid, Source: "user"})
+		if err != nil || n == 0 { // already there: nothing changed
+			return err
+		}
+		return record(r, q, pid, tid, "task.block", map[string]any{"blocker_id": bid})
 	})
 	if errors.Is(err, errCycle) {
 		http.Error(w, "that would make a dependency cycle", http.StatusConflict)
@@ -739,26 +829,32 @@ func (s *Server) removeBlocker(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.RemoveDependency(r.Context(), store.RemoveDependencyParams{TaskID: tid, BlockerID: bid, ID: pid, OwnerID: userID(r.Context())})
+	n, err := s.recordedRows(r, pid, tid, "task.unblock", map[string]any{"blocker_id": bid}, func(q *store.Queries) (int64, error) {
+		return q.RemoveDependency(r.Context(), store.RemoveDependencyParams{TaskID: tid, BlockerID: bid, ID: pid, UserID: userID(r.Context())})
+	})
 	s.writeRows(w, r, n, err)
 }
 
-// getReady: tasks in agent_ready columns, ready ones ranked first (rank 1 =
-// what an agent gets next), then held-back ones with their reasons.
+// getReady: tasks in agent columns, ready ones ranked first (rank 1 per role
+// = what an agent of that role gets next), then held-back ones with their reasons.
 func (s *Server) getReady(w http.ResponseWriter, r *http.Request) {
 	pid, ok := pathUUID(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, OwnerID: userID(ctx)}); s.boardErr(w, r, err, "") {
+	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); s.boardErr(w, r, err, "") {
 		return
 	}
 	facts, err := s.Q.QueueFacts(ctx, pid)
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": orEmpty(queue.Rank(facts, today()))})
+	busy, err := s.Q.BusyTouches(ctx, pid)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": orEmpty(queue.Rank(facts, busy, today()))})
 }
 
 // today in UTC, like due_at dates.
@@ -811,7 +907,13 @@ func (s *Server) createTag(w http.ResponseWriter, r *http.Request) {
 	if badRequest(w, msg) {
 		return
 	}
-	tag, err := s.Q.CreateTag(r.Context(), store.CreateTagParams{Name: name.String, Color: color.String, ProjectID: pid, OwnerID: userID(r.Context())})
+	var tag store.Tag
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if tag, err = q.CreateTag(r.Context(), store.CreateTagParams{Name: name.String, Color: color.String, ProjectID: pid, UserID: userID(r.Context())}); err != nil {
+			return err
+		}
+		return record(r, q, pid, noTask, "tag.create", map[string]any{"tag_id": tag.ID, "name": tag.Name})
+	})
 	if s.boardErr(w, r, err, "tag name already used") {
 		return
 	}
@@ -835,12 +937,16 @@ func (s *Server) updateTag(w http.ResponseWriter, r *http.Request) {
 	var tag store.Tag
 	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
 		ctx := r.Context()
-		if tag, err = q.UpdateTag(ctx, store.UpdateTagParams{Name: name, Color: color, ID: tagID, ProjectID: pid, OwnerID: userID(ctx)}); err != nil || !b.TriageHint.set {
+		if tag, err = q.UpdateTag(ctx, store.UpdateTagParams{Name: name, Color: color, ID: tagID, ProjectID: pid, UserID: userID(ctx)}); err != nil {
 			return err
 		}
-		tag.TriageHint = hint
-		_, err = q.SetTagHint(ctx, store.SetTagHintParams{Hint: hint, ID: tagID, ProjectID: pid, OwnerID: userID(ctx)})
-		return err
+		if b.TriageHint.set {
+			tag.TriageHint = hint
+			if _, err = q.SetTagHint(ctx, store.SetTagHintParams{Hint: hint, ID: tagID, ProjectID: pid, UserID: userID(ctx)}); err != nil {
+				return err
+			}
+		}
+		return record(r, q, pid, noTask, "tag.update", map[string]any{"tag_id": tagID, "name": tag.Name, "fields": setFields(b)})
 	})
 	if s.boardErr(w, r, err, "tag name already used") {
 		return
@@ -853,7 +959,9 @@ func (s *Server) deleteTag(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.DeleteTag(r.Context(), store.DeleteTagParams{ID: tagID, ID_2: pid, OwnerID: userID(r.Context())})
+	n, err := s.recordedRows(r, pid, noTask, "tag.delete", map[string]any{"tag_id": tagID}, func(q *store.Queries) (int64, error) {
+		return q.DeleteTag(r.Context(), store.DeleteTagParams{ID: tagID, ID_2: pid, UserID: userID(r.Context())})
+	})
 	s.writeRows(w, r, n, err)
 }
 
@@ -877,7 +985,7 @@ func (s *Server) tx(ctx context.Context, fn func(q *store.Queries) error) error 
 // inProject runs fn in a tx holding the project row lock; not the user's → ErrNoRows.
 func (s *Server) inProject(r *http.Request, pid pgtype.UUID, fn func(q *store.Queries) error) error {
 	return s.tx(r.Context(), func(q *store.Queries) error {
-		if _, err := q.LockProject(r.Context(), store.LockProjectParams{ID: pid, OwnerID: userID(r.Context())}); err != nil {
+		if _, err := q.LockProject(r.Context(), store.LockProjectParams{ID: pid, UserID: userID(r.Context())}); err != nil {
 			return err
 		}
 		return fn(q)

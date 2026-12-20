@@ -2,7 +2,7 @@
 -- and rank live in internal/queue (one place, table-tested). Callers do the
 -- owner check (session) or token check (agents) first.
 
--- Every open task in an agent_ready column, with what the gate needs.
+-- Every open task in a column with an agent role, with what the gate needs.
 -- unblocks: open tasks that (transitively) wait on this one.
 -- name: QueueFacts :many
 WITH RECURSIVE down AS (
@@ -10,7 +10,8 @@ WITH RECURSIVE down AS (
     UNION
     SELECT down.root, d.task_id FROM down JOIN task_dependencies d ON d.blocker_id = down.task_id
 )
-SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable,
+SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role::agent_role AS role,
+       t.blast_radius, t.touches, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        s.position AS status_position, t.position,
        (SELECT count(*) FROM task_dependencies d
           JOIN tasks b ON b.id = d.blocker_id
@@ -22,27 +23,40 @@ SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable,
 FROM tasks t
 JOIN board_statuses s ON s.id = t.status_id
 LEFT JOIN LATERAL (SELECT suggested FROM triage_runs WHERE task_id = t.id ORDER BY created_at DESC LIMIT 1) r ON true
-WHERE t.project_id = $1 AND s.agent_ready AND t.archived_at IS NULL
+WHERE t.project_id = $1 AND s.agent_role IS NOT NULL AND t.archived_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id);
 
 -- ---------- tokens (owner, session) ----------
 
+-- A member mints a token for themselves.
 -- name: CreateAgentToken :one
-INSERT INTO agent_tokens (project_id, name, hash)
-SELECT p.id, sqlc.arg(name), sqlc.arg(hash) FROM projects p
-WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+INSERT INTO agent_tokens (project_id, user_id, name, hash)
+SELECT m.project_id, m.user_id, sqlc.arg(name), sqlc.arg(hash) FROM project_members m
+WHERE m.project_id = sqlc.arg(project_id) AND m.user_id = sqlc.arg(user_id)
 RETURNING id, name, created_at;
 
+-- Every member sees every token (whose agent holds what); mine = caller's.
 -- name: ListAgentTokens :many
-SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at FROM agent_tokens k
-JOIN projects p ON p.id = k.project_id
-WHERE k.project_id = $1 AND p.owner_id = $2
+SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at, k.user_id,
+       u.name AS user_name, (k.user_id = sqlc.arg(user_id)) AS mine
+FROM agent_tokens k
+JOIN users u ON u.id = k.user_id
+WHERE k.project_id = sqlc.arg(project_id)
+  AND k.project_id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = sqlc.arg(user_id))
 ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC;
 
+-- Its holder or the project owner may revoke.
 -- name: RevokeAgentToken :execrows
 UPDATE agent_tokens k SET revoked_at = COALESCE(k.revoked_at, now())
 FROM projects p
-WHERE k.project_id = p.id AND k.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id);
+WHERE k.project_id = p.id AND k.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id)
+  AND (k.user_id = sqlc.arg(user_id) OR p.owner_id = sqlc.arg(user_id));
+
+-- Removing a member revokes their tokens (claims then expire, below).
+-- name: RevokeMemberTokens :many
+UPDATE agent_tokens SET revoked_at = now()
+WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL
+RETURNING id;
 
 -- A revoked token's claims expire now, so the reaper hands their tasks back.
 -- name: ExpireTokenClaims :exec
@@ -53,9 +67,15 @@ UPDATE task_claims SET lease_until = now() WHERE token_id = $1;
 -- name: AgentTokenByHash :one
 UPDATE agent_tokens SET last_used_at = now()
 WHERE hash = $1 AND revoked_at IS NULL
+  AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = agent_tokens.project_id AND m.user_id = agent_tokens.user_id)
 RETURNING id, project_id, name;
 
 -- First 'active' column: where a claimed task goes.
+-- Paths coding agents are changing right now (pipeline.md step 5).
+-- name: BusyTouches :many
+SELECT DISTINCT unnest(t.touches)::text AS path FROM task_claims c JOIN tasks t ON t.id = c.task_id
+WHERE c.project_id = $1 AND c.role = 'code';
+
 -- name: FirstActiveStatus :one
 SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'active' ORDER BY position LIMIT 1;
 
@@ -67,19 +87,36 @@ JOIN board_statuses c ON c.id = sqlc.arg(status_id) AND c.project_id = n.project
 WHERE n.category = 'active' AND n.position > c.position
 ORDER BY n.position LIMIT 1;
 
+-- First column feeding coding agents: where a refined task goes.
+-- name: FirstRoleStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND agent_role = $2 ORDER BY position LIMIT 1;
+
+-- First todo column no agent takes from: where a refiner hands a task back.
+-- name: FirstPlainTodoStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'todo' AND agent_role IS NULL ORDER BY position LIMIT 1;
+
 -- name: CreateClaim :one
-INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, lease_until)
-VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => sqlc.arg(lease_secs)::float8))
+INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, role, client, lease_until)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => sqlc.arg(lease_secs)::float8))
 RETURNING lease_until;
 
 -- The holder's claim on a task, if it still holds it.
 -- name: GetClaim :one
 SELECT * FROM task_claims WHERE task_id = $1 AND token_id = $2;
 
+-- A note (NULL = none sent) replaces the claim's progress note. audit is
+-- true when this note should also go to the audit trail: it changed and the
+-- last audited one is a minute old, so a chatty agent can't flood the log.
 -- name: RenewClaim :one
-UPDATE task_claims SET lease_until = now() + make_interval(secs => sqlc.arg(lease_secs)::float8)
-WHERE task_id = sqlc.arg(task_id) AND token_id = sqlc.arg(token_id) AND lease_until >= now()
-RETURNING lease_until;
+WITH old AS (SELECT note, note_audited FROM task_claims WHERE task_id = sqlc.arg(task_id) FOR UPDATE)
+UPDATE task_claims c SET lease_until = now() + make_interval(secs => sqlc.arg(lease_secs)::float8),
+  note = COALESCE(sqlc.narg(note), c.note),
+  note_at = CASE WHEN sqlc.narg(note) IS NULL THEN c.note_at ELSE now() END,
+  note_audited = CASE WHEN sqlc.narg(note) IS NOT NULL AND sqlc.narg(note) IS DISTINCT FROM old.note
+    AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END
+FROM old
+WHERE c.task_id = sqlc.arg(task_id) AND c.token_id = sqlc.arg(token_id) AND c.lease_until >= now()
+RETURNING c.lease_until, c.project_id, (c.note_audited IS NOT DISTINCT FROM now())::bool AS audit;
 
 -- name: DeleteClaim :exec
 DELETE FROM task_claims WHERE task_id = $1;
@@ -105,6 +142,24 @@ FROM tasks t WHERE t.id = $1;
 SELECT b.number, b.title FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id
 WHERE d.task_id = $1 ORDER BY b.number;
 
+-- The latest refinement handed back for a task ('' = never refined). Kept
+-- in audit_events, not the description: a description edit on a linked task
+-- would rewrite the GitHub issue.
+-- name: LatestRefinement :one
+-- Only while the task is refined: a requeued task (refined_at cleared) has
+-- no spec until it is refined again.
+SELECT COALESCE((SELECT e.detail->>'summary' FROM audit_events e JOIN tasks t ON t.id = e.task_id
+  WHERE e.task_id = $1 AND e.action = 'agent.complete' AND e.detail->>'role' = 'refine' AND t.refined_at IS NOT NULL
+  ORDER BY e.id DESC LIMIT 1), '')::text AS summary;
+
+-- CI failures and review requests since the task was last claimed: what
+-- the next coding agent must fix.
+-- name: PendingFeedback :many
+SELECT e.detail FROM audit_events e
+WHERE e.task_id = $1 AND e.action = 'pr.feedback'
+  AND e.id > COALESCE((SELECT max(id) FROM audit_events WHERE task_id = $1 AND action = 'agent.claim'), 0)
+ORDER BY e.id;
+
 -- name: ProjectRepoNames :many
 SELECT ir.full_name FROM project_repos pr
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
@@ -113,20 +168,19 @@ WHERE pr.project_id = $1 ORDER BY ir.full_name;
 -- name: SetTaskNotActionable :exec
 UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1;
 
--- name: AddAgentEvent :exec
-INSERT INTO agent_events (project_id, task_id, token_id, kind, detail) VALUES ($1, $2, $3, $4, $5);
-
 -- ---------- owner views ----------
 
 -- name: ListClaims :many
-SELECT c.task_id, c.lease_until, k.name AS agent FROM task_claims c
+SELECT c.task_id, c.lease_until, c.role, k.name AS agent, u.name AS user_name,
+       c.claimed_at, c.client, c.note, c.note_at FROM task_claims c
 JOIN agent_tokens k ON k.id = c.token_id
+JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1;
 
+-- Agent work and PR feedback on a task, newest first ("Agent activity").
 -- name: ListTaskAgentEvents :many
-SELECT e.kind, e.detail, e.created_at, COALESCE(k.name, '')::text AS agent FROM agent_events e
-LEFT JOIN agent_tokens k ON k.id = e.token_id
-WHERE e.task_id = $1 ORDER BY e.created_at DESC LIMIT 10;
+SELECT split_part(e.action, '.', 2)::text AS kind, e.detail, e.created_at, e.actor_name::text AS agent FROM audit_events e
+WHERE e.task_id = $1 AND (e.actor_kind = 'agent' OR e.action = 'pr.feedback') ORDER BY e.id DESC LIMIT 10;
 
 -- name: ProjectKeyByID :one
 SELECT key FROM projects WHERE id = $1;
@@ -134,8 +188,26 @@ SELECT key FROM projects WHERE id = $1;
 -- ---------- follow-ups (POST /agent/tasks) ----------
 
 -- name: CountTokenFiled :one
-SELECT count(*) FROM agent_events
-WHERE token_id = $1 AND kind = 'file' AND created_at > now() - interval '24 hours';
+SELECT count(*) FROM audit_events
+WHERE actor_id = $1 AND action = 'agent.file' AND created_at > now() - interval '24 hours';
 
 -- name: ProjectTask :one
 SELECT id FROM tasks WHERE id = $1 AND project_id = $2;
+
+-- ---------- refinement (pipeline.md step 3, under the project lock) ----------
+
+-- name: ProjectProtectedPaths :one
+SELECT protected_paths FROM projects WHERE id = $1;
+
+-- Re-refining resets the approval: the new scope needs its own OK.
+-- name: SetRefinement :exec
+UPDATE tasks SET blast_radius = $2, touches = $3, approval_required = $4,
+    refined_at = now(), approved_at = NULL, approved_by = NULL, actionable = true, updated_at = now()
+WHERE id = $1;
+
+-- A refiner's priority fills a blank only (triage.md ADR-T05).
+-- name: FillTaskPriority :exec
+UPDATE tasks SET priority = $2, updated_at = now() WHERE id = $1 AND priority = 'none';
+
+-- name: TaskIDByNumber :one
+SELECT id FROM tasks WHERE project_id = $1 AND number = $2;
