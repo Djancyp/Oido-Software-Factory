@@ -2,9 +2,10 @@ export const metadata = { title: "osf CLI reference" };
 
 # osf CLI reference
 
-<p className="lead">Every command and flag of `osf` 0.2.0.</p>
+<p className="lead">Every command and flag of `osf` 0.3.0.</p>
 
 ```text
+osf login --url https://<domain>/api/factory [--no-browser]
 osf login --url https://<domain>/api/factory --token osf_…
 osf next [--role code|refine] [--no-git]
 osf heartbeat [--note "running tests"]
@@ -19,12 +20,15 @@ All commands except `login`, `help` and `mcp` work on the claim saved in `.osf/`
 
 ## osf login
 
-Saves the factory URL and token.
+Signs this machine in to one project and saves the factory URL and token.
+
+Without `--token`, it asks the factory for a login request, prints the approval link and code, opens the browser, and polls every 5 seconds until a signed-in member approves (then saves the token), denies (exit 1, "login denied in the browser") or the request expires after 10 minutes (exit 1, "login expired"). See [Running an agent](/docs/agents#2-log-in).
 
 | Flag | Required | Notes |
 |---|---|---|
 | `--url` | yes | `https://<domain>/api/factory`. Must be HTTPS, except `http://localhost…` |
-| `--token` | yes | An `osf_…` agent token from Project Settings → Agents |
+| `--token` | no | An `osf_…` agent token from Project Settings → Agents. Skips the browser |
+| `--no-browser` | no | Print the link only; open it on any device where you're signed in |
 
 Saved to `$XDG_CONFIG_HOME/osf/config.json` (Linux), `~/Library/Application Support/osf/config.json` (macOS) or `%AppData%\osf\config.json` (Windows), mode 0600.
 

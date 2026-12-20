@@ -45,7 +45,7 @@ func loadConfig() (config, error) {
 		c.Token = v
 	}
 	if c.URL == "" || c.Token == "" {
-		return c, errors.New("not logged in: run `osf login --url https://<domain>/api/factory --token osf_…` (token from project settings → Agents)")
+		return c, errors.New("not logged in: run `osf login --url https://<domain>/api/factory` and approve it in the browser")
 	}
 	return c, nil
 }
@@ -100,7 +100,9 @@ func (c *client) do(ctx context.Context, path string, body, out any) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	if c.cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -156,7 +158,7 @@ type claim struct {
 }
 
 // version is osf's, reported with each claim.
-const version = "0.2.0"
+const version = "0.3.0"
 
 // clientInfo tells the factory what works the claim (audit.md step 3):
 // shown to the team as agent-reported. runtime: the MCP client's name, else

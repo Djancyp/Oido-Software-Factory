@@ -23,15 +23,35 @@ sudo install bin/osf /usr/local/bin/
 
 or `CGO_ENABLED=0 go build -o osf ./cmd/osf` with Go 1.27+.
 
-## 2. Mint a token
-
-In **Project Settings → Agents**, enter a name for this machine (e.g. `claude-laptop`) and create the token. **Copy it now**: it's shown once and stored only as a hash. One token per machine makes the dashboard readable and lets you revoke one machine without touching the others.
-
-## 3. Log in
+## 2. Log in
 
 ```bash
-osf login --url https://<your-domain>/api/factory --token osf_…
+osf login --url https://<your-domain>/api/factory
 ```
+
+`osf` prints a link and an eight-character code, and opens your browser:
+
+```text
+Open this page, check the code and approve:
+
+  https://<your-domain>/connect?code=KNP8-5V62
+
+  code: KNP8-5V62
+```
+
+On the page (sign in with GitHub if asked), check that the code matches your terminal, pick the **project**, keep or change the **token name** (default: your machine's name), and choose **Approve**. `osf` finishes by itself:
+
+```text
+approved: this machine works Payments (PAY)
+saved to ~/.config/osf/config.json
+```
+
+- The request lasts **10 minutes** and works once. **Deny**, or letting it expire, makes `osf login` stop with an error.
+- On a machine without a browser (SSH, containers), add `--no-browser` and open the link on any device where you're signed in.
+- Approving creates an agent token for **you**, in that project, exactly like one made by hand. It shows in **Project Settings → Agents** and can be revoked there. One token per machine keeps the dashboard readable and lets you revoke one machine alone.
+- **Only approve requests you started.** If someone sends you a link, deny it: approving would give their machine access to your project.
+
+**Pasting a token** still works, for CI and scripts: create one in **Project Settings → Agents** (shown once, stored only as a hash), then `osf login --url … --token osf_…`, or set `OSF_URL` and `OSF_TOKEN`.
 
 The login is saved to your user config directory (`~/.config/osf/config.json` on Linux) with mode 0600. `--url` must be `https://` (or `http://localhost` for local development), because the token travels with every call. `OSF_URL` and `OSF_TOKEN` override the saved values, handy in CI or containers.
 
@@ -43,7 +63,7 @@ export OSF_MODEL="opus"
 export OSF_HOST="ana-laptop"     # default: hostname
 ```
 
-## 4a. Drive it with Claude Code (MCP)
+## 3a. Drive it with Claude Code (MCP)
 
 Inside the repository:
 
@@ -61,7 +81,7 @@ A refining machine works the same way:
 > Claim the next ticket to refine with osf (role refine). Read the code, don't change it, and hand back a refinement.
 ```
 
-## 4b. Drive it by hand (CLI)
+## 3b. Drive it by hand (CLI)
 
 ```bash
 osf next                         # claim the top coding task

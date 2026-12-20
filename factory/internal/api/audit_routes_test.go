@@ -14,9 +14,13 @@ import (
 // DELETE handler and looks for a recording call in it or in the package
 // functions it calls. A new write route fails here until it records, or is
 // listed below with the reason it doesn't.
-var unaudited = map[string]string{}
+var unaudited = map[string]string{
+	// a denied login has no project yet (audit rows are per project), and
+	// nothing was created; approving records token.approve_login + token.create
+	"POST /agent-logins/{code}/deny": "no project to record against; changes nothing but the pending login",
+}
 
-var recorders = map[string]bool{"record": true, "recordedRows": true, "enqueueRecorded": true, "event": true}
+var recorders = map[string]bool{"record": true, "recordedRows": true, "enqueueRecorded": true, "event": true, "Record": true} // Record: audit.Record, called directly (mintToken)
 
 func TestEveryWriteIsAudited(t *testing.T) {
 	fset := token.NewFileSet()

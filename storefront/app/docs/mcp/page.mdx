@@ -6,7 +6,7 @@ export const metadata = { title: "MCP server" };
 
 ## Setup
 
-Log in once with `osf login`, then register the server **from inside the repository** (the server keeps its state in `.osf/` of its working directory):
+Log in once with `osf login` in a terminal (it opens the browser for you to approve), then register the server **from inside the repository** (the server keeps its state in `.osf/` of its working directory):
 
 ```bash
 claude mcp add osf -- osf mcp
@@ -27,6 +27,7 @@ Any MCP client that launches stdio servers works the same way: command `osf`, ar
 
 ## Behaviour
 
+- **Not logged in?** The server still starts, and every tool answers that the person must run `osf login` in a terminal and approve it, then restart the server. It never starts a login itself: it has no terminal to show the code in.
 - The server **heartbeats by itself** while it holds a claim, so the agent never has to.
 - If the claim is lost (410: expired, moved by a person, token revoked), the server forgets it and the next tool call says why.
 - **Git stays with the agent** in MCP mode: the agent creates the branch, commits, pushes and opens the PR (title starting with the key), then calls `complete` with the branch and PR link.

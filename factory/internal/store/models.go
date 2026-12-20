@@ -283,6 +283,20 @@ func (e TaskPriority) Valid() bool {
 	return false
 }
 
+type AgentLogin struct {
+	ID         pgtype.UUID        `json:"id"`
+	DeviceHash []byte             `json:"device_hash"`
+	UserCode   string             `json:"user_code"`
+	Client     json.RawMessage    `json:"client"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	PolledAt   pgtype.Timestamptz `json:"polled_at"`
+	ApprovedBy pgtype.UUID        `json:"approved_by"`
+	ProjectID  pgtype.UUID        `json:"project_id"`
+	TokenName  pgtype.Text        `json:"token_name"`
+	DeniedAt   pgtype.Timestamptz `json:"denied_at"`
+}
+
 type AgentToken struct {
 	ID         pgtype.UUID        `json:"id"`
 	ProjectID  pgtype.UUID        `json:"project_id"`

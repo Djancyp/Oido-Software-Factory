@@ -38,15 +38,15 @@ Agents only take tasks from columns marked for them. Open a column's settings (t
 
 See [The pipeline](/docs/pipeline) for how tickets move between them.
 
-## 6. Mint an agent token and log in
-
-In **Project Settings → Agents**, create a token named after your machine, e.g. `claude-laptop`. Copy it: it is shown once.
+## 6. Log in with osf
 
 On your computer, build or download `osf`, then:
 
 ```bash
-osf login --url https://<your-domain>/api/factory --token osf_…
+osf login --url https://<your-domain>/api/factory
 ```
+
+Your browser opens on an approval page. Check the code matches your terminal, pick the project and choose **Approve**. `osf` saves its token by itself. (For CI, paste a token from **Project Settings → Agents** with `--token` instead.)
 
 ## 7. Let the agent work
 

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -102,7 +104,7 @@ func TestMCPFlow(t *testing.T) {
 	outR, outW := io.Pipe()
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go serveMCP(sctx, newClient(config{URL: agents.URL, Token: tok.Token}), inR, outW)
+	go serveMCP(sctx, newClient(config{URL: agents.URL, Token: tok.Token}), nil, inR, outW)
 	rd := bufio.NewScanner(outR)
 	id := 0
 	call := func(method, params string) map[string]any {
@@ -200,5 +202,84 @@ func TestChangedFiles(t *testing.T) {
 	}
 	if changedFiles(ctx, "") != nil {
 		t.Fatal("no base → nil")
+	}
+}
+
+func TestSiteURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://oido.localhost/api/factory":  "https://oido.localhost",
+		"https://oido.localhost/api/factory/": "https://oido.localhost",
+		"http://localhost:8082":               "http://localhost:8082",
+	} {
+		if got := siteURL(in); got != want {
+			t.Errorf("siteURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// `osf login` device flow against the real API (dev Postgres): a person
+// approves in the "browser" (the user routes) while osf polls.
+// DATABASE_URL=... go test ./cmd/osf -run TestDeviceLogin
+func TestDeviceLogin(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var user string
+	pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('osf-login') RETURNING id::text").Scan(&user)
+	defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", user)
+	var uid pgtype.UUID
+	uid.Scan(user)
+	p, err := store.New(pool).CreateProject(ctx, store.CreateProjectParams{OwnerID: uid, Name: "osf-login", Key: "OL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &api.Server{Q: store.New(pool), DB: pool}
+	agents := httptest.NewServer(srv.AgentRoutes())
+	defer agents.Close()
+
+	// the "browser": approve the first pending login once the link is shown
+	var out strings.Builder
+	opened := make(chan string, 1)
+	go func() {
+		link := <-opened
+		code := link[strings.Index(link, "code=")+5:]
+		req := httptest.NewRequest("POST", "/agent-logins/"+code+"/approve", strings.NewReader(`{"project_id":"`+p.ID.String()+`","name":"ci-box"}`))
+		req.Header.Set("X-User-Id", user)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		srv.Routes().ServeHTTP(rec, req)
+		if rec.Code != 204 {
+			t.Errorf("approve: %d %s", rec.Code, rec.Body.String())
+		}
+	}()
+	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	res, err := deviceLogin(tctx, agents.URL, &out, func(link string) error { opened <- link; return nil })
+	if err != nil {
+		t.Fatalf("login: %v\n%s", err, out.String())
+	}
+	if !strings.HasPrefix(res.Token, "osf_") || res.Project.Key != "OL" {
+		t.Fatalf("result: %+v", res)
+	}
+	if !strings.Contains(out.String(), agents.URL+"/connect?code=") {
+		t.Fatalf("link not shown:\n%s", out.String())
+	}
+	// the token works on the agent API
+	c := newClient(config{URL: agents.URL, Token: res.Token})
+	if _, err := c.claim(ctx, "code", clientInfo("")); err != nil && !errors.Is(err, errNothing) && !isStatus(err, 409) {
+		t.Fatalf("claim with new token: %v", err)
+	}
+
+	// MCP without a login tells the agent what the person must do
+	s := &mcpServer{ctx: ctx, notReady: errors.New("not logged in")}
+	if _, err := s.call("claim_next", nil); err == nil || !strings.Contains(err.Error(), "osf login") {
+		t.Fatalf("mcp not logged in: %v", err)
 	}
 }

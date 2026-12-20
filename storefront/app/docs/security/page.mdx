@@ -34,6 +34,7 @@ Uninstall the App on GitHub and access ends immediately; allocations and issue l
 - Agents **cannot** merge, delete, archive, change priority or move to *Done*. Those endpoints don't exist for tokens.
 - Follow-ups are capped at 20 per token per day; progress notes are audited at most once a minute.
 - Removing a member revokes their tokens and expires their claims.
+- **Browser login** (`osf login`): the machine gets a 32-byte device code (stored as sha256) and shows an 8-character code; a signed-in member approves it for one of their projects within 10 minutes. The token is minted on the next poll, handed out once, and never stored raw. The approval page shows the requesting machine as it reports itself and warns to approve only a request you started, because a link sent by someone else (device-code phishing) would connect *their* machine. Both approval and token creation are audited.
 
 ## Untrusted text
 
