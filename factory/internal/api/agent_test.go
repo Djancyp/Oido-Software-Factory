@@ -236,5 +236,34 @@ func TestAgentFlow(t *testing.T) {
 		t.Fatalf("%d claims left after revoke", left)
 	}
 	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "second agent picks up handed-back work")
+
+	// --- follow-ups: land untriaged in the first todo column, never in the queue
+	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"  "}`), 400, "blank follow-up")
+	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"x","priority":"urgent"}`), 400, "agent can't set priority")
+	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"x","from":"00000000-0000-0000-0000-000000000001"}`), 400, "from outside project")
+	must(ag(tok.Token, "POST", "/agent/tasks", `{"title":"x"}`), 401, "revoked token files")
+	var filed struct{ ID, Key string }
+	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"Add retry to webhook","description":"Seen while on t0","from":"`+ids[0]+`"}`), 201, "file", &filed)
+	var ft struct {
+		task
+		Priority string
+		Agent    []struct{ Kind, Agent string } `json:"agent_events"`
+	}
+	must(do(alice, "GET", P+"/tasks/"+filed.Key, ""), 200, "filed task", &ft)
+	if ft.StatusID != b.Statuses[0].ID || ft.Priority != "none" || ft.Actionable != nil || len(ft.Agent) != 1 || ft.Agent[0].Kind != "file" || ft.Agent[0].Agent != "claude-2" {
+		t.Fatalf("filed task: %+v", ft)
+	}
+	var q struct {
+		Tasks []struct{ ID string }
+	}
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready", &q)
+	for _, e := range q.Tasks {
+		if e.ID == filed.ID {
+			t.Fatal("unjudged follow-up is in the ready queue")
+		}
+	}
+	pool.Exec(ctx, `INSERT INTO agent_events (project_id, task_id, token_id, kind, detail)
+		SELECT $1, $2, $3, 'file', '{}' FROM generate_series(1, $4)`, proj.ID, filed.ID, tok2.ID, maxFiledPerDay-1)
+	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"one too many"}`), 429, "daily cap")
 	must(do(alice, "DELETE", P, ""), 204, "delete project cascades")
 }

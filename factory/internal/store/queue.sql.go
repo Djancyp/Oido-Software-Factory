@@ -125,6 +125,20 @@ func (q *Queries) ClaimTask(ctx context.Context, id pgtype.UUID) (ClaimTaskRow, 
 	return i, err
 }
 
+const countTokenFiled = `-- name: CountTokenFiled :one
+
+SELECT count(*) FROM agent_events
+WHERE token_id = $1 AND kind = 'file' AND created_at > now() - interval '24 hours'
+`
+
+// ---------- follow-ups (POST /agent/tasks) ----------
+func (q *Queries) CountTokenFiled(ctx context.Context, tokenID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countTokenFiled, tokenID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAgentToken = `-- name: CreateAgentToken :one
 
 INSERT INTO agent_tokens (project_id, name, hash)
@@ -466,6 +480,22 @@ func (q *Queries) ProjectRepoNames(ctx context.Context, projectID pgtype.UUID) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const projectTask = `-- name: ProjectTask :one
+SELECT id FROM tasks WHERE id = $1 AND project_id = $2
+`
+
+type ProjectTaskParams struct {
+	ID        pgtype.UUID `json:"id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+}
+
+func (q *Queries) ProjectTask(ctx context.Context, arg ProjectTaskParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, projectTask, arg.ID, arg.ProjectID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const queueFacts = `-- name: QueueFacts :many

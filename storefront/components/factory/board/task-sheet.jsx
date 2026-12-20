@@ -447,6 +447,7 @@ const AGENT_EVENT = {
   complete: "finished",
   release: "handed it back",
   expire: "stopped responding; task handed back",
+  file: "filed this task as a follow-up",
 };
 const RELEASE_REASON = { needs_info: "needs more information", blocked: "blocked", failed: "couldn't finish" };
 

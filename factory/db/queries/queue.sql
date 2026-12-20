@@ -130,3 +130,12 @@ WHERE e.task_id = $1 ORDER BY e.created_at DESC LIMIT 10;
 
 -- name: ProjectKeyByID :one
 SELECT key FROM projects WHERE id = $1;
+
+-- ---------- follow-ups (POST /agent/tasks) ----------
+
+-- name: CountTokenFiled :one
+SELECT count(*) FROM agent_events
+WHERE token_id = $1 AND kind = 'file' AND created_at > now() - interval '24 hours';
+
+-- name: ProjectTask :one
+SELECT id FROM tasks WHERE id = $1 AND project_id = $2;

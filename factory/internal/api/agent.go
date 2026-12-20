@@ -115,6 +115,7 @@ func (s *Server) AgentRoutes() http.Handler {
 	mux.Handle("POST /agent/claims/{tid}/heartbeat", s.requireAgent(s.heartbeat))
 	mux.Handle("POST /agent/claims/{tid}/complete", s.requireAgent(s.complete))
 	mux.Handle("POST /agent/claims/{tid}/release", s.requireAgent(s.release))
+	mux.Handle("POST /agent/tasks", s.requireAgent(s.fileTask))
 	return mux
 }
 
@@ -338,6 +339,97 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		}
 		return event(ctx, q, c.ProjectID, tid, c.TokenID, "release", map[string]any{"reason": b.Reason, "note": b.Note})
 	})
+}
+
+// maxFiledPerDay caps follow-ups per token: a looping agent can't flood the
+// board. ponytail: fixed cap; make it per token if one agent needs more.
+const maxFiledPerDay = 20
+
+// fileTask: {title, description?, from?}. A follow-up an agent found while
+// working (from = the task it was on). It lands like a new board task: end
+// of the first todo column, no priority, actionability unjudged, so triage
+// (or a person) must pass it before the ready gate lets any agent claim it.
+func (s *Server) fileTask(w http.ResponseWriter, r *http.Request) {
+	ctx, ag := r.Context(), agentOf(r.Context())
+	var b struct {
+		Title       string      `json:"title"`
+		Description string      `json:"description"`
+		From        pgtype.UUID `json:"from"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	b.Title = strings.TrimSpace(b.Title)
+	switch {
+	case !runeLen(b.Title, 1, 500):
+		badRequest(w, "title must be 1-500 characters")
+		return
+	case utf8.RuneCountInString(b.Description) > 100_000:
+		badRequest(w, "description must be at most 100000 characters")
+		return
+	}
+	var invalid, key string
+	var t store.Task
+	var limited bool
+	err := s.tx(ctx, func(q *store.Queries) error {
+		if _, err := q.LockProjectByID(ctx, ag.ProjectID); err != nil { // serialises the cap check too
+			return err
+		}
+		if n, err := q.CountTokenFiled(ctx, ag.ID); err != nil {
+			return err
+		} else if n >= maxFiledPerDay {
+			limited = true
+			return errRollback
+		}
+		detail := map[string]any{}
+		if b.From.Valid {
+			if _, err := q.ProjectTask(ctx, store.ProjectTaskParams{ID: b.From, ProjectID: ag.ProjectID}); errors.Is(err, pgx.ErrNoRows) {
+				invalid = "from is not a task of this project"
+				return errRollback
+			} else if err != nil {
+				return err
+			}
+			detail["from"] = b.From
+		}
+		status, err := q.FirstStatusFor(ctx, store.FirstStatusForParams{ProjectID: ag.ProjectID, Closed: false})
+		if err != nil {
+			return err
+		}
+		num, err := q.NextTaskNumberByID(ctx, ag.ProjectID)
+		if err != nil {
+			return err
+		}
+		last, err := q.LastTaskPosition(ctx, status)
+		if err != nil {
+			return err
+		}
+		pos, err := board.KeyBetween(last, "")
+		if err != nil {
+			return err
+		}
+		t, err = q.CreateTask(ctx, store.CreateTaskParams{
+			ProjectID: ag.ProjectID, Number: num, StatusID: status, Position: pos,
+			Title: b.Title, Description: b.Description, Priority: store.TaskPriorityNone,
+		})
+		if err != nil {
+			return err
+		}
+		if key, err = q.ProjectKeyByID(ctx, ag.ProjectID); err != nil {
+			return err
+		}
+		return event(ctx, q, ag.ProjectID, t.ID, ag.ID, "file", detail)
+	})
+	switch {
+	case limited:
+		http.Error(w, fmt.Sprintf("this token filed %d tasks in the last 24 hours, the limit", maxFiledPerDay), http.StatusTooManyRequests)
+	case badRequest(w, invalid):
+	case errors.Is(err, pgx.ErrNoRows):
+		http.Error(w, "this project has no open column to file into", http.StatusConflict)
+	case err != nil:
+		s.fail(w, r, err)
+	default:
+		writeJSON(w, http.StatusCreated, map[string]any{"id": t.ID, "key": fmt.Sprintf("%s-%d", key, t.Number)})
+	}
 }
 
 // withClaim runs fn under the project lock while the caller holds a live

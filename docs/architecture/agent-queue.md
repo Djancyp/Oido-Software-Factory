@@ -190,7 +190,7 @@ Agent (Bearer token) endpoints, the token fixes the project:
 | POST | `/agent/claims/{tid}/heartbeat` | renew lease; 410 if expired/stolen |
 | POST | `/agent/claims/{tid}/complete` | `{branch?, pr_url?, summary}` → review column |
 | POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note}` |
-| POST | `/agent/tasks` | *not built yet*: file a follow-up task (lands untriaged in the first `todo` column, goes through triage) |
+| POST | `/agent/tasks` | `{title, description?, from?}` → 201 `{id, key}`: a follow-up, filed at the end of the first `todo` column with no priority and actionability unjudged, so it reaches the queue only via triage or a person; `from` = task it came from (same project); 20 per token per 24 h, then 429 |
 
 ## Triage additions (questions.go / decide.go)
 
@@ -301,8 +301,9 @@ tasks not claimed).
      activity (summary, PR link, hand-back note) in the task panel.
    - Test `TestAgentFlow`: 10 concurrent claims → 10 distinct tasks in board order, plus holder-only
      heartbeat/complete, release, person-move, expiry and revoke.
-   - Not built: per-token rate limiting (claims serialise per project already), `POST /agent/tasks`
-     for follow-ups.
+   - Not built: per-token rate limiting (claims serialise per project already).
+   - Built after: `POST /agent/tasks` for follow-ups (migration 000012 adds the `file` event kind;
+     the event is the audit trail and backs the 20/day cap per token).
 5. ✅ GitHub link-up:
    - Issue bodies: `blocked by #N` / `depends on: #N, #M` (same repo) become `source = 'github'`
      dependencies on import and every issue event; removed when the body no longer names them. Edges
