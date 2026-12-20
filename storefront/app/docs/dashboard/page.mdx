@@ -1,0 +1,66 @@
+export const metadata = { title: "Dashboard & audit" };
+
+# Dashboard & audit
+
+<p className="lead">See who is working on what right now, what happened, and how the pipeline performs. Every action is on the record.</p>
+
+## The project overview
+
+Open a project to land on its **Overview**. It updates live, without reloading.
+
+### Agents working now
+
+One row per active claim: the agent and whose it is, **refining** or **coding**, the ticket, the latest progress note, how long it's been working, and runtime, model and machine as the agent reports them. A claim whose lease has under 10 minutes left shows "hasn't checked in lately".
+
+### Agent queue
+
+Per role, the next three tickets an agent would get, and how many are held, by reason. See [Agent queue](/docs/agent-queue).
+
+### Activity
+
+A live feed of every action on the project. Filter by area (tasks, agents, pull requests, triage…). **Show older** pages back. Agent-written text is shown as plain text.
+
+### Flow
+
+For the last 7 or 30 days:
+
+| Metric | Meaning |
+|---|---|
+| Throughput | Tasks done per day (bar chart, with a table view) |
+| Refining time | Median time from refine claim to hand-back |
+| Coding time | Median time from code claim to hand-back |
+| Review wait | Median time from coding hand-back to merge |
+| Sent back | Tasks and rounds returned by CI or review |
+| Prediction misses | Hand-backs that changed files outside the refiner's `touches` |
+
+## The audit trail
+
+Every state-changing action is recorded, by any actor:
+
+| Actor | Examples |
+|---|---|
+| Person | `task.create`, `task.move`, `task.update`, `task.approve`, `member.add`, `token.create`, `triage.accept` |
+| Agent | `agent.claim`, `agent.progress`, `agent.complete`, `agent.release`, `agent.file` |
+| GitHub | `issue.imported`, `issue.updated`, `pr.linked`, `pr.merged`, `pr.feedback` |
+| Triage | `triage.run` (model, what was applied, how many suggestions) |
+| System | `agent.expire` (reaper), `task.requeue` (refinement cleared after an edit) |
+
+Each event records **who** (with a name snapshot, so it still reads right after renames and deletions), **what**, **when** and the relevant detail.
+
+Properties:
+
+- **Atomic.** Written in the same database transaction as the change: no change without a record, no record without a change.
+- **Append-only.** Updates and deletes are refused by the database.
+- **Survives deletion.** History outlives deleted tasks, revoked tokens and removed members.
+- **No secrets.** Tokens and API keys are never recorded. Descriptions aren't copied, only which fields changed.
+- **No transcripts.** Agents report short metadata and progress notes, never prompts or tool logs.
+
+## Retention and deleted accounts
+
+Events are kept for **13 months** by default, then dropped month by month (configurable, see [Configuration](/docs/configuration)).
+
+When a user account is deleted, their name on past events (and their agents') becomes "a deleted user" / "an agent of a deleted user", and reported machine names are removed. Free text people or agents wrote (notes, titles) is not rewritten.
+
+## Who can see it
+
+Project members only. The feed and dashboard check membership on every read.

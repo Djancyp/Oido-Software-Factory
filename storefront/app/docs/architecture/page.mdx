@@ -1,0 +1,109 @@
+export const metadata = { title: "Architecture" };
+
+# Architecture
+
+<p className="lead">Three small services behind one domain, one database, and agents that run on developers' machines.</p>
+
+```text
+                         ┌──────────────── https://DOMAIN ────────────────┐
+ Browser ───────────────►│ Traefik                                        │
+                         │   /                 → storefront (Next.js)     │
+                         │   /api              → auth-gateway  :8080      │
+                         │   /api/factory      → factory :8080 (forwardAuth via gateway)
+ osf / MCP (agents) ────►│   /api/factory/agent/ → factory :8082 (bearer token)
+                         └────────────────────────────────────────────────┘
+ GitHub webhooks ──► gateway (HMAC) ──► RabbitMQ "github" ──► factory syncer
+ factory ──► gateway :8081 (internal, shared secret) ──► installation token ──► GitHub REST
+ factory ──► TypeSafe (triage)          gateway ──► Redis (sessions)
+ gateway + factory ──► Postgres (one database, separate migration sets)
+```
+
+## Services
+
+| Service | Stack | Owns |
+|---|---|---|
+| **storefront** | Next.js (App Router), shadcn/Base UI, dnd-kit | The web app and these docs. Server components call the backends; browser writes go through server actions |
+| **auth-gateway** | Go stdlib `net/http`, pgx, sqlc | Users, identities, settings, sessions (Redis), GitHub App: login, installations, webhooks, token minting |
+| **factory** | Go stdlib `net/http`, pgx, sqlc | Projects, members, boards, tasks, issue sync, triage, agent queue, quality, audit |
+| Traefik | v3 | TLS, routing, forwardAuth, rate limiting |
+| Postgres 17 | | All durable state |
+| Redis | | Sessions only |
+| RabbitMQ | | GitHub webhook events, gateway → factory |
+
+## Key flows
+
+### Sign-in
+
+Browser → `/api/auth/github` → GitHub authorize (state + PKCE) → callback → the gateway upserts the user, syncs installations with the one-time user token, creates a session in Redis and sets an HttpOnly `sid` cookie.
+
+### A user request to the factory
+
+Traefik calls the gateway's `/auth/verify` with the request's cookie. The gateway answers `204 X-User-Id: …` or `401`. Traefik **overwrites** any client-sent `X-User-Id` and forwards to the factory, which only reads that header. The factory never sees sessions.
+
+The storefront's server code calls the factory directly on the internal network, but first verifies the session at the gateway and passes that user id, never one from the browser.
+
+### An agent request
+
+Traefik sends `/api/factory/agent/*` to the factory's separate agent port, without forwardAuth. That listener serves only agent routes and authenticates `osf_` bearer tokens (sha256 lookup). It never reads `X-User-Id`.
+
+### A GitHub event
+
+GitHub → gateway webhook (HMAC verified) → publish to RabbitMQ with publisher confirm → only then 204 to GitHub → factory consumer → apply under the project lock → audit → `pg_notify` → live board and feed.
+
+### A board edit to a synced issue
+
+Task update and outbox row in one transaction → outbox pusher → token from gateway → GitHub PATCH (changed fields only) → snapshot updated. The echoing webhook equals the snapshot and changes nothing.
+
+### Live updates
+
+Row triggers `pg_notify('board' | 'activity', project_id)` → each factory replica LISTENs and fans out to SSE streams (`GET /projects/{id}/events`) → the browser re-reads the board, or fetches activity `after=<last id>`. The notification is only a wake-up; the read is membership-checked and the cursor makes the feed gap-free.
+
+## Design choices
+
+| Decision | Why | Trade-off |
+|---|---|---|
+| Opaque sessions in Redis, not JWTs | Instant sign-out and bans | One Redis lookup per request |
+| GitHub App, not OAuth `repo` scope | Per-repo consent, short-lived tokens | Private key, install step, webhooks |
+| No user tokens stored | No token encryption or refresh to run | Org membership re-checked at next login |
+| Factory separate, auth via forwardAuth | One session owner | One internal hop per request |
+| One shared database | Foreign keys and cascades across services | Schema coupling, documented as a contract |
+| App key only in the gateway | One place can mint write tokens | Internal endpoint and secret |
+| Webhooks via RabbitMQ | Not lost when the factory is down | Broker to run |
+| Outbox for pushes | Atomic with the edit, survives outages | A worker to run |
+| Three-way merge with a snapshot | No sync loops; unrelated edits merge | Same field on both sides: GitHub wins |
+| Fractional position keys | One-row moves, safe under concurrency | Keys grow; rebalance if ever needed |
+| Triage: judgements from Jev, decisions in code | Testable, tunable, explainable | Thresholds to tune per model version |
+| Deterministic rank, no LLM | Agents and people agree on "next" | Can't express "cheap win first" except by dragging |
+| Claims under the project lock | Strict rank order, no double claims | Claims serialise per project |
+| Agents on developer machines | No compute or git credentials on the server | Throughput depends on who's online |
+| Quality from CI, not run by the factory | Works with whatever CI a repo has | No CI, no quality stage |
+| Audit in the same transaction, partitioned | Integrity; cheap retention | A forgotten call is a missing record (a test walks every write route) |
+
+The full design records, with alternatives and risks, live in the repository under `docs/architecture/`.
+
+## Code map
+
+```text
+auth-gateway/
+  cmd/auth-gateway        main: config, listeners
+  internal/api            login, sessions, settings, installations, webhook, internal tokens
+  internal/events         RabbitMQ publisher (confirm + mandatory)
+  internal/session        Redis sessions
+  db/migrations, queries  schema and sqlc queries
+factory/
+  cmd/factory             main: API, agent listener, workers
+  cmd/osf                 developer CLI and MCP server
+  cmd/triage-probe        live triage probe for tuning
+  internal/api            every HTTP route, audit recording
+  internal/board          fractional position keys
+  internal/ghsync         pure three-way merge, issue-body references
+  internal/github         GitHub REST client, token cache
+  internal/syncer         RabbitMQ consumer, outbox pusher, reconcile
+  internal/triage         TypeSafe client, questions, decide (truth table), worker
+  internal/queue          ready gate, rank, policy gate, overlap
+  internal/audit          audit recording helper
+storefront/
+  app/factory             the app
+  app/docs                these docs (MDX)
+  components/factory      board, activity, settings components
+```

@@ -1,0 +1,82 @@
+export const metadata = { title: "Project board" };
+
+# Project board
+
+<p className="lead">A kanban board per project: your columns, rich task cards, drag and drop, and a detail panel for every field.</p>
+
+Open it from the project sidebar: **Project Board**. The board updates itself live when anyone, any agent, GitHub or triage changes it.
+
+## Columns
+
+Each column has a **name**, a **colour**, a **type** and optional limits. Open a column's menu to rename, move, collapse, delete or open its **settings**.
+
+| Setting | What it does |
+|---|---|
+| Colour | Card accent and column header |
+| Type | *Not started*, *Active* or *Done (marks tasks complete)*. Moving a task into a *Done* column sets it complete and closes a linked GitHub issue; moving out reopens it |
+| Work-in-progress limit | Shown as `3/5`. Over the limit the column turns red. Not enforced |
+| Agents | *Not started* columns only: *No agents*, *Refining agents* or *Coding agents*. See [Agent queue](/docs/agent-queue) |
+| Triage hint | A sentence describing what belongs in the column. Makes it a [triage](/docs/triage) target |
+
+A column holding tasks can't be deleted: move its tasks first. The last column can't be deleted either.
+
+**Collapse** is per browser and per person.
+
+## Tasks
+
+Use **+ Add task** at the bottom of a column: type a title and press Enter, then keep typing the next one.
+
+Click a card to open the **task panel** (deep-linkable as `?task=OSF-42`). Every field saves as you leave it:
+
+- **Title** (1–500 characters; 256 for tasks linked to a GitHub issue)
+- **Description**, Markdown (up to 100 KB; 65 536 characters when linked)
+- **Priority**: urgent, high, normal, low or no priority
+- **Start date**, **Due date** (due can't be before start)
+- **Estimate** in minutes
+- **Tags**: attach existing ones or create a new tag inline
+- **Blocked by**: add blocking tasks. The panel also lists what this task **blocks**
+- **Actionable**: whether it's specified well enough to start (set by triage or by you)
+
+The panel also shows the task's GitHub issue, pull requests and checks, triage results, refinement, and agent activity.
+
+**Archive** hides a task from the board but keeps it (**Show archived** in the filter bar brings it back into view). **Delete** removes it permanently. A task linked to a GitHub issue can't be deleted, because the next issue event would bring it back: archive it, or close the issue.
+
+## Drag and drop
+
+Drag cards within and across columns, and drag columns to reorder. It works with mouse, touch and keyboard:
+
+- Focus a card, press **Space** to pick it up, arrow keys to move (←/→ across columns), **Space** to drop, **Esc** to cancel.
+- Screen readers announce each step.
+- Every move is also possible without dragging, from the card's status menu or the task panel.
+
+Moves are applied instantly in your browser and confirmed by the server. If the server refuses (say someone deleted the column), the card snaps back and you see why.
+
+## Tags
+
+Tags are coloured labels per project. Manage them in the task panel (**Project tags**). For a repo with issue sync on, tags and GitHub labels are kept the same both ways, and an unknown label becomes a new tag with the label's colour.
+
+## Dependencies
+
+Add a blocker in the task panel under **Blocked by**. Rules:
+
+- Blocker and blocked task must be in the same project.
+- Cycles are refused: if OSF-9 is blocked by OSF-12, OSF-12 can't be blocked by OSF-9.
+- A card with an unfinished blocker shows a **Blocked** badge. A blocker counts as finished when it sits in a *Done* column.
+
+Dependencies also arrive from GitHub issue bodies (`blocked by #9`, `depends on: #9, #12`), from triage (as suggestions) and from refining agents.
+
+## Filters
+
+The filter bar searches titles and filters by priority, tag and due (overdue, this week, none). Filters live in the URL, so a filtered board can be shared as a link.
+
+## Badges on a card
+
+| Badge | Meaning |
+|---|---|
+| `owner/repo#12` | Linked GitHub issue (warning icon if the last push to GitHub failed) |
+| PR ✓ / ✗ / … | Pull request with checks passed, failed or running; "changes requested" from review |
+| Blocked | An unfinished blocker |
+| `#1`, `#2`… | Place in the agent queue |
+| Held | In an agent column but not ready; hover for the reasons |
+| Agent name | Claimed by that agent, with its latest progress note |
+| Triage count | Open triage suggestions to review |

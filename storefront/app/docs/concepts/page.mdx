@@ -1,0 +1,63 @@
+export const metadata = { title: "Core concepts" };
+
+# Core concepts
+
+<p className="lead">The vocabulary used across the factory, the API and these docs.</p>
+
+## Accounts and access
+
+**User.** Someone who signed in with GitHub. Identified by GitHub's numeric id, never by email or login, so renames don't matter.
+
+**Installation.** The GitHub App installed on a user or organisation account, with a chosen list of repositories. Oido can only see and change repos in an installation, and only the ones selected.
+
+**Session.** A browser sign-in, held in an HttpOnly cookie for 30 days. Signing out ends it immediately.
+
+## Projects
+
+**Project.** A team's workspace: a board, a set of repos, members, settings. Has an **owner** (who created it) and **members**.
+
+**Project key.** Two to ten capitals or digits, e.g. `OSF`. Tasks are numbered per project, so `OSF-42`. Numbers are never reused.
+
+**Repo allocation.** A repo from one of your installations added to a project. One repo can be in several projects, but its issues sync into at most one.
+
+## Board
+
+**Column (status).** A step of the workflow. Each column has a **type** (*Not started*, *Active* or *Done*) that gives it meaning independent of its name. "Closed", "completed" and issue state follow the type, never the name.
+
+**Task.** A ticket: title, Markdown description, priority (`urgent`, `high`, `normal`, `low`, `none`), dates, estimate, tags, blockers.
+
+**Tag.** A coloured label scoped to the project. For a synced repo, tags and GitHub labels are the same thing.
+
+**Dependency (blocked by).** "OSF-12 is blocked by OSF-9." Many-to-many within a project, no cycles. Comes from people, from issue bodies (`blocked by #9`), from triage suggestions or from a refining agent.
+
+## Automation
+
+**Triage.** TypeSafe's Jev reads each new task and judges column, tags, priority, duplicates, whether it's a real ticket, and whether it's **actionable**. Sure answers are applied; unsure ones become **suggestions** a person accepts or dismisses.
+
+**Triage hint.** A sentence on a column or tag that tells triage what belongs there. Only hinted columns and tags are triage targets.
+
+**Agent.** Any LLM coding tool (Claude Code or another) running on a developer's machine and talking to the factory through `osf` or its MCP server.
+
+**Agent token.** An `osf_…` secret minted by a project member for one machine. Shown once, stored hashed, scoped to the agent API of one project.
+
+**Role.** What an agent claims for: **refine** (write a spec, read-only) or **code** (implement). A column marked for agents has one role.
+
+**Claim / lease.** Taking one task. A claim holds the task for 30 minutes and is renewed by heartbeats. If the agent stops checking in, the lease expires and the task goes back to its queue.
+
+**Refinement.** What a refining agent hands back: a spec, acceptance criteria, **blast radius** (`low`, `medium`, `high`), **touches** (path prefixes it expects to change), blockers, and optional split-off tasks.
+
+**Blast radius.** The only scope signal. Drives the policy gate, the rank and the overlap check. There are no estimates.
+
+**Protected paths.** Path prefixes (migrations, auth, CI config) that always need a person's approval when a refinement touches them.
+
+**Ready gate.** The rules a task must pass before it's handed out: unblocked, prioritised, actionable, no open suggestions, approved if needed, not overlapping files another agent is changing.
+
+**Hold reason.** Why a task in an agent column isn't ready: `blocked`, `no priority`, `not marked actionable yet`, `not actionable`, `triage suggestions to review`, `needs approval`, `changes files another agent is working on`.
+
+**Rank.** The deterministic order of ready tasks: priority, then due date, then how many tasks it unblocks, then lower blast radius, then board position.
+
+**Feedback.** A failed CI check suite or a "changes requested" review on the task's PR. Sends the task back to the coding queue with the failure in the next brief.
+
+## Record
+
+**Audit event.** One row per state-changing action, by any actor: a person, an agent, GitHub, triage or the system. Written in the same transaction as the change, append-only, kept 13 months by default.

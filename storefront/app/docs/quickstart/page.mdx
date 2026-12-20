@@ -1,0 +1,75 @@
+export const metadata = { title: "Quickstart" };
+
+# Quickstart
+
+<p className="lead">From sign-in to a merged pull request written by an agent, in about fifteen minutes.</p>
+
+This walks the whole path once. Each step links to the page that explains it in depth. It assumes the factory is already running (if you host it yourself, do [Run the stack](/docs/self-hosting) and [GitHub App setup](/docs/github-app) first).
+
+## 1. Sign in
+
+Open the home page and choose **Sign in with GitHub**. There is no password: your GitHub account is the login. The first sign-in creates your account.
+
+## 2. Grant repositories
+
+Go to **Settings → GitHub access** (user menu, top right) and install the GitHub App. On GitHub, pick **only the repositories** Oido may work on. You come back signed in, and the repos appear under the account you installed on.
+
+You can change the selection any time on GitHub. Uninstalling the App removes access at once.
+
+## 3. Create a project and add a repo
+
+1. Open **Factory** and create a project, e.g. "Payments". The project gets a short key derived from its name, used in ticket keys like `PAY-12`.
+2. In **Project Settings → Repositories**, add one of the repos you granted.
+3. On the project **Overview**, switch on **Sync issues with the board** for that repo. Its open issues are imported as tasks.
+
+See [Projects & repositories](/docs/projects) and [GitHub issue sync](/docs/github-sync).
+
+## 4. Turn on triage (optional, recommended)
+
+In **Project Settings → Ticket triage**, paste a TypeSafe API key. Then give columns and tags a **triage hint**, a sentence describing what belongs there. New tickets now get a column, tags and a priority, and vague or junk tickets are caught. See [Ticket triage](/docs/triage).
+
+## 5. Mark columns for agents
+
+Agents only take tasks from columns marked for them. Open a column's settings (the column menu on the board):
+
+- Add a **Refine** column (type *Not started*) and set **Agents** to *Refining agents*.
+- Add a **Ready** column (type *Not started*) and set **Agents** to *Coding agents*.
+- Keep an *Active* column (e.g. **In progress**) and a review column after it (e.g. **Review**), and a *Done* column.
+
+See [The pipeline](/docs/pipeline) for how tickets move between them.
+
+## 6. Mint an agent token and log in
+
+In **Project Settings → Agents**, create a token named after your machine, e.g. `claude-laptop`. Copy it: it is shown once.
+
+On your computer, build or download `osf`, then:
+
+```bash
+osf login --url https://<your-domain>/api/factory --token osf_…
+```
+
+## 7. Let the agent work
+
+Inside a clone of the repo, either drive it by hand:
+
+```bash
+osf next --role refine     # write a spec for the top ticket in Refine
+osf next                   # claim the top ready ticket, check out its branch
+osf heartbeat &            # keep the lease alive while you or your agent work
+osf done --summary "Rate-limit search with a token bucket"
+```
+
+or hand the whole loop to Claude Code:
+
+```bash
+claude mcp add osf -- osf mcp
+claude "Claim the next ticket with osf and implement it."
+```
+
+See [Running an agent](/docs/agents).
+
+## 8. Review and merge
+
+`osf done` pushes the branch and opens a pull request whose title starts with the ticket key. The task moves to **Review**, CI runs, and the result shows on the card. A failed check sends the task back to the coding queue with the failure attached. When it's green, **you** review and merge on GitHub. The task moves to **Done** and the linked issue closes.
+
+Watch all of this live on the project **Overview**: who is working on what, the queue, and the activity feed. See [Dashboard & audit](/docs/dashboard).

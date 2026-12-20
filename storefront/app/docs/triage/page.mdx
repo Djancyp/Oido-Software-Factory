@@ -1,0 +1,67 @@
+export const metadata = { title: "Ticket triage" };
+
+# Ticket triage
+
+<p className="lead">New tickets get sorted automatically: a column, tags, a priority, duplicate and junk detection, and a judgement on whether they're ready to work.</p>
+
+Triage uses [TypeSafe](https://typesafe.ai)'s **Jev** model (pinned to `jev-1.16.0`). It asks atomic questions about each ticket; the decisions are plain code with fixed thresholds, so outcomes are predictable and testable.
+
+## Setting it up
+
+Owner only, in **Project Settings → Ticket triage**:
+
+1. Paste your **TypeSafe API key** and save. It is checked against TypeSafe, sealed with AES-256-GCM and never shown again or sent anywhere except TypeSafe. **Remove key** turns triage off.
+2. Give columns a **triage hint**, e.g. *Bugs: something that used to work is broken*. Only hinted *Not started* and *Active* columns are options. *Done* columns never are (moving there would close the issue).
+3. Give tags a hint too, e.g. *frontend: changes to the web UI*.
+4. Optionally switch off **Apply sure changes without approval**. Then every change is a suggestion for a person.
+
+Priority, duplicate, junk and actionable detection work without any hints.
+
+If the server shows "Triage isn't set up on this server", the operator hasn't configured `TRIAGE_KEY_FILE`. See [Configuration](/docs/configuration).
+
+## When it runs
+
+- On **every new task**, including imported GitHub issues and agent follow-ups.
+- **Triage now / Triage again** in the task panel.
+- **Triage untriaged tasks** in settings, or **Triage untriaged** on the board (open tasks never triaged, up to 500 per click).
+- The column menu's triage button re-runs every open task in that column (up to 500).
+- When a ticket marked *not actionable* gets its title or description edited.
+
+Each run costs one TypeSafe request.
+
+## What it decides
+
+| Field | Applied automatically when | Suggested when | Never |
+|---|---|---|---|
+| Not a ticket ("test", "asdf") | Very sure and not linked to an issue → archived | Fairly unsure | Deleted (archive is undoable) |
+| Duplicate | ≥ 90% sure and not linked to an issue → archived | ≥ 60% | Archived when linked to a GitHub issue (only flagged) |
+| Column | Task is in a *Not started* column, the choice is ≥ 80% and fits a hint | ≥ 50% | Moving a started task, or into *Done* |
+| Tags | ≥ 80% | ≥ 50% | Removing a tag |
+| Priority | Priority is *none* and the ticket is concrete | Less sure | Overriding a priority someone set; prioritising a placeholder |
+| Actionable | Clearly yes (≥ 80%) or clearly no (≤ 20%) | In between | Overriding a person's value |
+| Dependency | Never | ≥ 70% that another ticket must finish first | Accepting a cycle |
+
+Vague tickets such as "Slow" are kept and marked **not actionable**, so they wait for detail instead of reaching an agent.
+
+## Fill blanks only
+
+Triage never fights people:
+
+- It sets priority only while it's *none*.
+- It moves a task only while it sits in a *Not started* column.
+- It adds tags and never removes them. For synced repos, tags are labels, so imported labels are never touched.
+- A suggestion you **dismiss** is never made again for that task.
+
+## Reviewing a run
+
+The task panel's triage section shows:
+
+- **Changes triage made**, with **Undo**. Undo reverts each field only if nobody has changed it since.
+- **Triage suggestions**, each with **Accept** and **Dismiss**.
+- Errors. TypeSafe failures retry with backoff; after 8 attempts, or on a rejected key, the job gives up and shows why.
+
+Cards with open suggestions show a count badge, and an open suggestion holds a task back from the agent queue until someone decides.
+
+## Privacy
+
+What goes to TypeSafe: the ticket's title and description (up to 8 000 characters), where it came from, the hinted column and tag descriptions, and the titles and descriptions of up to 10 similar tickets in the same project (duplicate candidates). Nothing goes anywhere until the owner saves a key. Every request and response is stored with the run, for audit.

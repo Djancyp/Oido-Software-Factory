@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDownIcon, LogOutIcon, SettingsIcon, UserIcon } from "lucide-react";
+import { BookOpenIcon, ChevronDownIcon, LogOutIcon, SettingsIcon, UserIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
@@ -51,6 +51,10 @@ export function UserMenu({ me }) {
         <DropdownMenuItem render={<Link href="/factory/settings" />}>
           <SettingsIcon />
           Settings
+        </DropdownMenuItem>
+        <DropdownMenuItem render={<Link href="/docs" />}>
+          <BookOpenIcon />
+          Docs
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem disabled={pending} onClick={signOut}>

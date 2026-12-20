@@ -1,0 +1,88 @@
+export const metadata = { title: "Configuration" };
+
+# Configuration
+
+<p className="lead">Every environment variable and secret file, per service.</p>
+
+## `.env` (compose)
+
+| Variable | Example | Purpose |
+|---|---|---|
+| `PROJECT_NAME` | `oido` | Compose project name |
+| `DOMAIN` | `oido.localhost` | Public host. Traefik routes `/` to the web app, `/api` to the gateway, `/api/factory` to the factory |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | | Database |
+| `REDIS_PASSWORD` | | Sessions store |
+| `RABBITMQ_USER`, `RABBITMQ_PASSWORD` | | Webhook event broker |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | | The App's OAuth credentials (sign-in) |
+| `GITHUB_APP_ID` | | Empty = login only, no repo access |
+| `GITHUB_APP_SLUG` | | For the install link |
+| `GITHUB_WEBHOOK_SECRET` | | HMAC secret for webhooks |
+
+## Secret files (`./secrets/`, mounted read-only at `/run/secrets/`)
+
+| File | Who mounts it | Create with |
+|---|---|---|
+| `github-app.pem` | gateway only | GitHub App page → Generate a private key |
+| `internal.token` | gateway, factory | `openssl rand -hex 32` (≥ 32 characters) |
+| `triage.key` | factory only | `openssl rand -hex 32` |
+
+Create them with `umask 077`.
+
+## auth-gateway
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `8080` | Public API (behind Traefik) |
+| `INTERNAL_PORT` | `8081` | Internal API: installation tokens for the factory. No Traefik route |
+| `DATABASE_URL` | | Postgres |
+| `REDIS_URL` | | Sessions |
+| `AMQP_URL` | | Publishes GitHub webhook events. Needed with the App |
+| `PUBLIC_URL` | | `https://$DOMAIN`. Builds the OAuth callback and allowed origin |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | | Sign-in |
+| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_APP_PRIVATE_KEY_FILE` | | Repo access. All required once `GITHUB_APP_ID` is set |
+| `INTERNAL_TOKEN_FILE` | | Shared secret for the internal API. Unset = internal API off (no issue sync) |
+| `DEV_TUNNEL_METRICS_URL` | | **Dev only.** Keeps the App's webhook URL on the cloudflared tunnel |
+
+## factory
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `8080` | User API (behind Traefik forwardAuth) |
+| `AGENT_PORT` | `8082` | Agent API (bearer tokens only, no session routes) |
+| `DATABASE_URL` | | Postgres (same database as the gateway) |
+| `AMQP_URL` | | Consumes GitHub events (issue sync, PRs, checks) |
+| `GATEWAY_INTERNAL_URL` | | `http://auth-gateway:8081` |
+| `INTERNAL_TOKEN_FILE` | | Shared secret for the gateway's internal API |
+| `GITHUB_API_URL` | `https://api.github.com` | GitHub REST base (GitHub Enterprise: your API URL) |
+| `TRIAGE_KEY_FILE` | | Master key sealing projects' TypeSafe keys. Unset = triage unavailable |
+| `TYPESAFE_API_URL` | `https://api.typesafe.ai` | TypeSafe base URL |
+| `AUDIT_RETENTION_MONTHS` | `13` | Drop audit partitions older than this. `0` keeps everything |
+
+Issue sync needs `AMQP_URL`, `GATEWAY_INTERNAL_URL` and `INTERNAL_TOKEN_FILE` together.
+
+## storefront
+
+| Variable | Purpose |
+|---|---|
+| `API_URL` | Gateway, server-side (`http://auth-gateway:8080`) |
+| `FACTORY_URL` | Factory, server-side (`http://factory:8080`), always called with a gateway-verified user id |
+| `NEXT_PUBLIC_API_URL` | Gateway, from the browser (`https://$DOMAIN/api`) |
+| `DOMAIN` | Allowed dev origin for `next dev` |
+
+## Traefik
+
+- `docker/traefik/dynamic.yml`: dev TLS certificate and a per-IP rate limit (100 requests/s average, burst 200) on every request. Behind a CDN or proxy, set the IP strategy depth, or every client shares one bucket.
+- Router labels in `docker-compose.dev.yml`: `/api/factory/agent/` goes to the factory's agent port **without** forwardAuth; `/api/factory` goes through forwardAuth; `/api` to the gateway; `/` to the web app. Longer rules win.
+
+## Fixed values worth knowing
+
+| Value | Setting |
+|---|---|
+| Session lifetime | 30 days, refreshed when under half left |
+| Agent lease | 30 minutes; heartbeat every 10 |
+| Reaper | every 30 seconds |
+| Follow-ups per token | 20 per 24 hours |
+| Feedback rounds before a person | 3 |
+| Bulk triage | 500 tasks per click |
+| Board size | 5 000 open tasks per project |
+| Issue reconcile | every 6 hours |

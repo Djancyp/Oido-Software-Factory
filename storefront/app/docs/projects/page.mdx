@@ -1,0 +1,64 @@
+export const metadata = { title: "Projects & repositories" };
+
+# Projects & repositories
+
+<p className="lead">A project is the workspace for one team's work: a board, its repositories and its people.</p>
+
+## Granting repositories to Oido
+
+Oido uses a **GitHub App**, not a broad OAuth scope. You decide exactly which repos it can touch.
+
+1. Open **Settings** from the user menu. The **GitHub access** section lists every account where the App is installed and how many repos each grants.
+2. Choose **Install the GitHub App** (or **Manage access on GitHub**). On GitHub, pick an account or organisation and select repositories.
+3. GitHub sends you back to Oido, which signs you in again and re-reads your installations. The new repos appear at once.
+
+Org installs need an org admin, as with any GitHub App. Suspending or uninstalling the App on GitHub removes access straight away, and repo allocations that depended on it disappear.
+
+## Creating a project
+
+In **Factory**, use **New project** and enter a name (1–100 characters, unique among your projects). The project gets:
+
+- A **key** derived from the initials of its name (e.g. "Oido Software Factory" → `OSF`), used for task keys.
+- Four starter columns: **To do**, **In progress**, **Review**, **Done**.
+- You as **owner** and first member.
+
+Renaming is available through the API (`PATCH /projects/{id}`). Deleting a project (Project Settings, owner only) removes its board and settings; its audit history stays until retention removes it.
+
+## Adding repositories
+
+**Project Settings → Repositories → Add a repository** lists repos from your installations. Pick one to allocate it.
+
+- You can only add repos that an installation you can use has granted. The database itself enforces this.
+- The same repo can be in several projects.
+- Removing a repo from the project, or from the installation on GitHub, removes the allocation. Tasks stay; their issue links are removed.
+
+## The project overview
+
+The project landing page (**Overview**) shows:
+
+| Card | What it shows |
+|---|---|
+| Agents working now | Every active claim: agent and person, refining or coding, the ticket, latest progress note, time working, runtime and model as reported |
+| Agent queue | Per role, the next three tickets and how many are held, by reason |
+| Activity | Live feed of everything that happens on the project |
+| Flow | Throughput and time per stage over 7 or 30 days |
+| Tasks by column, Open tasks by priority, Due next | Board stats |
+| Repositories | Each repo, with the issue-sync switch, **Resync** and any sync error |
+
+See [Dashboard & audit](/docs/dashboard) for the live parts.
+
+## Owner vs member
+
+| Action | Owner | Member |
+|---|---|---|
+| Board: tasks, columns, tags, dependencies | ✓ | ✓ |
+| Triage: re-run, accept, dismiss, undo | ✓ | ✓ |
+| Approve held tasks | ✓ | ✓ |
+| Own agent tokens | ✓ | ✓ |
+| Rename or delete the project | ✓ | |
+| Repositories and issue sync on/off | ✓ | |
+| Triage key and auto-apply | ✓ | |
+| Protected paths | ✓ | |
+| Add members, revoke others' tokens | ✓ | |
+
+See [Teams & members](/docs/teams).

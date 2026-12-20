@@ -1,0 +1,71 @@
+export const metadata = { title: "GitHub issue sync" };
+
+# GitHub issue sync
+
+<p className="lead">A project's board and its repos' GitHub issues stay in step, both ways.</p>
+
+## Turning it on
+
+On the project **Overview**, under **Repositories**, switch on **Sync issues with the board** for a repo (owner only).
+
+- The repo's **open** issues are imported as tasks at the end of the first *Not started* column. Closed issues appear only when reopened.
+- From then on, issue events arrive through the GitHub webhook within seconds.
+- A full reconcile runs every 6 hours, and on demand with **Resync**, catching anything a missed webhook dropped.
+- A repo syncs into **one project at most**. Turning it on in a second project fails with "synced with another project".
+
+Switching sync off stops it. Linked tasks become plain local tasks.
+
+## What syncs
+
+| Task | Issue | Direction |
+|---|---|---|
+| Title | Title | Both |
+| Description | Body | Both |
+| Tags | Labels, by name | Both. Unknown labels become new tags |
+| In a *Done* column / not | Closed / open | Both. Closing moves the task to the first *Done* column; reopening to the first *Not started* column |
+| Priority, dates, estimate, position, archived | — | Board only |
+
+Moves between non-done columns stay on the board. Pull requests are ignored as issues (they are linked separately, below).
+
+## Board → GitHub
+
+A task you create on the board stays local until you choose **Create issue in…** in its task panel (repos syncing into this project). After that, edits to synced fields are pushed to GitHub.
+
+Pushes go through an outbox in the database, written in the same transaction as your edit. If GitHub is down, the edit isn't lost: the push retries with backoff until it succeeds, and the card shows a warning with the error meanwhile.
+
+Changes on GitHub are made by the App, so they show as `<app>[bot]`. Issues created from the board end with "Created from Oido board by @you".
+
+## Conflicts
+
+Each link keeps a snapshot of the last values both sides agreed on. When an event arrives, only fields that changed relative to the snapshot are applied, so:
+
+- Your pending title change survives an unrelated label edit on GitHub.
+- Label edits on both sides merge as sets.
+- If the **same field** changes on both sides before a sync, **the last change on GitHub wins**.
+- Your own pushes echoing back as webhooks change nothing.
+
+## Issue lifecycle
+
+| On GitHub | On the board |
+|---|---|
+| Issue opened | New task at the end of the first *Not started* column (then triage runs) |
+| Edited, labelled, closed, reopened | Applied as above |
+| Deleted | Task deleted |
+| Transferred to another repo | Link removed, task kept |
+| Repo removed from the installation, or App uninstalled | Links removed, tasks kept |
+
+## Dependencies from issue bodies
+
+Write `blocked by #9` or `depends on: #9, #12` in an issue body (same repo). The factory turns these into dependencies on import and on every edit, and removes them when the line goes. Dependencies added by people or triage are never touched. A line that would create a cycle is skipped.
+
+## Pull request links
+
+A PR whose **title or branch** contains a task key (e.g. `OSF-42`) is linked to that task, in every project that has the repo. Agents get a suggested branch such as `osf-42-fix-login` so their PRs link themselves.
+
+- Open, closed and merged state shows as a badge on the card and a list in the panel.
+- **Merged** moves the task to the first *Done* column, which closes a linked issue.
+- CI checks and reviews on the PR feed the [quality stage](/docs/quality).
+
+## Permissions needed
+
+The GitHub App needs **Issues: Read & write**, **Pull requests: Read**, **Checks: Read**, and the events Issues, Label, Pull request, Check suite and Pull request review. When an App's permissions change, each installation owner must accept them on GitHub. Until then the repo shows "Accept the new Issues permission on GitHub". See [GitHub App setup](/docs/github-app).
