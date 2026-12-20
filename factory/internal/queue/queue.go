@@ -49,6 +49,18 @@ func Overlaps(a, b []string) bool {
 	return false
 }
 
+// Outside lists the paths of changed that lie inside none of predicted:
+// what a refinement didn't foresee.
+func Outside(changed, predicted []string) []string {
+	out := []string{}
+	for _, c := range changed {
+		if !slices.ContainsFunc(predicted, func(p string) bool { return within(c, p) }) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // within: path a lies inside prefix b ("auth/x" in "auth"; "author" not).
 func within(a, b string) bool {
 	a, b = strings.TrimPrefix(a, "./"), strings.TrimSuffix(strings.TrimPrefix(b, "./"), "/")

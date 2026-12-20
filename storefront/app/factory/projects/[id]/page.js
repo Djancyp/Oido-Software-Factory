@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { quiet } from "@/components/factory/activity/model";
+import { Flow } from "@/components/factory/activity/flow";
 import { LiveActivity } from "@/components/factory/activity/live-activity";
 import { HOLD_REASONS, PRIORITY, isOverdue, toView } from "@/components/factory/board/model";
 import { RepoMeta } from "@/components/factory/repo-stats";
@@ -55,11 +56,12 @@ function Bars({ rows, label }) {
 export default async function ProjectPage({ params }) {
   const { id } = await params;
   const base = `/projects/${encodeURIComponent(id)}`;
-  const [proj, board, activity, ready] = await Promise.all([
+  const [proj, board, activity, ready, flow] = await Promise.all([
     factory(base),
     factory(`${base}/board`),
     factory(`${base}/activity`),
     factory(`${base}/ready`),
+    factory(`${base}/flow`),
   ]);
   if (proj.status === 401 || board.status === 401) redirect("/");
   if (proj.status === 404) notFound();
@@ -206,6 +208,8 @@ export default async function ProjectPage({ params }) {
           </CardContent>
         </Card>
       </section>
+
+      {flow.status === 200 && <Flow projectId={project.id} initial={flow.data} />}
 
       {activity.status === 200 && <LiveActivity projectId={project.id} projectKey={project.key} initial={activity.data} />}
 

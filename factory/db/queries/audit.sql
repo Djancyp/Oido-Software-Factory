@@ -36,3 +36,52 @@ WHERE project_id = sqlc.arg(project_id)
   AND (sqlc.narg(area)::text IS NULL OR action LIKE sqlc.narg(area) || '.%')
 ORDER BY id DESC
 LIMIT sqlc.arg(lim);
+
+-- ---------- flow metrics (audit.md step 5), all bounded to the window ----------
+-- Time-bounded on created_at, so only the window's monthly partitions are read.
+
+-- Tasks finished per UTC day (completed_at: entering a done column).
+-- name: FlowThroughput :many
+SELECT (completed_at AT TIME ZONE 'UTC')::date AS day, count(*)::int AS done
+FROM tasks WHERE project_id = $1 AND completed_at >= sqlc.arg(since)::timestamptz
+GROUP BY 1 ORDER BY 1;
+
+-- Agent work durations: each claim paired with the event that ended it
+-- (complete, release or expire), per role. Seconds.
+-- name: FlowClaims :many
+WITH ev AS (
+  SELECT task_id, action, detail->>'role' AS role, created_at,
+         lead(action) OVER w AS next_action, lead(created_at) OVER w AS next_at
+  FROM audit_events
+  WHERE project_id = $1 AND created_at >= sqlc.arg(since)::timestamptz
+    AND action IN ('agent.claim', 'agent.complete', 'agent.release', 'agent.expire')
+  WINDOW w AS (PARTITION BY task_id ORDER BY id)
+)
+SELECT COALESCE(role, 'code')::text AS role, next_action::text AS outcome,
+       extract(epoch FROM next_at - created_at)::float8 AS secs
+FROM ev WHERE action = 'agent.claim' AND next_action IS NOT NULL;
+
+-- Review wait: a coding agent's hand-back to the PR's merge, per task.
+-- name: FlowReviewWaits :many
+SELECT extract(epoch FROM m.created_at - c.created_at)::float8 AS secs
+FROM audit_events m
+JOIN LATERAL (SELECT created_at FROM audit_events c
+  WHERE c.task_id = m.task_id AND c.action = 'agent.complete' AND coalesce(c.detail->>'role', 'code') = 'code'
+    AND c.created_at <= m.created_at ORDER BY c.id DESC LIMIT 1) c ON true
+WHERE m.project_id = $1 AND m.action = 'pr.merged' AND m.created_at >= sqlc.arg(since)::timestamptz;
+
+-- CI/review feedback rounds per task that got any, in the window.
+-- name: FlowFeedback :many
+SELECT task_id, count(*)::int AS rounds FROM audit_events
+WHERE project_id = $1 AND action = 'pr.feedback' AND created_at >= sqlc.arg(since)::timestamptz
+GROUP BY task_id;
+
+-- Coding hand-backs with the files they changed, against the refiner's
+-- prediction on the task (still there unless it was re-refined or deleted).
+-- name: FlowPredictions :many
+SELECT COALESCE(ARRAY(SELECT jsonb_array_elements_text(e.detail->'touched')), '{}')::text[] AS touched,
+       t.touches AS predicted
+FROM audit_events e JOIN tasks t ON t.id = e.task_id
+WHERE e.project_id = $1 AND e.action = 'agent.complete' AND coalesce(e.detail->>'role', 'code') = 'code'
+  AND e.created_at >= sqlc.arg(since)::timestamptz
+  AND jsonb_array_length(COALESCE(e.detail->'touched', '[]')) > 0 AND cardinality(t.touches) > 0;

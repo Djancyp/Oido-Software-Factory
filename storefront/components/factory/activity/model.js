@@ -82,3 +82,13 @@ export const quiet = (claim, now = Date.now()) => new Date(claim.lease_until).ge
 
 // Filter choices for the feed.
 export const AREAS = { "": "Everything", agent: "Agents", task: "Tickets", pr: "Pull requests", issue: "GitHub issues", triage: "Triage", project: "Project settings" };
+
+// duration: seconds → "45 s", "12 min", "3 h 5 min", "2 d 4 h".
+export function duration(secs) {
+  const m = Math.round(secs / 60);
+  if (secs < 60) return `${Math.round(secs)} s`;
+  if (m < 60) return `${m} min`;
+  if (m < 24 * 60) return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
+  const h = Math.round(m / 60);
+  return `${Math.floor(h / 24)} d${h % 24 ? ` ${h % 24} h` : ""}`;
+}

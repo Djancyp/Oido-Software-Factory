@@ -1,6 +1,6 @@
 # Audit trail and live project dashboard
 
-Status: accepted (2026-12-20); steps 1–5 built (Flow metrics pending). Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
+Status: accepted (2026-12-20); steps 1–5 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
 and the live board in [board.md](board.md).
 
 ## Why
@@ -232,5 +232,13 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    Wording in `activity/model.js` (tested); agent text shown as plain text. Times are formatted in the
    browser (the server's zone isn't the reader's). Verified live in the browser: an agent's claim and
    note appeared on an open page without a reload.
-   Not built yet: Flow metrics (throughput, time per stage, feedback rounds, prediction misses).
+   **Flow** ✅ — `GET /projects/{id}/flow?days=7|30` (members), computed on request from the window
+   only (`created_at >=` start, so only those monthly partitions are read): tasks done per UTC day
+   (`tasks.completed_at`); median refining and coding time (each `agent.claim` paired with the next
+   complete/release/expire on the task; release/expire count as given back); median wait from the
+   coding hand-back to `pr.merged`; tasks and rounds sent back by CI/review; coding hand-backs whose
+   `touched` files fall outside the task's `touches` (`queue.Outside`, same path rule as the policy
+   gate). UI `activity/flow.jsx`: tiles plus a one-series daily bar chart with per-bar tooltips and a
+   table view. Test `TestFlow` (known durations), `TestOutside`, `duration()`.
+   ponytail: on-request aggregation; a daily rollup table when big projects make it slow.
 6. Retention job (drop old partitions), operator pseudonymise function.

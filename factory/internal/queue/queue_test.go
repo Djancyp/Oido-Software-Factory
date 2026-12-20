@@ -130,3 +130,10 @@ func TestRankOverlap(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestOutside(t *testing.T) {
+	got := Outside([]string{"src/a.js", "srcx/b.js", "README.md", "cart.js"}, []string{"src/", "cart.js"})
+	if !slices.Equal(got, []string{"srcx/b.js", "README.md"}) {
+		t.Fatalf("%v", got)
+	}
+}

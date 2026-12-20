@@ -21,6 +21,206 @@ func (q *Queries) EnsureAuditPartitions(ctx context.Context) error {
 	return err
 }
 
+const flowClaims = `-- name: FlowClaims :many
+WITH ev AS (
+  SELECT task_id, action, detail->>'role' AS role, created_at,
+         lead(action) OVER w AS next_action, lead(created_at) OVER w AS next_at
+  FROM audit_events
+  WHERE project_id = $1 AND created_at >= $2::timestamptz
+    AND action IN ('agent.claim', 'agent.complete', 'agent.release', 'agent.expire')
+  WINDOW w AS (PARTITION BY task_id ORDER BY id)
+)
+SELECT COALESCE(role, 'code')::text AS role, next_action::text AS outcome,
+       extract(epoch FROM next_at - created_at)::float8 AS secs
+FROM ev WHERE action = 'agent.claim' AND next_action IS NOT NULL
+`
+
+type FlowClaimsParams struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
+type FlowClaimsRow struct {
+	Role    string  `json:"role"`
+	Outcome string  `json:"outcome"`
+	Secs    float64 `json:"secs"`
+}
+
+// Agent work durations: each claim paired with the event that ended it
+// (complete, release or expire), per role. Seconds.
+func (q *Queries) FlowClaims(ctx context.Context, arg FlowClaimsParams) ([]FlowClaimsRow, error) {
+	rows, err := q.db.Query(ctx, flowClaims, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FlowClaimsRow
+	for rows.Next() {
+		var i FlowClaimsRow
+		if err := rows.Scan(&i.Role, &i.Outcome, &i.Secs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const flowFeedback = `-- name: FlowFeedback :many
+SELECT task_id, count(*)::int AS rounds FROM audit_events
+WHERE project_id = $1 AND action = 'pr.feedback' AND created_at >= $2::timestamptz
+GROUP BY task_id
+`
+
+type FlowFeedbackParams struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
+type FlowFeedbackRow struct {
+	TaskID pgtype.UUID `json:"task_id"`
+	Rounds int32       `json:"rounds"`
+}
+
+// CI/review feedback rounds per task that got any, in the window.
+func (q *Queries) FlowFeedback(ctx context.Context, arg FlowFeedbackParams) ([]FlowFeedbackRow, error) {
+	rows, err := q.db.Query(ctx, flowFeedback, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FlowFeedbackRow
+	for rows.Next() {
+		var i FlowFeedbackRow
+		if err := rows.Scan(&i.TaskID, &i.Rounds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const flowPredictions = `-- name: FlowPredictions :many
+SELECT COALESCE(ARRAY(SELECT jsonb_array_elements_text(e.detail->'touched')), '{}')::text[] AS touched,
+       t.touches AS predicted
+FROM audit_events e JOIN tasks t ON t.id = e.task_id
+WHERE e.project_id = $1 AND e.action = 'agent.complete' AND coalesce(e.detail->>'role', 'code') = 'code'
+  AND e.created_at >= $2::timestamptz
+  AND jsonb_array_length(COALESCE(e.detail->'touched', '[]')) > 0 AND cardinality(t.touches) > 0
+`
+
+type FlowPredictionsParams struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
+type FlowPredictionsRow struct {
+	Touched   []string `json:"touched"`
+	Predicted []string `json:"predicted"`
+}
+
+// Coding hand-backs with the files they changed, against the refiner's
+// prediction on the task (still there unless it was re-refined or deleted).
+func (q *Queries) FlowPredictions(ctx context.Context, arg FlowPredictionsParams) ([]FlowPredictionsRow, error) {
+	rows, err := q.db.Query(ctx, flowPredictions, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FlowPredictionsRow
+	for rows.Next() {
+		var i FlowPredictionsRow
+		if err := rows.Scan(&i.Touched, &i.Predicted); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const flowReviewWaits = `-- name: FlowReviewWaits :many
+SELECT extract(epoch FROM m.created_at - c.created_at)::float8 AS secs
+FROM audit_events m
+JOIN LATERAL (SELECT created_at FROM audit_events c
+  WHERE c.task_id = m.task_id AND c.action = 'agent.complete' AND coalesce(c.detail->>'role', 'code') = 'code'
+    AND c.created_at <= m.created_at ORDER BY c.id DESC LIMIT 1) c ON true
+WHERE m.project_id = $1 AND m.action = 'pr.merged' AND m.created_at >= $2::timestamptz
+`
+
+type FlowReviewWaitsParams struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
+// Review wait: a coding agent's hand-back to the PR's merge, per task.
+func (q *Queries) FlowReviewWaits(ctx context.Context, arg FlowReviewWaitsParams) ([]float64, error) {
+	rows, err := q.db.Query(ctx, flowReviewWaits, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []float64
+	for rows.Next() {
+		var secs float64
+		if err := rows.Scan(&secs); err != nil {
+			return nil, err
+		}
+		items = append(items, secs)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const flowThroughput = `-- name: FlowThroughput :many
+
+SELECT (completed_at AT TIME ZONE 'UTC')::date AS day, count(*)::int AS done
+FROM tasks WHERE project_id = $1 AND completed_at >= $2::timestamptz
+GROUP BY 1 ORDER BY 1
+`
+
+type FlowThroughputParams struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
+type FlowThroughputRow struct {
+	Day  pgtype.Date `json:"day"`
+	Done int32       `json:"done"`
+}
+
+// ---------- flow metrics (audit.md step 5), all bounded to the window ----------
+// Time-bounded on created_at, so only the window's monthly partitions are read.
+// Tasks finished per UTC day (completed_at: entering a done column).
+func (q *Queries) FlowThroughput(ctx context.Context, arg FlowThroughputParams) ([]FlowThroughputRow, error) {
+	rows, err := q.db.Query(ctx, flowThroughput, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FlowThroughputRow
+	for rows.Next() {
+		var i FlowThroughputRow
+		if err := rows.Scan(&i.Day, &i.Done); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listActivity = `-- name: ListActivity :many
 SELECT id, task_id, task_key, actor_kind, actor_name, action, detail, created_at FROM audit_events
 WHERE project_id = $1
