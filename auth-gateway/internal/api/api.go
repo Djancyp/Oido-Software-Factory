@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -30,6 +31,8 @@ type Server struct {
 	HTTP      *http.Client
 	App       *GitHubApp        // nil → installs, webhook, /me/installations not served
 	Events    *events.Publisher // nil → issues/label webhooks dropped (sync off)
+
+	bg sync.WaitGroup // background installation syncs (webhook); tests Wait on it
 }
 
 func (s *Server) Routes() http.Handler {

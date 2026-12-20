@@ -170,6 +170,7 @@ func TestInstallationSync(t *testing.T) {
 	if code := hook("installation_repositories", body, "whsec"); code != http.StatusNoContent {
 		t.Fatalf("webhook: %d", code)
 	}
+	s.bg.Wait() // the sync runs after the 204
 	if got := repoNames(); got != "acme/one-renamed,acme/three" {
 		t.Fatalf("repos after webhook: %q", got)
 	}

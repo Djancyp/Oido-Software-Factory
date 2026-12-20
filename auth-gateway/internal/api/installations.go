@@ -297,6 +297,8 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 	mac.Write(body)
 	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	if !hmac.Equal([]byte(r.Header.Get("X-Hub-Signature-256")), []byte(want)) {
+		// logged: a secret mismatch is otherwise invisible from this side
+		slog.Warn("webhook rejected: bad signature", "event", r.Header.Get("X-GitHub-Event"), "delivery", r.Header.Get("X-GitHub-Delivery"))
 		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}
@@ -324,7 +326,18 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 	case event == "installation" && ev.Action == "deleted":
 		err = s.Q.DeleteInstallation(r.Context(), ev.Installation.ID) // cascades to repos + allocations
 	case event == "installation", event == "installation_repositories", event == "installation_target":
-		err = s.syncInstallation(r.Context(), ev.Installation.ID)
+		// Re-reading an installation costs a request per repo (languages):
+		// ~9 s for 200 repos, past GitHub's 10 s delivery timeout. Answer
+		// now, sync after. Idempotent; a sync lost to a crash is redone at
+		// the owner's next login (syncUser).
+		id := ev.Installation.ID
+		s.bg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+			defer cancel()
+			if err := s.syncInstallation(ctx, id); err != nil {
+				slog.Error("installation sync failed", "installation", id, "err", err)
+			}
+		})
 	}
 	if err != nil {
 		s.fail(w, r, err)
