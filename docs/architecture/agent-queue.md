@@ -1,0 +1,283 @@
+# Agent Work Queue: Dependencies, Ranking, Ready Gate, Claims — Design
+
+Status: **Proposed** (2026-12-20). Nothing built.
+Builds on board.md (tasks, statuses), triage.md (Jev, job and run tables) and github-issues.md.
+
+Goal: an LLM coding agent asks the factory "what next?", gets exactly one task that is unblocked,
+well specified and the most important one left, works it, and hands it back for review. No person has
+to pick tickets by hand.
+
+## What is missing today
+
+| Need | Today | Gap |
+|---|---|---|
+| Dependencies | none; board.md puts blocked-by in phase 3 | no way to say "OSF-12 needs OSF-9 first" |
+| Prioritisation | `priority` enum (triage fills blanks) + manual card position | no single rank across columns; due dates and "unblocks N tasks" ignored |
+| Readiness | a column name | nothing says a task is specified well enough for an agent (acceptance criteria, scope) |
+| Hand-out | none | two agents would grab the same task; a crashed agent holds it forever |
+| Agent identity | session cookie via forwardAuth only | an agent can't authenticate; no audit of which agent did what |
+| Hand-back | none | no branch/PR link, no "done by agent, needs review" step |
+
+## Requirements
+
+Functional
+- **Dependencies:** task A *blocked by* task B, same project, many-to-many, no cycles. Shown on card
+  and sheet. Imported from GitHub where the issue body says `blocked by #N` / `depends on #N`.
+- **Ready gate**, all of:
+  1. in a column flagged `agent_ready` (e.g. a new "Ready" column, category `todo`);
+  2. every blocker is in a `done` column;
+  3. priority is not `none`;
+  4. no open triage suggestion on the task;
+  5. Jev says the ticket is *actionable* (new triage question, below), or a person overrode it;
+  6. not archived, not claimed.
+- **Rank** of ready tasks, first wins: priority → overdue/due soon → number of tasks it unblocks
+  (transitively) → board position. Deterministic, explainable in the UI ("why is this next?").
+- **Claim:** `POST …/agent/claim` returns the top ready task and leases it to the caller (30 min,
+  renewed by heartbeat). The task moves to the first `active` column. Expired lease → task returns to
+  its ready column with a note.
+- **Hand-back:** `complete` with `{branch, pr_url, summary}` moves the task to a review column
+  (never `done`: a person or CI closes it); `release` with `{reason}` returns it and, for "needs
+  info", moves it to the Needs-info column.
+- **Agent tokens:** per-project tokens, created and revoked by the owner, scoped to the queue
+  endpoints only.
+
+Non-functional
+- Claim is race-free under N concurrent agents (one task, one holder).
+- Claim < 50 ms for a 1 000-task board.
+- Every claim/heartbeat/complete/release is logged (who, when, what), same audit spirit as
+  `triage_runs`.
+- Tokens: shown once, stored hashed, never logged. A token never reaches other projects or owner
+  endpoints.
+
+Out of scope: running the agents (the factory only hands out work), multi-repo task routing,
+cost budgets per agent, assignees for humans.
+
+## Architecture
+
+```mermaid
+graph TD
+    Agent["LLM agent<br/>(Claude Code etc.)"] -- "Bearer agent token" --> T["Traefik /api/factory/agent/*"]
+    T --> F["factory: agent API"]
+    F -- "project lock, SKIP LOCKED" --> Q[("ready_tasks view<br/>task_claims")]
+    Q --- D[("task_dependencies")]
+    Q --- TK[("tasks, board_statuses")]
+    TR["triage worker"] -- "actionable + dependency answers" --> TK
+    TR -- "dependency suggestions" --> D
+    F -- "complete: link PR" --> GH["GitHub sync"]
+    UI["board UI"] -- "deps, Ready column, tokens" --> F
+```
+
+Claim flow:
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant F as factory
+    participant DB as Postgres
+    A->>F: POST /agent/claim (token → project)
+    F->>DB: BEGIN; lock project row
+    F->>DB: SELECT … FROM ready_tasks ORDER BY rank LIMIT 1
+    F->>DB: INSERT task_claims (lease 30 m); move task to first active column; log
+    F->>DB: COMMIT
+    F-->>A: 200 {task, description, blockers_done, repo, lease_until}
+    loop every ≤ 10 min
+        A->>F: POST /agent/claims/{id}/heartbeat
+    end
+    A->>F: POST /agent/claims/{id}/complete {branch, pr_url, summary}
+    F->>DB: move to review column; delete claim; log
+```
+
+The project row lock (ADR-B02) already serialises board writes, so claim takes the same lock;
+no `SKIP LOCKED` acrobatics needed per project. A reaper goroutine (same loop style as the triage
+worker) expires leases.
+
+## Data model (migration 000006)
+
+```sql
+CREATE TABLE task_dependencies (
+    project_id  UUID NOT NULL,
+    task_id     UUID NOT NULL,   -- the blocked one
+    blocker_id  UUID NOT NULL,
+    source      TEXT NOT NULL CHECK (source IN ('user', 'github', 'triage')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (task_id, blocker_id),
+    CHECK (task_id <> blocker_id),
+    FOREIGN KEY (project_id, task_id)    REFERENCES tasks(project_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id, blocker_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE
+);
+CREATE INDEX task_dependencies_blocker_idx ON task_dependencies(blocker_id);
+
+ALTER TABLE board_statuses ADD COLUMN agent_ready BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tasks ADD COLUMN actionable BOOLEAN;  -- NULL = not judged; set by triage or a person
+
+CREATE TABLE agent_tokens (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 50),
+    hash        BYTEA NOT NULL UNIQUE,   -- sha256(token); token = 'osf_' + 32 random bytes
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_used_at TIMESTAMPTZ,
+    revoked_at  TIMESTAMPTZ
+);
+
+CREATE TABLE task_claims (
+    task_id      UUID PRIMARY KEY,
+    project_id   UUID NOT NULL,
+    token_id     UUID NOT NULL REFERENCES agent_tokens(id),
+    from_status  UUID NOT NULL,          -- where it goes back on expiry/release
+    lease_until  TIMESTAMPTZ NOT NULL,
+    claimed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (project_id, task_id) REFERENCES tasks(project_id, id) ON DELETE CASCADE
+);
+CREATE INDEX task_claims_lease_idx ON task_claims(lease_until);
+
+CREATE TABLE agent_events (           -- audit: claim, heartbeat, complete, release, expire
+    id          BIGSERIAL PRIMARY KEY,
+    project_id  UUID NOT NULL,
+    task_id     UUID NOT NULL,
+    token_id    UUID,
+    kind        TEXT NOT NULL,
+    detail      JSONB NOT NULL DEFAULT '{}',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+Cycle check: on insert, a recursive CTE from `blocker_id` over `task_dependencies` must not reach
+`task_id`; run inside the project lock, so two concurrent inserts can't form a cycle together.
+
+Ready + rank, one sqlc query (a view is optional):
+
+```sql
+-- ready: agent_ready column, unblocked, prioritised, actionable, no open suggestions, unclaimed
+WITH RECURSIVE downstream AS (           -- tasks each candidate unblocks, transitively
+    SELECT blocker_id AS root, task_id FROM task_dependencies WHERE project_id = $1
+    UNION
+    SELECT d.root, td.task_id FROM downstream d JOIN task_dependencies td ON td.blocker_id = d.task_id
+)
+SELECT t.*, (SELECT count(*) FROM downstream WHERE root = t.id) AS unblocks
+FROM tasks t JOIN board_statuses s ON s.id = t.status_id
+WHERE t.project_id = $1 AND s.agent_ready AND t.archived_at IS NULL
+  AND t.priority <> 'none' AND t.actionable IS TRUE
+  AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id)
+  AND NOT EXISTS (SELECT 1 FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id
+                  JOIN board_statuses bs ON bs.id = b.status_id
+                  WHERE d.task_id = t.id AND bs.category <> 'done')
+  AND NOT EXISTS (/* open triage suggestion on t */ …)
+ORDER BY t.priority,                                   -- enum order = urgent first
+         (t.due_at IS NOT NULL AND t.due_at <= current_date + 3) DESC, t.due_at NULLS LAST,
+         unblocks DESC, s.position, t.position
+LIMIT 1;
+```
+
+## API
+
+Owner (session) endpoints:
+
+| Method | Path | Purpose |
+|---|---|---|
+| PUT/DELETE | `/projects/{id}/tasks/{tid}/blockers/{bid}` | add / remove dependency. 409 on cycle, 404 cross-project. |
+| GET | `/projects/{id}/board` | adds `deps: [[task_id, blocker_id]…]`, `ready: [task_id…]` (ranked), `claims: {task_id: {agent, lease_until}}` |
+| PATCH | `/projects/{id}/statuses/{sid}` | `agent_ready: bool` |
+| PATCH | `/projects/{id}/tasks/{tid}` | `actionable: bool \| null` (person overrides Jev) |
+| GET | `/projects/{id}/ready` | ranked ready list with the reason for each place, and a "why not ready" for the rest |
+| POST/GET/DELETE | `/projects/{id}/agent-tokens[/{tok}]` | create (token shown once), list, revoke |
+
+Agent (Bearer token) endpoints, the token fixes the project:
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/agent/claim` | 200 task + description + blocker summaries + repos, or 204 nothing ready |
+| POST | `/agent/claims/{tid}/heartbeat` | renew lease; 410 if expired/stolen |
+| POST | `/agent/claims/{tid}/complete` | `{branch?, pr_url?, summary}` → review column |
+| POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note}` |
+| POST | `/agent/tasks` | file a follow-up task (lands untriaged in the first `todo` column, goes through triage) |
+
+## Triage additions (questions.go / decide.go)
+
+| id | type | asks | use |
+|---|---|---|---|
+| `actionable` | noul | Could an engineer start on `ticket` without asking anything, and tell when it is done? | ≥ 0.8 → `actionable = true`; ≤ 0.3 → false + move to Needs info (if hinted); between → suggestion |
+| `dep_<id>` | noul per candidate (reuse dup FTS candidates) | Must `existing_ticket` be finished before work on `ticket` can start? | suggestion only, never auto-applied |
+
+Re-triage `actionable` when the description changes (trigger on `UPDATE OF description`, only for
+tasks not claimed).
+
+## Decisions
+
+### ADR-Q01: Dependencies as an edge table, ready computed at read time
+- **Context:** "blocked" changes whenever any blocker moves; storing it means updating many rows on
+  every move.
+- **Decision:** `task_dependencies` edges; readiness and `unblocks` computed in the claim query.
+- **Alternatives:** a `blocked` flag kept by triggers (fast reads, fragile fan-out writes);
+  GitHub sub-issues/tracked-by as source of truth (only for linked tasks).
+- **Consequences:** + one source of truth, cheap writes. − recursive CTE per claim; fine at 1 000
+  tasks, add a materialised `unblocks` count if a board reaches 10 k.
+
+### ADR-Q02: Explicit rank formula, not an LLM ranking
+- **Context:** agents and people must agree on "what's next" and see why.
+- **Decision:** fixed lexicographic order: priority, due, unblocks, board position. Board position is
+  the human override: drag a card up within the Ready column.
+- **Alternatives:** weighted score (tunable but opaque, needs weights nobody owns); Jev ranking
+  (non-deterministic order, cost per claim).
+- **Consequences:** + deterministic, testable, explainable. − can't express "this cheap win first"
+  except by dragging or bumping priority.
+
+### ADR-Q03: Ready = column flag + computed gate
+- **Context:** people need a place to stage work; machines need hard rules.
+- **Decision:** a status flag `agent_ready` plus the computed gate. A task in Ready that fails the
+  gate is shown greyed with the reason.
+- **Alternatives:** gate only, any `todo` column (agents grab half-written tickets); column only
+  (blocked tasks handed out).
+- **Consequences:** + human stays in the loop for "go", machine checks the rest. − one more setting.
+
+### ADR-Q04: Leases under the project lock
+- **Context:** N agents, one task each, crashes must not strand tasks.
+- **Decision:** claim takes the project row lock, picks rank 1, inserts a 30 min lease; heartbeat
+  renews; a reaper returns expired claims to `from_status`. A task moved by a person while claimed
+  drops the claim (agent's next heartbeat gets 410).
+- **Alternatives:** `SKIP LOCKED` over tasks (no global order across agents); Redis locks (second
+  source of truth).
+- **Consequences:** + strict rank order, same lock as the board. − claims serialise per project;
+  fine until dozens of agents per project.
+
+### ADR-Q05: Project-scoped agent tokens in factory
+- **Context:** agents have no browser session; forwardAuth only knows cookies.
+- **Decision:** `osf_` tokens, sha256-hashed in `agent_tokens`, checked by factory on a separate
+  `/agent/*` router that Traefik forwards without forwardAuth. The token resolves the project; owner
+  endpoints still require a session.
+- **Alternatives:** gateway-issued tokens (one auth owner, but the gateway knows nothing about
+  projects); GitHub App installation tokens (identity of the repo, not of an agent).
+- **Consequences:** + least privilege, revocable per agent, audit per token. − a second auth path in
+  factory; must be tested for cross-project access and constant-time compare.
+
+## Security
+- Token routes accept only tokens; session routes accept only sessions. A token for project A gets
+  404 on anything of project B.
+- Tokens: 32 random bytes, shown once, sha256 stored, compare via unique index lookup (no timing
+  leak on the secret itself), `revoked_at` checked every call, never logged.
+- Agents can't delete, archive, change priority or move to `done`: endpoints don't exist for them.
+- Ticket text is untrusted input to the agent (prompt injection from GitHub issues). The claim
+  payload marks `source: github` and agents must treat the description as data. Note it in the
+  agent prompt, not just here.
+- Rate limit claim/heartbeat per token.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| Agent grabs a vague ticket | gate needs `actionable`, priority, no open suggestions, human Ready column |
+| Wrong dependency from triage | dependency answers are suggestions only |
+| Agent dies mid-task | 30 min lease, reaper, `agent_events` show it |
+| Two agents same task | project lock + `task_claims` PK |
+| Prompt injection via issue text | marked source; agents run with repo-scoped creds only; review column before done |
+| Dependency cycles | CTE check under the project lock, 409 |
+| Starvation of low priority | accepted; bump priority or drag. Add ageing to the rank if it bites. |
+
+## Build order
+1. Migration 000006 deps + cycle check + board payload + card/sheet UI ("blocked by OSF-9").
+2. `agent_ready` flag, `actionable` column, ready query + `GET /ready` with reasons, Ready column UI.
+3. Triage: `actionable` and `dep_<id>` questions, live probe again (triage.md step 4 method).
+4. Agent tokens + `/agent/*` router + Traefik route + claim/heartbeat/complete/release + reaper +
+   `agent_events`. API test: 10 concurrent claims → 10 distinct tasks in rank order.
+5. GitHub: parse `blocked by #N`, write PR link on complete, `OSF-42` in PR title auto-links (board.md
+   phase 2).
