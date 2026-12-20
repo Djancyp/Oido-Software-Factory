@@ -279,11 +279,24 @@ func pushAndOpenPR(ctx context.Context, cl claim) (string, error) {
 	if out, err := exec.CommandContext(ctx, "gh", "pr", "view", cl.Branch, "--json", "url", "-q", ".url").Output(); err == nil {
 		return strings.TrimSpace(string(out)), nil
 	}
-	out, err := exec.CommandContext(ctx, "gh", "pr", "create", "--head", cl.Branch,
-		"--title", cl.Task.Key+" "+cl.Task.Title, "--body", "Closes "+cl.Task.Key+" (Oido Software Factory).").CombinedOutput()
+	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--head", cl.Branch,
+		"--title", cl.Task.Key+" "+cl.Task.Title, "--body", "Closes "+cl.Task.Key+" (Oido Software Factory).")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("gh pr create: %w\n%s", err, out)
+		return "", fmt.Errorf("gh pr create: %w\n%s", err, stderr.String())
 	}
-	lines := strings.Fields(string(out))
-	return lines[len(lines)-1], nil
+	return prURL(string(out)), nil
+}
+
+// prURL picks the PR link out of gh's output (it may print notices around
+// it); "" if none, so complete still goes through without a link.
+func prURL(out string) string {
+	for _, f := range strings.Fields(out) {
+		if strings.HasPrefix(f, "https://") && strings.Contains(f, "/pull/") {
+			return f
+		}
+	}
+	return ""
 }

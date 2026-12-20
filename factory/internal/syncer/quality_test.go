@@ -42,6 +42,7 @@ func TestQuality(t *testing.T) {
 	one(&user, "INSERT INTO users (name) VALUES ('t') RETURNING id::text")
 	defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", user)
 	defer pool.Exec(ctx, "DELETE FROM github_installations WHERE id = $1", inst)
+	defer pool.Exec(ctx, "DELETE FROM pr_checks WHERE github_repo_id = $1", repoID) // keyed by repo id, no FK
 	exec("INSERT INTO github_installations (id, account_login, account_type) VALUES ($1, 'acme', 'User')", inst)
 	exec("INSERT INTO installation_repos (installation_id, repo_id, full_name, private) VALUES ($1, $2, 'acme/app', false)", inst, repoID)
 	p, err := store.New(pool).CreateProject(ctx, store.CreateProjectParams{OwnerID: mustUUID(user), Name: "Q", Key: "QA"})

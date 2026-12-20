@@ -39,6 +39,16 @@ func TestBriefFencesTicket(t *testing.T) {
 	}
 }
 
+func TestPRURL(t *testing.T) {
+	out := "\nCreating pull request for x into main in a/b\n\nhttps://github.com/a/b/pull/6\nWarning: 1 uncommitted change\n"
+	if got := prURL(out); got != "https://github.com/a/b/pull/6" {
+		t.Fatalf("%q", got)
+	}
+	if prURL("no link") != "" {
+		t.Fatal("want empty")
+	}
+}
+
 // MCP against the real agent API (dev Postgres):
 // DATABASE_URL=... go test ./cmd/osf
 func TestMCPFlow(t *testing.T) {
