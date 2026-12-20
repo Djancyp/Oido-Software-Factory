@@ -137,9 +137,11 @@ WHERE d.task_id = $1 ORDER BY b.number;
 -- in agent_events, not the description: a description edit on a linked task
 -- would rewrite the GitHub issue.
 -- name: LatestRefinement :one
-SELECT COALESCE((SELECT detail->>'summary' FROM agent_events
-  WHERE task_id = $1 AND kind = 'complete' AND detail->>'role' = 'refine'
-  ORDER BY created_at DESC LIMIT 1), '')::text AS summary;
+-- Only while the task is refined: a requeued task (refined_at cleared) has
+-- no spec until it is refined again.
+SELECT COALESCE((SELECT e.detail->>'summary' FROM agent_events e JOIN tasks t ON t.id = e.task_id
+  WHERE e.task_id = $1 AND e.kind = 'complete' AND e.detail->>'role' = 'refine' AND t.refined_at IS NOT NULL
+  ORDER BY e.created_at DESC LIMIT 1), '')::text AS summary;
 
 -- CI failures and review requests since the task was last claimed: what
 -- the next coding agent must fix.

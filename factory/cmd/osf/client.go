@@ -152,6 +152,7 @@ type claim struct {
 	HeartbeatSecs int      `json:"heartbeat_secs"`
 	Branch        string   `json:"branch"`
 	Note          string   `json:"note"`
+	Base          string   `json:"base,omitempty"` // osf: commit the branch started from, for `done`'s touched list
 }
 
 func (c *client) claim(ctx context.Context, role string) (claim, error) {

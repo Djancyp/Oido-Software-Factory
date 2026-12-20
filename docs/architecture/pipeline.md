@@ -1,6 +1,6 @@
 # Ticket Pipeline: Triage → Refine → Rank → Code → Quality — Design
 
-Status: **Accepted** (2026-12-20). Built: steps 1–6 (members, agent roles, refine hand-back and policy gate, `osf` CLI + MCP, rank + overlap, quality feedback).
+Status: **Accepted** (2026-12-20). Built: steps 1–7 (members, agent roles, refine hand-back and policy gate, `osf` CLI + MCP, rank + overlap, quality feedback, refinement upkeep). Verified live end to end on `Djancyp/osf-e2e` (2026-12-20).
 Builds on board.md, github-issues.md, triage.md and agent-queue.md.
 
 Goal: one place where a team's tickets, the agents working them and the developers driving those
@@ -301,3 +301,24 @@ person. A team needs:
      round cap, done untouched), brief feedback in `TestBriefFencesTicket`.
    - **User on GitHub:** App settings → subscribe to **Check suite** and **Pull request review**, and
      give the App **Checks: Read** permission; installation owners accept it.
+7. ✅ **Refinement upkeep** (migration 000017). As built:
+   - Trigger `refine_requeue`: a title or description change on a refined task waiting in a code
+     column, unclaimed, clears the refinement (blast radius, touches, approval) and moves it to the
+     end of the first Refine column; no Refine column → `actionable = NULL`, held for a person.
+     Covers board and GitHub issue edits. Claimed tasks are left with their holder. The old spec is no
+     longer sent (`LatestRefinement` only while `refined_at` is set).
+   - `complete` on a code claim takes `touched` (≤ 500 repo-relative paths); `osf done` sends
+     `git diff --name-only` from where the branch forked. The task panel lists files changed outside
+     the refiner's `touches`, so a wrong prediction is visible before review.
+   - Not built: re-judging blast radius from the real diff, or holding a PR whose changes hit a
+     protected path the refiner missed. Add to the quality stage if predictions prove unreliable.
+   - Tests: requeue block and `touched` in `TestAgentFlow`, `TestChangedFiles` (real git),
+     `unpredicted` in `model.test.mjs`.
+
+## Live verification (2026-12-20, `Djancyp/osf-e2e`, project OE)
+
+GitHub issues → triage (Refine / To do / duplicate / not a ticket, all as expected) → refine claim →
+spec → Ready → code claim with spec → PR #4 → failing GitHub Actions run → feedback event, task back
+to Ready → re-claim with the failure in the brief → fix → green → Review → human merge → Done, issue
+#2 closed. Not yet verified live: a "changes requested" review (needs a second account).
+

@@ -389,14 +389,16 @@ func (q *Queries) GetClaim(ctx context.Context, arg GetClaimParams) (TaskClaim, 
 }
 
 const latestRefinement = `-- name: LatestRefinement :one
-SELECT COALESCE((SELECT detail->>'summary' FROM agent_events
-  WHERE task_id = $1 AND kind = 'complete' AND detail->>'role' = 'refine'
-  ORDER BY created_at DESC LIMIT 1), '')::text AS summary
+SELECT COALESCE((SELECT e.detail->>'summary' FROM agent_events e JOIN tasks t ON t.id = e.task_id
+  WHERE e.task_id = $1 AND e.kind = 'complete' AND e.detail->>'role' = 'refine' AND t.refined_at IS NOT NULL
+  ORDER BY e.created_at DESC LIMIT 1), '')::text AS summary
 `
 
 // The latest refinement handed back for a task (” = never refined). Kept
 // in agent_events, not the description: a description edit on a linked task
 // would rewrite the GitHub issue.
+// Only while the task is refined: a requeued task (refined_at cleared) has
+// no spec until it is refined again.
 func (q *Queries) LatestRefinement(ctx context.Context, taskID pgtype.UUID) (string, error) {
 	row := q.db.QueryRow(ctx, latestRefinement, taskID)
 	var summary string

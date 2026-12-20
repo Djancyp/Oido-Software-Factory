@@ -385,11 +385,56 @@ func TestAgentFlow(t *testing.T) {
 		t.Fatalf("held for overlap: %+v", rq.Tasks)
 	}
 	must(ag(tok2.Token, "POST", "/agent/claim", ""), 204, "only an overlapping task left")
-	must(ag(tok2.Token, "POST", "/agent/claims/"+a1+"/complete", `{"summary":"done"}`), 204, "hand back api one")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+a1+"/complete", `{"summary":"done","touched":["/etc/passwd"]}`), 400, "absolute touched path")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+a1+"/complete", `{"summary":"done","touched":["factory/internal/api/board.go","README.md"]}`), 204, "hand back api one")
+	var a1t struct {
+		Agent []struct {
+			Kind   string
+			Detail struct{ Touched []string }
+		} `json:"agent_events"`
+	}
+	must(do(alice, "GET", P+"/tasks/"+o1.Task.Key, ""), 200, "api one events", &a1t)
+	if len(a1t.Agent) == 0 || a1t.Agent[0].Kind != "complete" || len(a1t.Agent[0].Detail.Touched) != 2 {
+		t.Fatalf("touched not recorded: %+v", a1t.Agent)
+	}
 	var o3 claimResp
 	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "api two after hand-back", &o3)
 	if o3.Task.ID != a2 {
 		t.Fatalf("after hand-back got %s, want api two", o3.Task.ID)
+	}
+
+	// --- requeue: editing a refined task waiting in a code column sends it back to Refine
+	var rq2 task
+	must(do(alice, "POST", P+"/tasks", `{"title":"Stale spec","status_id":"`+ready.ID+`","priority":"normal"}`), 201, "stale", &rq2)
+	if _, err := pool.Exec(ctx, "UPDATE tasks SET actionable = true, blast_radius = 'high', touches = '{x/}', refined_at = now(), approval_required = true WHERE id = $1", rq2.ID); err != nil {
+		t.Fatal(err)
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+rq2.ID, `{"priority":"high"}`), 200, "non-text edit")
+	var st struct {
+		task
+		BlastRadius *string `json:"blast_radius"`
+		RefinedAt   *string `json:"refined_at"`
+		Touches     []string
+	}
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(rq2.Number), ""), 200, "after priority edit", &st)
+	if st.StatusID != ready.ID || st.RefinedAt == nil {
+		t.Fatal("a priority edit requeued the task")
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+rq2.ID, `{"description":"Now it also needs an export button."}`), 200, "description edit")
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(rq2.Number), ""), 200, "after description edit", &st)
+	if st.StatusID != refineCol.ID || st.RefinedAt != nil || st.BlastRadius != nil || len(st.Touches) != 0 {
+		t.Fatalf("not requeued: %+v", st)
+	}
+	// claimed: an edit stays with the holder
+	if _, err := pool.Exec(ctx, "UPDATE tasks SET status_id = $2, position = 'zzz', refined_at = now() WHERE id = $1", rq2.ID, ready.ID); err != nil {
+		t.Fatal(err)
+	}
+	pool.Exec(ctx, "UPDATE tasks SET archived_at = now() WHERE project_id = $1 AND id <> $2", proj.ID, rq2.ID)
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "claim stale")
+	must(do(alice, "PATCH", P+"/tasks/"+rq2.ID, `{"title":"Stale spec, renamed"}`), 200, "edit while claimed")
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(rq2.Number), ""), 200, "while claimed", &st)
+	if st.StatusID == refineCol.ID || st.RefinedAt == nil {
+		t.Fatal("requeued a claimed task")
 	}
 	must(do(alice, "DELETE", P, ""), 204, "delete project cascades")
 }

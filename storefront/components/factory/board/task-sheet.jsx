@@ -46,7 +46,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "cn";
 
-import { PRIORITY, holdText } from "./model";
+import { PRIORITY, holdText, unpredicted } from "./model";
 
 export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#87909e"];
 
@@ -274,6 +274,26 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
                 ))}
               </ul>
             )}
+            {(() => {
+              const cmp = unpredicted(task.touches, task.agent_events);
+              if (!cmp) return null;
+              return cmp.extra.length === 0 ? (
+                <FieldDescription>The coding agent changed {cmp.touched.length} file(s), all within these paths.</FieldDescription>
+              ) : (
+                <div className="flex flex-col gap-1">
+                  <FieldDescription>
+                    The coding agent also changed {cmp.extra.length} file(s) the refinement didn&apos;t predict:
+                  </FieldDescription>
+                  <ul className="flex flex-wrap gap-1 text-xs" aria-label="Changed outside the predicted paths">
+                    {cmp.extra.map((p) => (
+                      <li key={p} className="rounded bg-orange-100 px-1.5 py-0.5 font-mono text-orange-800 dark:bg-orange-950 dark:text-orange-300">
+                        {p}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })()}
             {task.approval_required &&
               (task.approved_at ? (
                 <FieldDescription>Approved for coding agents.</FieldDescription>

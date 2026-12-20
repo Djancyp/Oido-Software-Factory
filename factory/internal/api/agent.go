@@ -307,9 +307,10 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Summary string `json:"summary"`
-		Branch  string `json:"branch"`
-		PRURL   string `json:"pr_url"`
+		Summary string   `json:"summary"`
+		Branch  string   `json:"branch"`
+		PRURL   string   `json:"pr_url"`
+		Touched []string `json:"touched"` // code claims: files actually changed, shown against the refiner's touches
 		refineBody
 	}
 	if !decode(w, r, &b) {
@@ -334,6 +335,9 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 		if !b.refineBody.empty() {
 			return invalidErr("blast_radius, touches, blockers, priority, acceptance and split are for refining claims")
 		}
+		if msg := validPaths(b.Touched, 500, "touched"); msg != "" {
+			return invalidErr(msg)
+		}
 		if err := q.DeleteClaim(ctx, tid); err != nil {
 			return err
 		}
@@ -346,7 +350,7 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return event(ctx, q, c.ProjectID, tid, c.TokenID, "complete", map[string]any{"role": c.Role, "summary": b.Summary, "branch": b.Branch, "pr_url": b.PRURL})
+		return event(ctx, q, c.ProjectID, tid, c.TokenID, "complete", map[string]any{"role": c.Role, "summary": b.Summary, "branch": b.Branch, "pr_url": b.PRURL, "touched": orEmpty(b.Touched)})
 	})
 }
 
@@ -372,22 +376,33 @@ func (b refineBody) validate() string {
 		return "blast_radius must be low, medium or high"
 	case b.Priority != "" && (!b.Priority.Valid() || b.Priority == store.TaskPriorityNone):
 		return "priority must be urgent, high, normal or low"
-	case len(b.Acceptance) > 30 || len(b.Touches) > 50 || len(b.Blockers) > 20 || len(b.Split) > 10:
-		return "at most 30 acceptance criteria, 50 touches, 20 blockers and 10 split tasks"
+	case len(b.Acceptance) > 30 || len(b.Blockers) > 20 || len(b.Split) > 10:
+		return "at most 30 acceptance criteria, 20 blockers and 10 split tasks"
 	}
 	for _, a := range b.Acceptance {
 		if !runeLen(strings.TrimSpace(a), 1, 500) {
 			return "each acceptance criterion must be 1-500 characters"
 		}
 	}
-	for _, t := range b.Touches {
-		if !runeLen(t, 1, 300) || strings.HasPrefix(t, "/") || slices.Contains(strings.Split(t, "/"), "..") {
-			return "touches must be repo-relative paths of 1-300 characters, without .."
-		}
+	if msg := validPaths(b.Touches, 50, "touches"); msg != "" {
+		return msg
 	}
 	for _, p := range b.Split {
 		if !runeLen(strings.TrimSpace(p.Title), 1, 500) || utf8.RuneCountInString(p.Description) > 100_000 {
 			return "each split task needs a 1-500 character title and a description of at most 100000 characters"
+		}
+	}
+	return ""
+}
+
+// validPaths: at most max repo-relative paths, no absolute ones, no "..".
+func validPaths(ps []string, max int, field string) string {
+	if len(ps) > max {
+		return fmt.Sprintf("at most %d %s", max, field)
+	}
+	for _, p := range ps {
+		if !runeLen(p, 1, 300) || strings.HasPrefix(p, "/") || slices.Contains(strings.Split(p, "/"), "..") {
+			return field + " must be repo-relative paths of 1-300 characters, without .."
 		}
 	}
 	return ""

@@ -88,13 +88,15 @@ func run(ctx context.Context, cmd string, args []string) error {
 		} else if err != nil {
 			return err
 		}
-		if err := saveTask(cl); err != nil {
-			return err
-		}
 		if cl.Role == "code" && !*noGit {
 			if err := checkout(ctx, cl.Branch); err != nil {
+				saveTask(cl) // still held: release or heartbeat it from here
 				return fmt.Errorf("claimed %s but couldn't check out %s: %w", cl.Task.Key, cl.Branch, err)
 			}
+			cl.Base = mergeBase(ctx)
+		}
+		if err := saveTask(cl); err != nil {
+			return err
 		}
 		fmt.Printf("claimed %s (%s), lease until %s\nbrief: .osf/task.md · keep it alive: osf heartbeat\n", cl.Task.Key, cl.Role, cl.LeaseUntil)
 		return nil
@@ -132,6 +134,9 @@ func run(ctx context.Context, cmd string, args []string) error {
 			body["summary"] = *summary
 			if cl.Role == "code" {
 				body["branch"] = cl.Branch
+				if touched := changedFiles(ctx, cl.Base); len(touched) > 0 {
+					body["touched"] = touched
+				}
 				if *prURL == "" && !*noPush {
 					if *prURL, err = pushAndOpenPR(ctx, cl); err != nil {
 						return err
@@ -264,6 +269,32 @@ func checkout(ctx context.Context, branch string) error {
 	}
 	_, err := git(ctx, "switch", "-c", branch)
 	return err
+}
+
+// mergeBase: where the work starts, so `done` can list what it changed. A
+// reused branch (feedback round) diffs from where it forked off the default
+// branch, not from its own tip. "" if git can't tell.
+func mergeBase(ctx context.Context) string {
+	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
+		if b, err := git(ctx, "merge-base", "HEAD", ref); err == nil {
+			return b
+		}
+	}
+	b, _ := git(ctx, "rev-parse", "HEAD")
+	return b
+}
+
+// changedFiles: files changed since base, capped at the API's 500.
+func changedFiles(ctx context.Context, base string) []string {
+	if base == "" {
+		return nil
+	}
+	out, err := git(ctx, "diff", "--name-only", base+"..HEAD")
+	if err != nil || out == "" {
+		return nil
+	}
+	fs := strings.Split(out, "\n")
+	return fs[:min(len(fs), 500)]
 }
 
 // pushAndOpenPR pushes the branch and opens a PR titled with the key (which

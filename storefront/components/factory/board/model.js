@@ -138,3 +138,19 @@ export const HOLD_REASONS = {
 };
 
 export const holdText = (reasons) => (reasons ?? []).map((r) => HOLD_REASONS[r] ?? r).join(", ");
+
+// ---- refinement vs reality (pipeline.md step 7)
+
+const inside = (path, prefix) => {
+  const p = prefix.replace(/^\.\//, "").replace(/\/$/, "");
+  return p !== "" && (path === p || path.startsWith(p + "/"));
+};
+
+// Files the last coding agent changed that the refiner's touches didn't
+// predict. null when there's nothing to compare (not refined, or no report).
+export function unpredicted(touches, events) {
+  const done = (events ?? []).find((e) => e.kind === "complete" && e.detail?.role === "code" && e.detail?.touched?.length);
+  if (!touches?.length || !done) return null;
+  const touched = done.detail.touched;
+  return { touched, extra: touched.filter((f) => !touches.some((p) => inside(f.replace(/^\.\//, ""), p))) };
+}

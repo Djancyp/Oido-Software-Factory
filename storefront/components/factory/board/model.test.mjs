@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { afterIdOf, isOverdue, reduce, toView } from "./model.js";
+import { afterIdOf, isOverdue, reduce, toView, unpredicted } from "./model.js";
 
 const board = {
   project: { key: "OSF" },
@@ -98,4 +98,12 @@ test("dependencyIndex: open blockers, reverse edges, missing counts as open", as
   assert.deepEqual(idx.b.blocks, ["a"]);
   assert.equal(idx.b.open, 0);
   assert.equal(dependencyIndex(undefined, []).a, undefined);
+});
+
+test("unpredicted: files outside the refiner's touches", () => {
+  const ev = (touched) => [{ kind: "complete", detail: { role: "code", touched } }];
+  assert.equal(unpredicted([], ev(["a.js"])), null);
+  assert.equal(unpredicted(["src/"], []), null);
+  const r = unpredicted(["src/", "cart.js"], ev(["src/a.js", "cart.js", "srcx/b.js", "README.md"]));
+  assert.deepEqual(r.extra, ["srcx/b.js", "README.md"]);
 });

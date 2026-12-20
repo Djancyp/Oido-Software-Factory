@@ -160,3 +160,33 @@ func TestMCPFlow(t *testing.T) {
 	}
 	pool.Exec(ctx, "DELETE FROM projects WHERE id = $1", pid)
 }
+
+// done's touched list: files changed since the branch forked, in a real repo.
+func TestChangedFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	ctx := context.Background()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"config", "user.email", "t@t"}, {"config", "user.name", "t"}} {
+		if _, err := git(ctx, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile("a.js", []byte("1"), 0o644)
+	git(ctx, "add", ".")
+	git(ctx, "commit", "-qm", "base")
+	if err := checkout(ctx, "osf-1-x"); err != nil {
+		t.Fatal(err)
+	}
+	base := mergeBase(ctx)
+	os.MkdirAll("src", 0o755)
+	os.WriteFile("src/b.js", []byte("2"), 0o644)
+	os.WriteFile("a.js", []byte("3"), 0o644)
+	git(ctx, "add", ".")
+	git(ctx, "commit", "-qm", "work")
+	if got := strings.Join(changedFiles(ctx, base), ","); got != "a.js,src/b.js" {
+		t.Fatalf("changed: %q", got)
+	}
+	if changedFiles(ctx, "") != nil {
+		t.Fatal("no base → nil")
+	}
+}
