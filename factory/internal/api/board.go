@@ -42,6 +42,8 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}", requireUser(s.deleteTask))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.attachTag))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.detachTag))
+	mux.Handle("PUT /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.addBlocker))
+	mux.Handle("DELETE /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.removeBlocker))
 
 	mux.Handle("POST /projects/{id}/tags", requireUser(s.createTag))
 	mux.Handle("PATCH /projects/{id}/tags/{tag_id}", requireUser(s.updateTag))
@@ -96,6 +98,10 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	for _, b := range badges {
 		triaged[b.TaskID.String()] = b.OpenSuggestions
 	}
+	deps, err := s.Q.ListDependencies(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
 	if len(tasks) > MaxBoardTasks {
 		http.Error(w, "board too large: archive or delete tasks", http.StatusConflict)
 		return
@@ -106,6 +112,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"tags":     orEmpty(tags),
 		"tasks":    orEmpty(tasks),
 		"github":   github, // task id → issue link
+		"deps":     orEmpty(deps),
 		"triage":   map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})
 }
@@ -422,13 +429,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if badRequest(w, invalid) || s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusCreated, taskJSON{t, []pgtype.UUID{}, nil})
+	writeJSON(w, http.StatusCreated, taskJSON{TagIDs: []pgtype.UUID{}, Task: t})
 }
 
 type taskJSON struct {
 	store.Task
-	TagIDs []pgtype.UUID `json:"tag_ids"`
-	GitHub *linkJSON     `json:"github,omitempty"` // only in GET responses
+	TagIDs     []pgtype.UUID `json:"tag_ids"`
+	GitHub     *linkJSON     `json:"github,omitempty"`      // only in GET responses
+	BlockerIDs []pgtype.UUID `json:"blocker_ids,omitempty"` // only in GET responses
 }
 
 // getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
@@ -457,7 +465,11 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link})
+	blockers, err := s.Q.ListTaskBlockers(ctx, t.ID)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers)})
 }
 
 // updateTask: partial; absent fields kept, null clears.
@@ -504,7 +516,7 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	if badRequest(w, invalid) || s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), nil})
+	writeJSON(w, http.StatusOK, taskJSON{Task: t, TagIDs: orEmpty(tags)})
 }
 
 // moveTask: {"status_id": uuid, "after_id": uuid|null}; null = top of column.
@@ -568,7 +580,7 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 	if badRequest(w, invalid) || s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), nil})
+	writeJSON(w, http.StatusOK, taskJSON{Task: t, TagIDs: orEmpty(tags)})
 }
 
 func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
@@ -623,6 +635,64 @@ func (s *Server) detachTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := s.Q.DetachTag(r.Context(), store.DetachTagParams{TaskID: tid, TagID: tagID, ID: pid, OwnerID: userID(r.Context())})
+	s.writeRows(w, r, n, err)
+}
+
+// ---------- dependencies (agent-queue.md) ----------
+
+// addBlocker: tid is blocked by bid. Idempotent; both must be tasks of the
+// project (else 404); a cycle → 409. Under the project lock, so two
+// concurrent adds can't close a cycle together.
+func (s *Server) addBlocker(w http.ResponseWriter, r *http.Request) {
+	pid, tid, ok := pathIDs(w, r, "tid")
+	if !ok {
+		return
+	}
+	bid, ok := pathID(w, r, "bid")
+	if !ok {
+		return
+	}
+	if bid == tid {
+		http.Error(w, "a task can't block itself", http.StatusBadRequest)
+		return
+	}
+	err := s.inProject(r, pid, func(q *store.Queries) error {
+		ctx := r.Context()
+		for _, id := range []pgtype.UUID{tid, bid} {
+			if _, err := q.GetTask(ctx, store.GetTaskParams{ID: id, ProjectID: pid}); err != nil {
+				return err
+			}
+		}
+		if cycle, err := q.WouldCycle(ctx, store.WouldCycleParams{TaskID: tid, BlockerID: bid}); err != nil {
+			return err
+		} else if cycle {
+			return errCycle
+		}
+		_, err := q.AddDependency(ctx, store.AddDependencyParams{ProjectID: pid, TaskID: tid, BlockerID: bid, Source: "user"})
+		return err
+	})
+	if errors.Is(err, errCycle) {
+		http.Error(w, "that would make a dependency cycle", http.StatusConflict)
+		return
+	}
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+var errCycle = errors.New("dependency cycle")
+
+func (s *Server) removeBlocker(w http.ResponseWriter, r *http.Request) {
+	pid, tid, ok := pathIDs(w, r, "tid")
+	if !ok {
+		return
+	}
+	bid, ok := pathID(w, r, "bid")
+	if !ok {
+		return
+	}
+	n, err := s.Q.RemoveDependency(r.Context(), store.RemoveDependencyParams{TaskID: tid, BlockerID: bid, ID: pid, OwnerID: userID(r.Context())})
 	s.writeRows(w, r, n, err)
 }
 

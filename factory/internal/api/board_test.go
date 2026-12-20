@@ -269,6 +269,39 @@ func TestBoardFlow(t *testing.T) {
 	must(do(alice, "DELETE", P+"/tasks/"+t1.ID+"/tags/"+tag.ID, ""), 404, "detach again")
 	must(do(alice, "DELETE", P+"/tags/"+tag.ID, ""), 204, "delete tag")
 
+	// --- dependencies: t1 blocked by t2, t2 by t3; cycles and foreign ids refused
+	D := func(a, b task) string { return P + "/tasks/" + a.ID + "/blockers/" + b.ID }
+	must(do(alice, "PUT", D(t1, t2), ""), 204, "add blocker")
+	must(do(alice, "PUT", D(t1, t2), ""), 204, "add blocker again")
+	must(do(alice, "PUT", D(t2, t3), ""), 204, "chain blocker")
+	must(do(alice, "PUT", D(t3, t1), ""), 409, "transitive cycle")
+	must(do(alice, "PUT", D(t2, t1), ""), 409, "direct cycle")
+	must(do(alice, "PUT", D(t1, t1), ""), 400, "self block")
+	must(do(bob, "PUT", D(t1, t3), ""), 404, "blocker in foreign project")
+	var bobTask task
+	must(do(bob, "POST", BP+"/tasks", `{"title":"b","status_id":"`+bobStatus+`"}`), 201, "bob task", &bobTask)
+	must(do(alice, "PUT", D(t1, bobTask), ""), 404, "foreign blocker task")
+	var deps struct {
+		Deps []struct {
+			TaskID    string `json:"task_id"`
+			BlockerID string `json:"blocker_id"`
+		}
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board deps", &deps)
+	if len(deps.Deps) != 2 {
+		t.Fatalf("board deps: %+v", deps.Deps)
+	}
+	var gotDeps struct {
+		BlockerIDs []string `json:"blocker_ids"`
+	}
+	must(do(alice, "GET", P+"/tasks/1", ""), 200, "task blockers", &gotDeps)
+	if len(gotDeps.BlockerIDs) != 1 || gotDeps.BlockerIDs[0] != t2.ID {
+		t.Fatalf("blocker_ids: %v", gotDeps.BlockerIDs)
+	}
+	must(do(bob, "DELETE", D(t1, t2), ""), 404, "remove foreign blocker")
+	must(do(alice, "DELETE", D(t1, t2), ""), 204, "remove blocker")
+	must(do(alice, "DELETE", D(t1, t2), ""), 404, "remove blocker again")
+
 	// --- delete task, numbers never reused
 	must(do(bob, "DELETE", P+"/tasks/"+t3.ID, ""), 404, "delete foreign task")
 	must(do(alice, "DELETE", P+"/tasks/"+t3.ID, ""), 204, "delete task")

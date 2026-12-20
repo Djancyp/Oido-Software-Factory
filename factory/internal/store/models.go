@@ -221,6 +221,14 @@ type Task struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type TaskDependency struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	BlockerID pgtype.UUID        `json:"blocker_id"`
+	Source    string             `json:"source"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
 type TaskGithub struct {
 	TaskID          pgtype.UUID        `json:"task_id"`
 	ProjectID       pgtype.UUID        `json:"project_id"`

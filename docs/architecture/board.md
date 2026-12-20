@@ -38,8 +38,9 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 **Phase 3 — Needs decisions outside this doc**
 - Assignees and watchers — requires project members/sharing, explicitly out of scope in factory.md.
 - Real-time sync between users (SSE) — only matters once projects are shared.
+- Dependencies (blocked-by) — moved to agent-queue.md.
 - Attachments — needs object storage (MinIO/S3) that the stack doesn't have.
-- Custom fields, dependencies (blocked-by), calendar/Gantt views, recurring tasks, time tracking.
+- Custom fields, calendar/Gantt views, recurring tasks, time tracking.
 
 ### Non-functional
 - Same stack: factory Go service, sqlc, golang-migrate, storefront server actions.
