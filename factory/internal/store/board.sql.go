@@ -53,7 +53,7 @@ func (q *Queries) CountStatuses(ctx context.Context, projectID pgtype.UUID) (int
 const createStatus = `-- name: CreateStatus :one
 INSERT INTO board_statuses (project_id, name, color, category, wip_limit, position)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint
+RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_ready
 `
 
 type CreateStatusParams struct {
@@ -84,6 +84,7 @@ func (q *Queries) CreateStatus(ctx context.Context, arg CreateStatusParams) (Boa
 		&i.WipLimit,
 		&i.Position,
 		&i.TriageHint,
+		&i.AgentReady,
 	)
 	return i, err
 }
@@ -125,7 +126,7 @@ INSERT INTO tasks (project_id, number, status_id, position, title, description,
                    priority, start_at, due_at, estimate_min, completed_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
         CASE WHEN (SELECT category FROM board_statuses WHERE id = $3) = 'done' THEN now() END)
-RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at
+RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable
 `
 
 type CreateTaskParams struct {
@@ -171,6 +172,7 @@ func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (Task, e
 		&i.CompletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Actionable,
 	)
 	return i, err
 }
@@ -259,7 +261,7 @@ func (q *Queries) DetachTag(ctx context.Context, arg DetachTagParams) (int64, er
 }
 
 const getStatus = `-- name: GetStatus :one
-SELECT id, project_id, name, color, category, wip_limit, position, triage_hint FROM board_statuses WHERE id = $1 AND project_id = $2
+SELECT id, project_id, name, color, category, wip_limit, position, triage_hint, agent_ready FROM board_statuses WHERE id = $1 AND project_id = $2
 `
 
 type GetStatusParams struct {
@@ -279,12 +281,13 @@ func (q *Queries) GetStatus(ctx context.Context, arg GetStatusParams) (BoardStat
 		&i.WipLimit,
 		&i.Position,
 		&i.TriageHint,
+		&i.AgentReady,
 	)
 	return i, err
 }
 
 const getTask = `-- name: GetTask :one
-SELECT id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at FROM tasks WHERE id = $1 AND project_id = $2
+SELECT id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable FROM tasks WHERE id = $1 AND project_id = $2
 `
 
 type GetTaskParams struct {
@@ -311,12 +314,13 @@ func (q *Queries) GetTask(ctx context.Context, arg GetTaskParams) (Task, error) 
 		&i.CompletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Actionable,
 	)
 	return i, err
 }
 
 const getTaskByNumber = `-- name: GetTaskByNumber :one
-SELECT t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at FROM tasks t
+SELECT t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable FROM tasks t
 JOIN projects p ON p.id = t.project_id
 WHERE t.project_id = $1 AND p.owner_id = $2 AND t.number = $3
 `
@@ -346,6 +350,7 @@ func (q *Queries) GetTaskByNumber(ctx context.Context, arg GetTaskByNumberParams
 		&i.CompletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Actionable,
 	)
 	return i, err
 }
@@ -374,7 +379,7 @@ func (q *Queries) LastTaskPosition(ctx context.Context, statusID pgtype.UUID) (s
 
 const listBoardTasks = `-- name: ListBoardTasks :many
 
-SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority,
+SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
        t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
        t.created_at, t.updated_at,
        COALESCE(array_agg(tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids
@@ -402,6 +407,7 @@ type ListBoardTasksRow struct {
 	Position    string             `json:"position"`
 	Title       string             `json:"title"`
 	Priority    TaskPriority       `json:"priority"`
+	Actionable  pgtype.Bool        `json:"actionable"`
 	StartAt     pgtype.Date        `json:"start_at"`
 	DueAt       pgtype.Date        `json:"due_at"`
 	EstimateMin pgtype.Int4        `json:"estimate_min"`
@@ -435,6 +441,7 @@ func (q *Queries) ListBoardTasks(ctx context.Context, arg ListBoardTasksParams) 
 			&i.Position,
 			&i.Title,
 			&i.Priority,
+			&i.Actionable,
 			&i.StartAt,
 			&i.DueAt,
 			&i.EstimateMin,
@@ -456,7 +463,7 @@ func (q *Queries) ListBoardTasks(ctx context.Context, arg ListBoardTasksParams) 
 
 const listStatuses = `-- name: ListStatuses :many
 
-SELECT s.id, s.project_id, s.name, s.color, s.category, s.wip_limit, s.position, s.triage_hint FROM board_statuses s
+SELECT s.id, s.project_id, s.name, s.color, s.category, s.wip_limit, s.position, s.triage_hint, s.agent_ready FROM board_statuses s
 JOIN projects p ON p.id = s.project_id
 WHERE s.project_id = $1 AND p.owner_id = $2
 ORDER BY s.position
@@ -486,6 +493,7 @@ func (q *Queries) ListStatuses(ctx context.Context, arg ListStatusesParams) ([]B
 			&i.WipLimit,
 			&i.Position,
 			&i.TriageHint,
+			&i.AgentReady,
 		); err != nil {
 			return nil, err
 		}
@@ -587,7 +595,7 @@ func (q *Queries) LockProject(ctx context.Context, arg LockProjectParams) (LockP
 }
 
 const moveStatus = `-- name: MoveStatus :one
-UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint
+UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_ready
 `
 
 type MoveStatusParams struct {
@@ -608,6 +616,7 @@ func (q *Queries) MoveStatus(ctx context.Context, arg MoveStatusParams) (BoardSt
 		&i.WipLimit,
 		&i.Position,
 		&i.TriageHint,
+		&i.AgentReady,
 	)
 	return i, err
 }
@@ -618,7 +627,7 @@ UPDATE tasks t SET status_id = s.id, position = $1, updated_at = now(),
 FROM board_statuses s
 WHERE t.id = $2 AND t.project_id = $3
   AND s.id = $4 AND s.project_id = t.project_id
-RETURNING t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at
+RETURNING t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable
 `
 
 type MoveTaskParams struct {
@@ -654,6 +663,7 @@ func (q *Queries) MoveTask(ctx context.Context, arg MoveTaskParams) (Task, error
 		&i.CompletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Actionable,
 	)
 	return i, err
 }
@@ -767,18 +777,19 @@ func (q *Queries) TaskPosition(ctx context.Context, arg TaskPositionParams) (str
 }
 
 const updateStatus = `-- name: UpdateStatus :one
-UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6
+UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_ready = $7
 WHERE id = $1 AND project_id = $2
-RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint
+RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_ready
 `
 
 type UpdateStatusParams struct {
-	ID        pgtype.UUID    `json:"id"`
-	ProjectID pgtype.UUID    `json:"project_id"`
-	Name      string         `json:"name"`
-	Color     string         `json:"color"`
-	Category  StatusCategory `json:"category"`
-	WipLimit  pgtype.Int4    `json:"wip_limit"`
+	ID         pgtype.UUID    `json:"id"`
+	ProjectID  pgtype.UUID    `json:"project_id"`
+	Name       string         `json:"name"`
+	Color      string         `json:"color"`
+	Category   StatusCategory `json:"category"`
+	WipLimit   pgtype.Int4    `json:"wip_limit"`
+	AgentReady bool           `json:"agent_ready"`
 }
 
 func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (BoardStatus, error) {
@@ -789,6 +800,7 @@ func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (Boa
 		arg.Color,
 		arg.Category,
 		arg.WipLimit,
+		arg.AgentReady,
 	)
 	var i BoardStatus
 	err := row.Scan(
@@ -800,6 +812,7 @@ func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (Boa
 		&i.WipLimit,
 		&i.Position,
 		&i.TriageHint,
+		&i.AgentReady,
 	)
 	return i, err
 }
@@ -841,9 +854,9 @@ func (q *Queries) UpdateTag(ctx context.Context, arg UpdateTagParams) (Tag, erro
 
 const updateTask = `-- name: UpdateTask :one
 UPDATE tasks SET title = $3, description = $4, priority = $5, start_at = $6,
-                 due_at = $7, estimate_min = $8, archived_at = $9, updated_at = now()
+                 due_at = $7, estimate_min = $8, archived_at = $9, actionable = $10, updated_at = now()
 WHERE id = $1 AND project_id = $2
-RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at
+RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable
 `
 
 type UpdateTaskParams struct {
@@ -856,6 +869,7 @@ type UpdateTaskParams struct {
 	DueAt       pgtype.Date        `json:"due_at"`
 	EstimateMin pgtype.Int4        `json:"estimate_min"`
 	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
+	Actionable  pgtype.Bool        `json:"actionable"`
 }
 
 // Full-row write; the handler merges a PATCH onto GetTask first.
@@ -870,6 +884,7 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		arg.DueAt,
 		arg.EstimateMin,
 		arg.ArchivedAt,
+		arg.Actionable,
 	)
 	var i Task
 	err := row.Scan(
@@ -888,6 +903,7 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		&i.CompletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Actionable,
 	)
 	return i, err
 }

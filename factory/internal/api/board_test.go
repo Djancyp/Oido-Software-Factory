@@ -302,12 +302,54 @@ func TestBoardFlow(t *testing.T) {
 	must(do(alice, "DELETE", D(t1, t2), ""), 204, "remove blocker")
 	must(do(alice, "DELETE", D(t1, t2), ""), 404, "remove blocker again")
 
+	// --- ready gate: agent_ready only on todo columns; ranks + reasons
+	must(do(alice, "PATCH", P+"/statuses/"+done.ID, `{"agent_ready":true}`), 400, "agent_ready on done column")
+	must(do(alice, "POST", P+"/statuses", `{"name":"R","agent_ready":true}`), 400, "agent_ready on create")
+	var ready status
+	must(do(alice, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`), 201, "ready column", &ready)
+	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"agent_ready":true}`), 200, "flag ready")
+	var ra, rb task
+	must(do(alice, "POST", P+"/tasks", `{"title":"ra","status_id":"`+ready.ID+`","priority":"normal"}`), 201, "ra", &ra)
+	must(do(alice, "POST", P+"/tasks", `{"title":"rb","status_id":"`+ready.ID+`","priority":"urgent"}`), 201, "rb", &rb)
+	must(do(alice, "POST", P+"/tasks", `{"title":"x","status_id":"`+todo.ID+`","actionable":true}`), 400, "actionable on create")
+	must(do(alice, "PATCH", P+"/tasks/"+ra.ID, `{"actionable":true}`), 200, "judge ra")
+	must(do(alice, "PATCH", P+"/tasks/"+rb.ID, `{"actionable":true}`), 200, "judge rb")
+	must(do(alice, "PUT", P+"/tasks/"+rb.ID+"/blockers/"+t2.ID, ""), 204, "block rb")
+	type rq struct {
+		Tasks []struct {
+			ID      string
+			Rank    int
+			Reasons []string
+		}
+	}
+	var q rq
+	must(do(bob, "GET", P+"/ready", ""), 404, "foreign ready")
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready", &q)
+	if len(q.Tasks) != 2 || q.Tasks[0].ID != ra.ID || q.Tasks[0].Rank != 1 || q.Tasks[1].Rank != 0 || q.Tasks[1].Reasons[0] != "blocked" {
+		t.Fatalf("ready while rb blocked: %+v", q.Tasks)
+	}
+	must(do(alice, "DELETE", P+"/tasks/"+rb.ID+"/blockers/"+t2.ID, ""), 204, "unblock rb")
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready", &q)
+	if q.Tasks[0].ID != rb.ID || q.Tasks[0].Rank != 1 || q.Tasks[1].Rank != 2 {
+		t.Fatalf("urgent first: %+v", q.Tasks)
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+rb.ID, `{"actionable":null}`), 200, "unjudge rb")
+	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"category":"active"}`), 200, "ready → active clears flag", &ready)
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready", &q)
+	if len(q.Tasks) != 0 {
+		t.Fatalf("flag not cleared with category: %+v", q.Tasks)
+	}
+	for _, x := range []task{ra, rb} {
+		must(do(alice, "DELETE", P+"/tasks/"+x.ID, ""), 204, "cleanup ready task")
+	}
+	must(do(alice, "DELETE", P+"/statuses/"+ready.ID, ""), 204, "cleanup ready column")
+
 	// --- delete task, numbers never reused
 	must(do(bob, "DELETE", P+"/tasks/"+t3.ID, ""), 404, "delete foreign task")
 	must(do(alice, "DELETE", P+"/tasks/"+t3.ID, ""), 204, "delete task")
 	must(do(alice, "POST", P+"/tasks", `{"title":"after","status_id":"`+todo.ID+`"}`), 201, "create after delete", &got)
-	if got.Number != 25 {
-		t.Fatalf("number after delete: %d, want 25", got.Number)
+	if got.Number != 27 { // ra=25, rb=26 (deleted), never reused
+		t.Fatalf("number after delete: %d, want 27", got.Number)
 	}
 	must(do(alice, "DELETE", P, ""), 204, "delete project cascades board")
 }

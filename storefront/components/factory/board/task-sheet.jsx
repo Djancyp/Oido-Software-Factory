@@ -45,14 +45,14 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "cn";
 
-import { PRIORITY } from "./model";
+import { PRIORITY, holdText } from "./model";
 
 export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#87909e"];
 
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
-export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, allTasks, onMove, onClose }) {
+export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, allTasks, onMove, onClose }) {
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="right" className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
@@ -73,6 +73,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
               syncedRepos={syncedRepos}
               triageEnabled={triageEnabled}
               deps={deps}
+              queue={queue}
               allTasks={allTasks}
               onMove={onMove}
               onClose={onClose}
@@ -84,7 +85,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
   );
 }
 
-function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, allTasks, onMove, onClose }) {
+function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, allTasks, onMove, onClose }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState(null);
   const run = (fn) =>
@@ -226,6 +227,28 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
               onCreate={(name, color) => run(() => createTagOnTask(projectId, task.id, name, color))}
             />
           </div>
+        </Field>
+
+        <Field>
+          <FieldLabel htmlFor="task-actionable">Ready for an agent</FieldLabel>
+          <NativeSelect
+            id="task-actionable"
+            className="w-full"
+            value={task.actionable == null ? "" : String(task.actionable)}
+            onChange={(e) => save("actionable", e.currentTarget.value === "" ? null : e.currentTarget.value === "true")}
+            aria-describedby="task-actionable-desc"
+          >
+            <NativeSelectOption value="">Not judged yet</NativeSelectOption>
+            <NativeSelectOption value="true">Actionable: clear scope and done criteria</NativeSelectOption>
+            <NativeSelectOption value="false">Not actionable: needs more detail</NativeSelectOption>
+          </NativeSelect>
+          <FieldDescription id="task-actionable-desc">
+            {!queue
+              ? "Agents only take tasks from a column marked for agents."
+              : queue.rank
+                ? `Agent queue position #${queue.rank}.`
+                : `Agents skip it: ${holdText(queue.reasons)}.`}
+          </FieldDescription>
         </Field>
 
         <DependencySection

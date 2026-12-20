@@ -70,7 +70,7 @@ export async function deleteStatus(projectId, statusId) {
 
 // patch: any of title, description, priority, start_at, due_at,
 // estimate_min, archived; null clears. The service validates every field.
-const TASK_FIELDS = ["title", "description", "priority", "start_at", "due_at", "estimate_min", "archived"];
+const TASK_FIELDS = ["title", "description", "priority", "start_at", "due_at", "estimate_min", "archived", "actionable"];
 
 export async function updateTask(projectId, taskId, patch) {
   const body = Object.fromEntries(Object.entries(patch ?? {}).filter(([k]) => TASK_FIELDS.includes(k)));
@@ -112,7 +112,7 @@ export async function deleteTag(projectId, tagId) {
 // patch: any of name, color, category, wip_limit (null clears the limit).
 export async function updateStatus(projectId, statusId, patch) {
   const body = Object.fromEntries(
-    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit"].includes(k)),
+    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_ready"].includes(k)),
   );
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", body);
 }

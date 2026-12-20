@@ -20,20 +20,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  ChevronsLeftRightIcon,
-  CircleAlertIcon,
-  ChevronsRightLeftIcon,
-  EllipsisIcon,
-  PencilIcon,
-  Settings2Icon,
-  PlusIcon,
-  SparklesIcon,
-  Trash2Icon,
-  XIcon,
-} from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, EllipsisIcon, PencilIcon, PlusIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { startTransition, useEffect, useMemo, useOptimistic, useRef, useState } from "react";
 
@@ -235,6 +222,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
     github: board.github?.[t.id],
     suggestions: board.triage?.tasks?.[t.id],
     blocked: deps[t.id]?.open ?? 0,
+    queue: board.ready?.[t.id],
     projectKey: view.project.key,
     tags,
     statuses: view.statuses,
@@ -384,6 +372,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
         syncedRepos={syncedRepos}
         triageEnabled={triageOn}
         deps={openTask?.id ? deps[openTask.id] : undefined}
+        queue={openTask?.id ? board.ready?.[openTask.id] : undefined}
         allTasks={board.tasks}
         onMove={(sid) => openTask?.id && moveToEnd(openTask.id, sid)}
         onClose={closeTask}
@@ -486,6 +475,9 @@ function Column({
               className={cn("truncate text-sm font-medium", collapsed && "[writing-mode:vertical-rl]")}
             >
               {status.name}
+              {status.agent_ready && (
+                <BotIcon className="ml-1.5 inline size-3.5 align-[-2px] text-primary" aria-label="(agents take tasks from here)" />
+              )}
             </h2>
           )}
           <span className={cn("text-xs text-muted-foreground tabular-nums", over && "font-medium text-destructive")}>

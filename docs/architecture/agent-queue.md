@@ -1,6 +1,6 @@
 # Agent Work Queue: Dependencies, Ranking, Ready Gate, Claims — Design
 
-Status: **Proposed** (2026-12-20). Built: step 1 (dependencies).
+Status: **Proposed** (2026-12-20). Built: steps 1–2 (dependencies, ready gate and rank).
 Builds on board.md (tasks, statuses), triage.md (Jev, job and run tables) and github-issues.md.
 
 Goal: an LLM coding agent asks the factory "what next?", gets exactly one task that is unblocked,
@@ -276,7 +276,11 @@ tasks not claimed).
 ## Build order
 1. ✅ Migration 000006 deps + cycle check + board payload (`deps`) + `blocker_ids` on GET task + card "Blocked"
    badge + sheet "Blocked by / Blocks". Tests: `TestBoardFlow` dependency block, `model.test.mjs`.
-2. `agent_ready` flag, `actionable` column, ready query + `GET /ready` with reasons, Ready column UI.
+2. ✅ `agent_ready` flag (todo columns only, DB CHECK; cleared when the column changes category),
+   `actionable` column, `QueueFacts` query + pure gate/rank in `internal/queue` (table test), `GET /ready`,
+   `ready` in `GET /board`. UI: column switch, card "#n" / "Held" with reasons, "Ready for an agent" in
+   the panel. Gate and rank run in Go rather than one SQL statement, so reasons and order share one
+   tested function; claim (step 4) will call the same `queue.Rank`.
 3. Triage: `actionable` and `dep_<id>` questions, live probe again (triage.md step 4 method).
 4. Agent tokens + `/agent/*` router + Traefik route + claim/heartbeat/complete/release + reaper +
    `agent_events`. API test: 10 concurrent claims → 10 distinct tasks in rank order.

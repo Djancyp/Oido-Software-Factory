@@ -31,7 +31,7 @@ VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
 -- name: UpdateStatus :one
-UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6
+UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_ready = $7
 WHERE id = $1 AND project_id = $2
 RETURNING *;
 
@@ -49,7 +49,7 @@ DELETE FROM board_statuses WHERE id = $1 AND project_id = $2;
 
 -- Board payload: no description (loaded with the detail sheet, ADR-B06).
 -- name: ListBoardTasks :many
-SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority,
+SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
        t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
        t.created_at, t.updated_at,
        COALESCE(array_agg(tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids
@@ -109,7 +109,7 @@ RETURNING *;
 -- Full-row write; the handler merges a PATCH onto GetTask first.
 -- name: UpdateTask :one
 UPDATE tasks SET title = $3, description = $4, priority = $5, start_at = $6,
-                 due_at = $7, estimate_min = $8, archived_at = $9, updated_at = now()
+                 due_at = $7, estimate_min = $8, archived_at = $9, actionable = $10, updated_at = now()
 WHERE id = $1 AND project_id = $2
 RETURNING *;
 

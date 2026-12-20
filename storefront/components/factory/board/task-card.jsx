@@ -2,7 +2,7 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArchiveIcon, BanIcon, CalendarIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
+import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "cn";
 
-import { PRIORITY, isOverdue } from "./model";
+import { PRIORITY, holdText, isOverdue } from "./model";
 
 const fmtDate = (d) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
@@ -47,7 +47,7 @@ export function TaskKey({ projectKey, number }) {
 }
 
 // Presentational card; SortableTaskCard adds drag behaviour, DragOverlay uses it bare.
-export function TaskCard({ task, github, suggestions, blocked, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
+export function TaskCard({ task, github, suggestions, blocked, queue, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -132,6 +132,21 @@ export function TaskCard({ task, github, suggestions, blocked, projectKey, tags,
               {suggestions}
               <span className="sr-only"> triage suggestion{suggestions === 1 ? "" : "s"} to review</span>
             </span>
+          </span>
+        )}
+        {queue?.rank > 0 && (
+          <span className="inline-flex items-center gap-1 font-medium text-primary">
+            <BotIcon className="size-3" aria-hidden />
+            <span>
+              <span className="sr-only">Agent queue position </span>#{queue.rank}
+            </span>
+          </span>
+        )}
+        {queue && !queue.rank && (
+          <span className="inline-flex items-center gap-1" title={`Agents skip it: ${holdText(queue.reasons)}`}>
+            <BotIcon className="size-3 opacity-50" aria-hidden />
+            <span className="sr-only">Agents skip it: {holdText(queue.reasons)}</span>
+            <span aria-hidden>Held</span>
           </span>
         )}
         {blocked > 0 && !task.completed_at && (

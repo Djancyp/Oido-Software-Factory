@@ -1,0 +1,109 @@
+// Package queue decides which tasks an agent may take and in what order
+// (docs/architecture/agent-queue.md, ADR-Q02/Q03). Pure: the facts come from
+// store.QueueFacts; GET /ready and the claim endpoint both rank through Rank.
+package queue
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+)
+
+// DueSoon: a due date within this many days jumps ahead of undated work.
+const DueSoon = 3
+
+// Reasons a task in a Ready column is held back, in display order.
+const (
+	Blocked       = "blocked"     // a blocker isn't in a done column
+	NoPriority    = "no_priority" // priority is none
+	Unjudged      = "unjudged"    // actionable not set yet (triage or a person)
+	NotActionable = "not_actionable"
+	Suggestions   = "suggestions" // open triage suggestions to review
+)
+
+type Entry struct {
+	store.QueueFactsRow
+	Rank    int      `json:"rank,omitempty"` // 1 = next; 0 = held back
+	Reasons []string `json:"reasons"`
+}
+
+// Gate lists why t can't be handed out; empty = ready.
+func Gate(t store.QueueFactsRow) []string {
+	r := []string{}
+	if t.OpenBlockers > 0 {
+		r = append(r, Blocked)
+	}
+	if t.Priority == store.TaskPriorityNone {
+		r = append(r, NoPriority)
+	}
+	switch {
+	case !t.Actionable.Valid:
+		r = append(r, Unjudged)
+	case !t.Actionable.Bool:
+		r = append(r, NotActionable)
+	}
+	if t.OpenSuggestions > 0 {
+		r = append(r, Suggestions)
+	}
+	return r
+}
+
+// Rank returns ready tasks first, best first, then held-back ones by board
+// order. Order: priority, due within DueSoon (earliest first), how many open
+// tasks it unblocks, column position, card position. Card position last
+// means dragging a card up is the human override.
+func Rank(facts []store.QueueFactsRow, today time.Time) []Entry {
+	soon := today.AddDate(0, 0, DueSoon)
+	due := func(t store.QueueFactsRow) (bool, time.Time) {
+		return t.DueAt.Valid && !t.DueAt.Time.After(soon), t.DueAt.Time
+	}
+	out := make([]Entry, len(facts))
+	for i, f := range facts {
+		out[i] = Entry{QueueFactsRow: f, Reasons: Gate(f)}
+	}
+	slices.SortStableFunc(out, func(a, b Entry) int {
+		if ra, rb := len(a.Reasons) == 0, len(b.Reasons) == 0; ra != rb {
+			if ra {
+				return -1
+			}
+			return 1
+		} else if ra {
+			if c := prio(a.Priority) - prio(b.Priority); c != 0 {
+				return c
+			}
+			da, ta := due(a.QueueFactsRow)
+			db, tb := due(b.QueueFactsRow)
+			switch {
+			case da && !db:
+				return -1
+			case db && !da:
+				return 1
+			case da && db && !ta.Equal(tb):
+				return ta.Compare(tb)
+			}
+			if c := int(b.Unblocks) - int(a.Unblocks); c != 0 {
+				return c
+			}
+		}
+		if c := strings.Compare(a.StatusPosition, b.StatusPosition); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Position, b.Position)
+	})
+	for i := range out {
+		if len(out[i].Reasons) > 0 {
+			break
+		}
+		out[i].Rank = i + 1
+	}
+	return out
+}
+
+// enum order = urgency (migration 000002)
+func prio(p store.TaskPriority) int {
+	return slices.Index([]store.TaskPriority{
+		store.TaskPriorityUrgent, store.TaskPriorityHigh, store.TaskPriorityNormal, store.TaskPriorityLow, store.TaskPriorityNone,
+	}, p)
+}

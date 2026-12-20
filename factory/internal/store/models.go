@@ -131,6 +131,7 @@ type BoardStatus struct {
 	WipLimit   pgtype.Int4    `json:"wip_limit"`
 	Position   string         `json:"position"`
 	TriageHint pgtype.Text    `json:"triage_hint"`
+	AgentReady bool           `json:"agent_ready"`
 }
 
 type GithubInstallation struct {
@@ -219,6 +220,7 @@ type Task struct {
 	CompletedAt pgtype.Timestamptz `json:"completed_at"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	Actionable  pgtype.Bool        `json:"actionable"`
 }
 
 type TaskDependency struct {

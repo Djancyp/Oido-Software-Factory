@@ -124,3 +124,15 @@ export function dependencyIndex(deps, tasks) {
   }
   return idx;
 }
+
+// ---- agent queue (board.ready = {task id: {rank, reasons}}, agent_ready columns only)
+
+export const HOLD_REASONS = {
+  blocked: "blocked",
+  no_priority: "no priority",
+  unjudged: "not marked actionable yet",
+  not_actionable: "not actionable",
+  suggestions: "triage suggestions to review",
+};
+
+export const holdText = (reasons) => (reasons ?? []).map((r) => HOLD_REASONS[r] ?? r).join(", ");

@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/queue"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 
@@ -44,6 +45,7 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.detachTag))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.addBlocker))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.removeBlocker))
+	mux.Handle("GET /projects/{id}/ready", requireUser(s.getReady))
 
 	mux.Handle("POST /projects/{id}/tags", requireUser(s.createTag))
 	mux.Handle("PATCH /projects/{id}/tags/{tag_id}", requireUser(s.updateTag))
@@ -102,6 +104,14 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
+	facts, err := s.Q.QueueFacts(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	ready := map[string]any{} // task id → {rank, reasons}, tasks in agent_ready columns only
+	for _, e := range queue.Rank(facts, today()) {
+		ready[e.ID.String()] = map[string]any{"rank": e.Rank, "reasons": e.Reasons}
+	}
 	if len(tasks) > MaxBoardTasks {
 		http.Error(w, "board too large: archive or delete tasks", http.StatusConflict)
 		return
@@ -113,6 +123,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"tasks":    orEmpty(tasks),
 		"github":   github, // task id → issue link
 		"deps":     orEmpty(deps),
+		"ready":    ready,
 		"triage":   map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})
 }
@@ -125,6 +136,7 @@ type statusBody struct {
 	Category   opt[store.StatusCategory] `json:"category"`
 	WipLimit   opt[int32]                `json:"wip_limit"`
 	TriageHint opt[string]               `json:"triage_hint"` // PATCH only; "" / null clears
+	AgentReady opt[bool]                 `json:"agent_ready"` // agents take tasks from here; todo columns only
 }
 
 // apply merges b onto st and validates the result.
@@ -141,6 +153,11 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 	if b.WipLimit.set {
 		st.WipLimit = int4(b.WipLimit)
 	}
+	if b.AgentReady.set {
+		st.AgentReady = b.AgentReady.or(false)
+	} else if b.Category.set && st.Category != store.StatusCategoryTodo {
+		st.AgentReady = false // a column that stops being "not started" stops feeding agents
+	}
 	switch {
 	case !runeLen(st.Name, 1, 50):
 		return "name must be 1-50 characters"
@@ -150,6 +167,8 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 		return "category must be todo, active or done"
 	case st.WipLimit.Valid && st.WipLimit.Int32 <= 0:
 		return "wip_limit must be positive or null"
+	case st.AgentReady && st.Category != store.StatusCategoryTodo:
+		return "agent_ready needs a not-started (todo) column"
 	}
 	return ""
 }
@@ -163,8 +182,8 @@ func (s *Server) createStatus(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	if b.TriageHint.set {
-		http.Error(w, "set triage_hint with PATCH", http.StatusBadRequest)
+	if b.TriageHint.set || b.AgentReady.set {
+		http.Error(w, "set triage_hint and agent_ready with PATCH", http.StatusBadRequest)
 		return
 	}
 	st := store.BoardStatus{}
@@ -226,7 +245,7 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		st, err = q.UpdateStatus(r.Context(), store.UpdateStatusParams{
-			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit,
+			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, AgentReady: st.AgentReady,
 		})
 		if err == nil && st.Category != oldCategory {
 			err = q.SyncCompleted(r.Context(), store.SyncCompletedParams{Category: st.Category, StatusID: sid})
@@ -329,7 +348,8 @@ type taskBody struct {
 	StartAt     opt[string]             `json:"start_at"`
 	DueAt       opt[string]             `json:"due_at"`
 	EstimateMin opt[int32]              `json:"estimate_min"`
-	Archived    opt[bool]               `json:"archived"` // update only
+	Archived    opt[bool]               `json:"archived"`   // update only
+	Actionable  opt[bool]               `json:"actionable"` // update only; null = not judged
 }
 
 func (b taskBody) apply(t *store.Task) string {
@@ -355,6 +375,9 @@ func (b taskBody) apply(t *store.Task) string {
 	}
 	if b.EstimateMin.set {
 		t.EstimateMin = int4(b.EstimateMin)
+	}
+	if b.Actionable.set {
+		t.Actionable = pgtype.Bool{Bool: b.Actionable.or(false), Valid: b.Actionable.v != nil}
 	}
 	if b.Archived.set {
 		switch archived := b.Archived.or(false); {
@@ -389,8 +412,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	statusID := b.StatusID.or(pgtype.UUID{})
-	if !statusID.Valid || b.Archived.set {
-		http.Error(w, "status_id required; archived not allowed on create", http.StatusBadRequest)
+	if !statusID.Valid || b.Archived.set || b.Actionable.set {
+		http.Error(w, "status_id required; archived and actionable not allowed on create", http.StatusBadRequest)
 		return
 	}
 	t := store.Task{Priority: store.TaskPriorityNone}
@@ -505,7 +528,7 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		}
 		t, err = q.UpdateTask(ctx, store.UpdateTaskParams{
 			ID: tid, ProjectID: pid, Title: t.Title, Description: t.Description, Priority: t.Priority,
-			StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin, ArchivedAt: t.ArchivedAt,
+			StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin, ArchivedAt: t.ArchivedAt, Actionable: t.Actionable,
 		})
 		if err != nil {
 			return err
@@ -695,6 +718,27 @@ func (s *Server) removeBlocker(w http.ResponseWriter, r *http.Request) {
 	n, err := s.Q.RemoveDependency(r.Context(), store.RemoveDependencyParams{TaskID: tid, BlockerID: bid, ID: pid, OwnerID: userID(r.Context())})
 	s.writeRows(w, r, n, err)
 }
+
+// getReady: tasks in agent_ready columns, ready ones ranked first (rank 1 =
+// what an agent gets next), then held-back ones with their reasons.
+func (s *Server) getReady(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, OwnerID: userID(ctx)}); s.boardErr(w, r, err, "") {
+		return
+	}
+	facts, err := s.Q.QueueFacts(ctx, pid)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": orEmpty(queue.Rank(facts, today()))})
+}
+
+// today in UTC, like due_at dates.
+func today() time.Time { return time.Now().UTC().Truncate(24 * time.Hour) }
 
 // ---------- tags ----------
 
