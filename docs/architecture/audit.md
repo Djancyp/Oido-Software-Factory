@@ -1,6 +1,6 @@
 # Audit trail and live project dashboard
 
-Status: accepted (2026-12-20); steps 1–4 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
+Status: accepted (2026-12-20); steps 1–5 built (Flow metrics pending). Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
 and the live board in [board.md](board.md).
 
 ## Why
@@ -221,5 +221,16 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    the top); filters `task`, `actor`, `user` (a person and their agents), `area` (`task`, `agent`,
    `pr`, …). Planner: per-partition `(project_id, id)` index scans merged under the LIMIT.
    Tests: `TestActivityFeed`, `TestBoardEvents` (activity event).
-5. Dashboard: Now, Queue, Feed. Then Flow metrics.
+5. Dashboard: Now, Queue, Feed. Then Flow metrics. ✅ (Now, Queue, Feed)
+   As built: project Overview page (`app/factory/projects/[id]/page.js`). **Agents working now** from the
+   board's `claims` (agent · person, refining/coding, ticket, latest note, time working, runtime ·
+   model · host as reported; "hasn't checked in lately" when the lease has < 10 min left). **Agent
+   queue** from `/ready`: per role, the next three and held counts by reason. **Activity**
+   (`components/factory/activity/live-activity.jsx`): server-rendered first page, then live — the
+   project stream's `activity` → `?after=<newest id>` (reconnect does the same; `has_more` reloads the
+   top), `change` → `router.refresh()` for the other cards; area filter, "Show older" (`?before`).
+   Wording in `activity/model.js` (tested); agent text shown as plain text. Times are formatted in the
+   browser (the server's zone isn't the reader's). Verified live in the browser: an agent's claim and
+   note appeared on an open page without a reload.
+   Not built yet: Flow metrics (throughput, time per stage, feedback rounds, prediction misses).
 6. Retention job (drop old partitions), operator pseudonymise function.

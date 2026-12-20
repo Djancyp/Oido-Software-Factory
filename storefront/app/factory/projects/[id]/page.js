@@ -1,8 +1,10 @@
-import { ArrowRightIcon, LockIcon } from "lucide-react";
+import { ArrowRightIcon, BotIcon, LockIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
-import { PRIORITY, isOverdue, toView } from "@/components/factory/board/model";
+import { quiet } from "@/components/factory/activity/model";
+import { LiveActivity } from "@/components/factory/activity/live-activity";
+import { HOLD_REASONS, PRIORITY, isOverdue, toView } from "@/components/factory/board/model";
 import { RepoMeta } from "@/components/factory/repo-stats";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -53,7 +55,12 @@ function Bars({ rows, label }) {
 export default async function ProjectPage({ params }) {
   const { id } = await params;
   const base = `/projects/${encodeURIComponent(id)}`;
-  const [proj, board] = await Promise.all([factory(base), factory(`${base}/board`)]);
+  const [proj, board, activity, ready] = await Promise.all([
+    factory(base),
+    factory(`${base}/board`),
+    factory(`${base}/activity`),
+    factory(`${base}/ready`),
+  ]);
   if (proj.status === 401 || board.status === 401) redirect("/");
   if (proj.status === 404) notFound();
   const { project, repos } = proj.data;
@@ -85,7 +92,7 @@ export default async function ProjectPage({ params }) {
     );
   }
 
-  const { statuses, tasks, github, triage } = board.data;
+  const { statuses, tasks, github, triage, claims } = board.data;
   const category = Object.fromEntries(statuses.map((s) => [s.id, s.category]));
   const open = tasks.filter((t) => category[t.status_id] !== "done");
   const active = open.filter((t) => category[t.status_id] === "active");
@@ -108,9 +115,99 @@ export default async function ProjectPage({ params }) {
     count: open.filter((t) => t.priority === p).length,
   }));
 
+  // Agents (audit.md step 5): who works on what right now, and what's next.
+  const taskById = Object.fromEntries(tasks.map((t) => [t.id, t]));
+  const working = Object.entries(claims ?? {})
+    .map(([id, c]) => ({ ...c, task: taskById[id] }))
+    .filter((c) => c.task)
+    .sort((a, b) => (a.claimed_at < b.claimed_at ? -1 : 1));
+  const queue = ready.status === 200 ? ready.data.tasks : [];
+  const nextUp = ["refine", "code"].map((role) => ({
+    role,
+    ready: queue.filter((q) => q.role === role && q.rank > 0).sort((a, b) => a.rank - b.rank),
+    held: queue.filter((q) => q.role === role && !q.rank),
+  }));
+  const heldBy = (held) =>
+    Object.entries(
+      held.flatMap((q) => q.reasons).reduce((m, r) => ({ ...m, [r]: (m[r] ?? 0) + 1 }), {}),
+    ).sort((a, b) => b[1] - a[1]);
+  // elapsed, not a clock time: the server's time zone isn't the reader's
+  const since = (iso) => {
+    const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60_000));
+    return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
       {header}
+
+      <section aria-label="Agents" className="grid gap-4 md:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Agents working now</CardTitle>
+            <CardDescription>Runtime, machine and progress are as the agent reports them.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {working.length === 0 ? (
+              <p className="text-muted-foreground">No agent holds a ticket right now.</p>
+            ) : (
+              <ul className="flex flex-col gap-3">
+                {working.map((c) => {
+                  const key = `${project.key}-${c.task.number}`;
+                  const how = [c.client?.runtime, c.client?.model, c.client?.host].filter(Boolean).join(" · ");
+                  return (
+                    <li key={c.task.id} className="flex flex-col gap-0.5 text-sm">
+                      <span className="inline-flex min-w-0 items-baseline gap-2">
+                        <BotIcon className="size-3.5 shrink-0 self-center text-primary" aria-hidden />
+                        <span className="font-medium">{c.agent}</span>
+                        <span className="text-muted-foreground">· {c.user}</span>
+                        <span className="text-muted-foreground">{c.role === "refine" ? "refining" : "coding"}</span>
+                      </span>
+                      <Link href={href(`/board?task=${key}`)} className="truncate hover:underline">
+                        <span className="font-mono text-xs text-muted-foreground">{key}</span> {c.task.title}
+                      </Link>
+                      {c.note && <span className="truncate text-muted-foreground">“{c.note}”</span>}
+                      <span className="text-xs text-muted-foreground">
+                        working for {since(c.claimed_at)}
+                        {how && ` · ${how}`}
+                        {quiet(c) && <span className="text-destructive"> · hasn&apos;t checked in lately</span>}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Agent queue</CardTitle>
+            <CardDescription>What agents get next, and what is held back.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            {nextUp.map(({ role, ready: r, held }) => (
+              <div key={role} className="flex flex-col gap-1 text-sm">
+                <span className="font-medium">
+                  {role === "refine" ? "Refining" : "Coding"}: {r.length} ready{held.length > 0 && `, ${held.length} held`}
+                </span>
+                {r.slice(0, 3).map((q) => (
+                  <Link key={q.id} href={href(`/board?task=${project.key}-${q.number}`)} className="truncate hover:underline">
+                    <span className="font-mono text-xs text-muted-foreground">#{q.rank}</span> {project.key}-{q.number} {q.title}
+                  </Link>
+                ))}
+                {heldBy(held).map(([reason, n]) => (
+                  <span key={reason} className="text-muted-foreground">
+                    {n} {HOLD_REASONS[reason] ?? reason}
+                  </span>
+                ))}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      </section>
+
+      {activity.status === 200 && <LiveActivity projectId={project.id} projectKey={project.key} initial={activity.data} />}
 
       <section aria-label="Summary" className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Stat label="Open tasks" value={open.length} />
