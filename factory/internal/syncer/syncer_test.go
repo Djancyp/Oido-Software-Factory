@@ -233,6 +233,11 @@ func TestSync(t *testing.T) {
 	if got != (taskRow{"Crash", "steps", "To do", "bug"}) {
 		t.Fatalf("imported: %+v", got)
 	}
+	var imported int
+	one(&imported, "SELECT count(*) FROM audit_events WHERE project_id = $1 AND action = 'issue.imported' AND actor_name = 'GitHub'", proj)
+	if imported != 1 {
+		t.Fatalf("import audited %d times", imported)
+	}
 	var count int
 	one(&count, "SELECT count(*) FROM task_github WHERE github_repo_id = $1", repoID)
 	var color string

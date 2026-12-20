@@ -20,8 +20,12 @@ type Actor struct {
 	Name string
 }
 
-func Agent(token pgtype.UUID) Actor { return Actor{Kind: store.AuditActorAgent, ID: token, Name: "a revoked agent"} }
-func User(id pgtype.UUID) Actor     { return Actor{Kind: store.AuditActorUser, ID: id, Name: "a deleted user"} }
+func Agent(token pgtype.UUID) Actor {
+	return Actor{Kind: store.AuditActorAgent, ID: token, Name: "a revoked agent"}
+}
+func User(id pgtype.UUID) Actor {
+	return Actor{Kind: store.AuditActorUser, ID: id, Name: "a deleted user"}
+}
 
 var (
 	GitHub = Actor{Kind: store.AuditActorGithub, Name: "GitHub"}

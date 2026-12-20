@@ -27,8 +27,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/queue"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
@@ -68,7 +68,13 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	rand.Read(raw) // never fails (crypto/rand, Go ≥ 1.24)
 	token := tokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	sum := sha256.Sum256([]byte(token))
-	row, err := s.Q.CreateAgentToken(r.Context(), store.CreateAgentTokenParams{Name: name, Hash: sum[:], ProjectID: pid, UserID: userID(r.Context())})
+	var row store.CreateAgentTokenRow
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if row, err = q.CreateAgentToken(r.Context(), store.CreateAgentTokenParams{Name: name, Hash: sum[:], ProjectID: pid, UserID: userID(r.Context())}); err != nil {
+			return err
+		}
+		return record(r, q, pid, noTask, "token.create", map[string]any{"token_id": row.ID, "name": name}) // never the secret
+	})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -103,7 +109,10 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 		if n, err = q.RevokeAgentToken(r.Context(), store.RevokeAgentTokenParams{ID: tok, ProjectID: pid, UserID: userID(r.Context())}); err != nil || n == 0 {
 			return err
 		}
-		return q.ExpireTokenClaims(r.Context(), tok)
+		if err = q.ExpireTokenClaims(r.Context(), tok); err != nil {
+			return err
+		}
+		return record(r, q, pid, noTask, "token.revoke", map[string]any{"token_id": tok})
 	})
 	s.writeRows(w, r, n, err)
 }

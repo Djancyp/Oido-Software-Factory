@@ -187,6 +187,12 @@ func TestTriageFlow(t *testing.T) {
 	must(do(alice, "POST", run+"/suggestions/0/dismiss", ""), 409, "dismiss accepted")
 	must(do(alice, "POST", run+"/undo", ""), 204, "undo")
 	must(do(alice, "POST", run+"/undo", ""), 409, "undo twice")
+	var trail string
+	pool.QueryRow(ctx, `SELECT string_agg(actor_kind || ':' || action, ',' ORDER BY id) FROM audit_events
+		WHERE task_id = $1 AND action LIKE 'triage.%'`, task.ID).Scan(&trail)
+	if !strings.HasPrefix(trail, "triage:triage.run,") || !strings.HasSuffix(trail, "user:triage.accept,user:triage.undo") {
+		t.Fatalf("triage audit: %q", trail)
+	}
 	must(do(alice, "GET", base+"/tasks/1", ""), 200, "task after undo", &cur)
 	if cur.StatusID != todo || cur.Priority != "none" || len(cur.TagIDs) != 1 || cur.Actionable != nil {
 		t.Fatalf("after undo: %+v", cur)

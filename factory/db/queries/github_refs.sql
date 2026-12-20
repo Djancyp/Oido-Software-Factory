@@ -17,7 +17,10 @@ SELECT t.id, s.category FROM tasks t JOIN board_statuses s ON s.id = t.status_id
 WHERE t.project_id = $1 AND t.number = $2;
 
 -- Upsert unless the stored row is newer (out-of-order delivery).
--- name: UpsertTaskPR :exec
+-- name: TaskPRState :one
+SELECT state FROM task_pull_requests WHERE task_id = $1 AND github_repo_id = $2 AND number = $3;
+
+-- name: UpsertTaskPR :execrows
 INSERT INTO task_pull_requests (task_id, project_id, github_repo_id, number, title, url, state, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (task_id, github_repo_id, number) DO UPDATE

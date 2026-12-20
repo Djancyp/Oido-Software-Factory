@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/ghsync"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
@@ -98,11 +99,17 @@ func (s *Syncer) ApplyIssue(ctx context.Context, repoID int64, is github.Issue, 
 		switch {
 		case action == "deleted":
 			if linked {
+				if err := audit.Record(ctx, q, rs.ProjectID, link.TaskID, audit.GitHub, "issue.deleted", map[string]any{"issue": is.Number}); err != nil {
+					return err
+				}
 				return q.DeleteTaskByID(ctx, link.TaskID)
 			}
 			return nil
 		case action == "transferred":
 			if linked {
+				if err := audit.Record(ctx, q, rs.ProjectID, link.TaskID, audit.GitHub, "issue.transferred", map[string]any{"issue": is.Number}); err != nil {
+					return err
+				}
 				return q.DeleteLink(ctx, link.TaskID)
 			}
 			return nil
@@ -127,6 +134,11 @@ func (s *Syncer) ApplyIssue(ctx context.Context, repoID int64, is github.Issue, 
 		closedOK, err := applyLocal(ctx, q, rs.ProjectID, link.TaskID, r, labelColors(is))
 		if err != nil {
 			return err
+		}
+		if changed := localChanges(r.Local); len(changed) > 0 {
+			if err := audit.Record(ctx, q, rs.ProjectID, link.TaskID, audit.GitHub, "issue.updated", map[string]any{"issue": is.Number, "fields": changed}); err != nil {
+				return err
+			}
 		}
 		next := remote
 		if !closedOK { // see applyLocal: keep the push from undoing GitHub's state
@@ -175,6 +187,9 @@ func (s *Syncer) importIssue(ctx context.Context, q *store.Queries, rs store.Syn
 		return err
 	}
 	if err := saveLink(ctx, q, t.ID, rs.ProjectID, rs.GithubRepoID, is, remote); err != nil {
+		return err
+	}
+	if err := audit.Record(ctx, q, rs.ProjectID, t.ID, audit.GitHub, "issue.imported", map[string]any{"issue": is.Number, "url": is.HTMLURL}); err != nil {
 		return err
 	}
 	return syncBlockers(ctx, q, rs, t.ID, is)
@@ -258,6 +273,32 @@ func applyLocal(ctx context.Context, q *store.Queries, projectID, taskID pgtype.
 	}
 	_, err = q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: taskID, ProjectID: projectID, StatusID: sid})
 	return err == nil, err
+}
+
+// localChanges names the fields a GitHub edit changed on the board.
+func localChanges(c ghsync.Changes) []string {
+	out := []string{}
+	if c.Title != nil {
+		out = append(out, "title")
+	}
+	if c.Body != nil {
+		out = append(out, "description")
+	}
+	if c.Labels != nil {
+		out = append(out, "labels")
+	}
+	if c.Closed != nil {
+		out = append(out, map[bool]string{true: "closed", false: "reopened"}[*c.Closed])
+	}
+	return out
+}
+
+// prAction: "" before = first seen (linked); else the new state.
+func prAction(before, state string) string {
+	if before == "" {
+		return "linked"
+	}
+	return state // open (reopened) | closed | merged
 }
 
 // ---- pushing board → GitHub
@@ -464,7 +505,10 @@ func (s *Syncer) CreateIssue(ctx context.Context, ownerID, projectID, taskID pgt
 				return err
 			}
 		}
-		return saveLink(ctx, q, taskID, projectID, repoID, is, remoteFields(is))
+		if err := saveLink(ctx, q, taskID, projectID, repoID, is, remoteFields(is)); err != nil {
+			return err
+		}
+		return audit.Record(ctx, q, projectID, taskID, audit.User(ownerID), "issue.created", map[string]any{"issue": is.Number, "url": is.HTMLURL})
 	})
 	return is, err
 }
@@ -654,11 +698,21 @@ func (s *Syncer) ApplyPullRequest(ctx context.Context, repoID int64, pr github.P
 				} else if err != nil {
 					return err
 				}
-				if err := q.UpsertTaskPR(ctx, store.UpsertTaskPRParams{
+				before, err := q.TaskPRState(ctx, store.TaskPRStateParams{TaskID: t.ID, GithubRepoID: repoID, Number: int32(pr.Number)})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				n, err := q.UpsertTaskPR(ctx, store.UpsertTaskPRParams{
 					TaskID: t.ID, ProjectID: p.ID, GithubRepoID: repoID, Number: int32(pr.Number),
 					Title: clip(pr.Title, 500), Url: pr.HTMLURL, State: state, UpdatedAt: pgtype.Timestamptz{Time: pr.UpdatedAt, Valid: true},
-				}); err != nil {
+				})
+				if err != nil {
 					return err
+				}
+				if n > 0 && before != state { // a new link or a state change; not every edit
+					if err := audit.Record(ctx, q, p.ID, t.ID, audit.GitHub, "pr."+prAction(before, state), map[string]any{"pr": pr.Number, "url": pr.HTMLURL}); err != nil {
+						return err
+					}
 				}
 				if state != "merged" || t.Category == store.StatusCategoryDone {
 					return nil

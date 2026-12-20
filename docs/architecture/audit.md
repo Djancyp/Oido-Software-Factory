@@ -1,6 +1,6 @@
 # Audit trail and live project dashboard
 
-Status: accepted (2026-12-20); step 1 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
+Status: accepted (2026-12-20); steps 1–2 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
 and the live board in [board.md](board.md).
 
 ## Why
@@ -189,7 +189,18 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    month + 2, kept up by the reaper; `audit_events_default` catches strays. Escape hatch for
    operators/tests: `SET LOCAL audit.maintenance = on`. The down migration is lossy (history of
    deleted tasks can't go back into the FK'd `agent_events`).
-2. Record person, triage, GitHub and system actions; route-walk test.
+2. Record person, triage, GitHub and system actions; route-walk test. ✅
+   As built: `internal/api/audit.go` — `record` (in the handler's tx), `recordedRows` (record + one
+   write in one tx; 0 rows rolls the record back), `setFields` (which fields an update sent). Every
+   POST/PUT/PATCH/DELETE records: `project.*`, `repo.*`, `status.*`, `task.create|update|move|delete|
+   approve|tag|untag|block|unblock`, `tag.*`, `member.add|remove`, `token.create|revoke`,
+   `triage.key_set|key_delete|auto_apply|request|accept|dismiss|undo`. Secrets (tokens, TypeSafe key)
+   are never in `detail`. Triage worker: `triage.run` (actor triage: model, kinds applied, suggestion
+   count). GitHub: `issue.imported|updated|deleted|transferred`, `issue.created` (by the person),
+   `pr.linked|open|closed|merged` (state changes only), `pr.feedback`. System: `agent.expire` (reaper),
+   `task.requeue` (trigger, migration 000019). Description text is not copied, only field names.
+   `TestEveryWriteIsAudited` parses the package and fails for a write route whose handler (or what it
+   calls) doesn't record; exceptions are listed with a reason (heartbeat only).
 3. Agent "how": client metadata on claim, progress notes (`osf heartbeat --note`, MCP tool), commits.
 4. `GET /activity?after=`, `activity` NOTIFY + SSE event.
 5. Dashboard: Now, Queue, Feed. Then Flow metrics.

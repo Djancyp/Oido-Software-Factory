@@ -180,6 +180,24 @@ func (q *Queries) TaskForPR(ctx context.Context, arg TaskForPRParams) (TaskForPR
 	return i, err
 }
 
+const taskPRState = `-- name: TaskPRState :one
+SELECT state FROM task_pull_requests WHERE task_id = $1 AND github_repo_id = $2 AND number = $3
+`
+
+type TaskPRStateParams struct {
+	TaskID       pgtype.UUID `json:"task_id"`
+	GithubRepoID int64       `json:"github_repo_id"`
+	Number       int32       `json:"number"`
+}
+
+// Upsert unless the stored row is newer (out-of-order delivery).
+func (q *Queries) TaskPRState(ctx context.Context, arg TaskPRStateParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskPRState, arg.TaskID, arg.GithubRepoID, arg.Number)
+	var state string
+	err := row.Scan(&state)
+	return state, err
+}
+
 const tasksForPR = `-- name: TasksForPR :many
 SELECT tp.task_id, tp.project_id, tp.url, s.category,
        EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = tp.task_id) AS claimed
@@ -264,7 +282,7 @@ func (q *Queries) UpsertPRCheck(ctx context.Context, arg UpsertPRCheckParams) (i
 	return result.RowsAffected(), nil
 }
 
-const upsertTaskPR = `-- name: UpsertTaskPR :exec
+const upsertTaskPR = `-- name: UpsertTaskPR :execrows
 INSERT INTO task_pull_requests (task_id, project_id, github_repo_id, number, title, url, state, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (task_id, github_repo_id, number) DO UPDATE
@@ -283,9 +301,8 @@ type UpsertTaskPRParams struct {
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
-// Upsert unless the stored row is newer (out-of-order delivery).
-func (q *Queries) UpsertTaskPR(ctx context.Context, arg UpsertTaskPRParams) error {
-	_, err := q.db.Exec(ctx, upsertTaskPR,
+func (q *Queries) UpsertTaskPR(ctx context.Context, arg UpsertTaskPRParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertTaskPR,
 		arg.TaskID,
 		arg.ProjectID,
 		arg.GithubRepoID,
@@ -295,5 +312,8 @@ func (q *Queries) UpsertTaskPR(ctx context.Context, arg UpsertTaskPRParams) erro
 		arg.State,
 		arg.UpdatedAt,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

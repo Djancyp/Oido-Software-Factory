@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 

@@ -1,0 +1,59 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"reflect"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+)
+
+// Audit trail for people's actions (docs/architecture/audit.md, step 2).
+// Every route that changes data records in the same transaction;
+// TestEveryWriteIsAudited holds new routes to that.
+
+var noTask pgtype.UUID
+
+// record writes the signed-in user's action to the audit trail, in q's tx.
+func record(r *http.Request, q *store.Queries, pid, tid pgtype.UUID, action string, detail any) error {
+	return audit.Record(r.Context(), q, pid, tid, audit.User(userID(r.Context())), action, detail)
+}
+
+// recordedRows records, then runs a one-statement write, in one tx. 0 rows
+// rolls the record back and answers like no rows (404 via writeRows).
+// Recording first keeps a deleted task's key in the record.
+func (s *Server) recordedRows(r *http.Request, pid, tid pgtype.UUID, action string, detail any, write func(q *store.Queries) (int64, error)) (int64, error) {
+	var n int64
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if err = record(r, q, pid, tid, action, detail); err != nil {
+			return err
+		}
+		if n, err = write(q); err == nil && n == 0 {
+			return pgx.ErrNoRows
+		}
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+// setFields lists the JSON names of a request body's opt fields that were
+// sent: what an update changed, for the record.
+func setFields(b any) []string {
+	v := reflect.ValueOf(b)
+	out := []string{}
+	for i := range v.NumField() {
+		f := v.Field(i)
+		if f.Kind() == reflect.Struct && f.NumField() == 2 && f.Type().Field(0).Name == "set" && f.Field(0).Bool() {
+			out = append(out, strings.Split(v.Type().Field(i).Tag.Get("json"), ",")[0])
+		}
+	}
+	return out
+}

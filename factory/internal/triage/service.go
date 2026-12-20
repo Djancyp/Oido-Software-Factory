@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
@@ -142,9 +143,15 @@ func (s *Service) triage(ctx context.Context, taskID pgtype.UUID) error {
 				return err
 			}
 		}
-		if _, err := q.CreateTriageRun(ctx, store.CreateTriageRunParams{
+		runID, err := q.CreateTriageRun(ctx, store.CreateTriageRunParams{
 			ProjectID: t.ProjectID, TaskID: taskID, Model: res.Model,
 			Request: reqJSON, Response: raw, Applied: mustJSON(applied), Suggested: mustJSON(suggested),
+		})
+		if err != nil {
+			return err
+		}
+		if err := audit.Record(ctx, q, t.ProjectID, taskID, audit.Triage, "triage.run", map[string]any{
+			"run_id": runID, "model": res.Model, "applied": kinds(applied), "suggested": len(suggested),
 		}); err != nil {
 			return err
 		}
@@ -187,7 +194,7 @@ func (s *Service) input(ctx context.Context, t store.TriageTaskRow) (Input, erro
 
 // Accept applies suggestion i of a run.
 func (s *Service) Accept(ctx context.Context, ownerID, projectID, runID pgtype.UUID, i int) error {
-	return s.editRun(ctx, ownerID, projectID, runID, func(q *store.Queries, run store.TriageRun, applied, suggested []Action) ([]Action, []Action, error) {
+	return s.editRun(ctx, ownerID, projectID, runID, "triage.accept", func(q *store.Queries, run store.TriageRun, applied, suggested []Action) ([]Action, []Action, error) {
 		if i < 0 || i >= len(suggested) || suggested[i].State != StateOpen {
 			return nil, nil, ErrConflict
 		}
@@ -213,7 +220,7 @@ func (s *Service) Accept(ctx context.Context, ownerID, projectID, runID pgtype.U
 }
 
 func (s *Service) Dismiss(ctx context.Context, ownerID, projectID, runID pgtype.UUID, i int) error {
-	return s.editRun(ctx, ownerID, projectID, runID, func(q *store.Queries, _ store.TriageRun, applied, suggested []Action) ([]Action, []Action, error) {
+	return s.editRun(ctx, ownerID, projectID, runID, "triage.dismiss", func(q *store.Queries, _ store.TriageRun, applied, suggested []Action) ([]Action, []Action, error) {
 		if i < 0 || i >= len(suggested) || suggested[i].State != StateOpen {
 			return nil, nil, ErrConflict
 		}
@@ -225,7 +232,7 @@ func (s *Service) Dismiss(ctx context.Context, ownerID, projectID, runID pgtype.
 // Undo reverts a run's automatic changes, each only if a person hasn't
 // changed that field since.
 func (s *Service) Undo(ctx context.Context, ownerID, projectID, runID pgtype.UUID) error {
-	return s.editRun(ctx, ownerID, projectID, runID, func(q *store.Queries, run store.TriageRun, applied, suggested []Action) ([]Action, []Action, error) {
+	return s.editRun(ctx, ownerID, projectID, runID, "triage.undo", func(q *store.Queries, run store.TriageRun, applied, suggested []Action) ([]Action, []Action, error) {
 		if run.UndoneAt.Valid {
 			return nil, nil, ErrConflict
 		}
@@ -242,7 +249,9 @@ func (s *Service) Undo(ctx context.Context, ownerID, projectID, runID pgtype.UUI
 	})
 }
 
-func (s *Service) editRun(ctx context.Context, ownerID, projectID, runID pgtype.UUID,
+// editRun: a person's change to a run (accept, dismiss, undo), recorded as
+// action by that person in the same tx.
+func (s *Service) editRun(ctx context.Context, ownerID, projectID, runID pgtype.UUID, action string,
 	fn func(q *store.Queries, run store.TriageRun, applied, suggested []Action) ([]Action, []Action, error)) error {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -279,7 +288,19 @@ func (s *Service) editRun(ctx context.Context, ownerID, projectID, runID pgtype.
 	if err := q.UpdateTriageRun(ctx, store.UpdateTriageRunParams{ID: runID, Applied: mustJSON(applied), Suggested: mustJSON(suggested), UndoneAt: undone}); err != nil {
 		return err
 	}
+	if err := audit.Record(ctx, q, projectID, run.TaskID, audit.User(ownerID), action, map[string]any{"run_id": runID}); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
+}
+
+// kinds: what a run changed, for the record ("status", "priority", …).
+func kinds(as []Action) []string {
+	out := []string{}
+	for _, a := range as {
+		out = append(out, a.Kind)
+	}
+	return out
 }
 
 func allUndone(as []Action) bool {

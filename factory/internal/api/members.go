@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
@@ -55,7 +56,13 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.Q.OwnedProject(ctx, store.OwnedProjectParams{ID: pid, OwnerID: uid}); s.boardErr(w, r, err, "") {
 		return
 	}
-	id, err := s.Q.AddMember(ctx, store.AddMemberParams{Login: login, ProjectID: pid, OwnerID: uid})
+	var id pgtype.UUID
+	err := s.tx(ctx, func(q *store.Queries) (err error) {
+		if id, err = q.AddMember(ctx, store.AddMemberParams{Login: login, ProjectID: pid, OwnerID: uid}); err != nil {
+			return err
+		}
+		return record(r, q, pid, noTask, "member.add", map[string]any{"user_id": id, "login": login})
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "no user with that GitHub login has signed in yet", http.StatusUnprocessableEntity)
 		return
@@ -85,7 +92,10 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 				err = q.ExpireTokenClaims(ctx, t)
 			}
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return record(r, q, pid, noTask, "member.remove", map[string]any{"user_id": mid, "tokens_revoked": len(toks)})
 	})
 	s.writeRows(w, r, n, err)
 }

@@ -93,7 +93,13 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.Q.CreateProject(r.Context(), store.CreateProjectParams{OwnerID: userID(r.Context()), Name: name, Key: board.ProjectKey(name)})
+	var p store.CreateProjectRow
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if p, err = q.CreateProject(r.Context(), store.CreateProjectParams{OwnerID: userID(r.Context()), Name: name, Key: board.ProjectKey(name)}); err != nil {
+			return err
+		}
+		return record(r, q, p.ID, noTask, "project.create", map[string]any{"name": name})
+	})
 	if s.writeErr(w, r, err) {
 		return
 	}
@@ -130,7 +136,13 @@ func (s *Server) renameProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.Q.RenameProject(r.Context(), store.RenameProjectParams{ID: id, OwnerID: userID(r.Context()), Name: name})
+	var p store.Project
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if p, err = q.RenameProject(r.Context(), store.RenameProjectParams{ID: id, OwnerID: userID(r.Context()), Name: name}); err != nil {
+			return err
+		}
+		return record(r, q, id, noTask, "project.rename", map[string]any{"name": name})
+	})
 	if s.writeErr(w, r, err) {
 		return
 	}
@@ -168,7 +180,13 @@ func (s *Server) setProtectedPaths(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "at most 50 protected paths", http.StatusBadRequest)
 		return
 	}
-	p, err := s.Q.SetProtectedPaths(r.Context(), store.SetProtectedPathsParams{ID: id, OwnerID: userID(r.Context()), ProtectedPaths: paths})
+	var p store.Project
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if p, err = q.SetProtectedPaths(r.Context(), store.SetProtectedPathsParams{ID: id, OwnerID: userID(r.Context()), ProtectedPaths: paths}); err != nil {
+			return err
+		}
+		return record(r, q, id, noTask, "project.protected_paths", map[string]any{"paths": paths})
+	})
 	if s.writeErr(w, r, err) {
 		return
 	}
@@ -180,7 +198,9 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.DeleteProject(r.Context(), store.DeleteProjectParams{ID: id, OwnerID: userID(r.Context())})
+	n, err := s.recordedRows(r, id, noTask, "project.delete", nil, func(q *store.Queries) (int64, error) {
+		return q.DeleteProject(r.Context(), store.DeleteProjectParams{ID: id, OwnerID: userID(r.Context())})
+	})
 	s.writeRows(w, r, n, err)
 }
 
@@ -195,7 +215,9 @@ func (s *Server) allocateRepo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.AllocateRepo(r.Context(), store.AllocateRepoParams{RepoID: repoID, ProjectID: id, OwnerID: userID(r.Context())})
+	n, err := s.recordedRows(r, id, noTask, "repo.allocate", map[string]any{"repo_id": repoID}, func(q *store.Queries) (int64, error) {
+		return q.AllocateRepo(r.Context(), store.AllocateRepoParams{RepoID: repoID, ProjectID: id, OwnerID: userID(r.Context())})
+	})
 	s.writeRows(w, r, n, err)
 }
 
@@ -208,7 +230,9 @@ func (s *Server) unallocateRepo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	n, err := s.Q.UnallocateRepo(r.Context(), store.UnallocateRepoParams{ID: id, OwnerID: userID(r.Context()), GithubRepoID: repoID})
+	n, err := s.recordedRows(r, id, noTask, "repo.unallocate", map[string]any{"repo_id": repoID}, func(q *store.Queries) (int64, error) {
+		return q.UnallocateRepo(r.Context(), store.UnallocateRepoParams{ID: id, OwnerID: userID(r.Context()), GithubRepoID: repoID})
+	})
 	s.writeRows(w, r, n, err)
 }
 

@@ -428,6 +428,11 @@ func TestAgentFlow(t *testing.T) {
 	if st.StatusID != refineCol.ID || st.RefinedAt != nil || st.BlastRadius != nil || len(st.Touches) != 0 {
 		t.Fatalf("not requeued: %+v", st)
 	}
+	var requeued int
+	pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'task.requeue' AND actor_kind = 'system'", rq2.ID).Scan(&requeued)
+	if requeued != 1 {
+		t.Fatalf("requeue audited %d times", requeued)
+	}
 	// claimed: an edit stays with the holder
 	if _, err := pool.Exec(ctx, "UPDATE tasks SET status_id = $2, position = 'zzz', refined_at = now() WHERE id = $1", rq2.ID, ready.ID); err != nil {
 		t.Fatal(err)
@@ -447,6 +452,21 @@ func TestAgentFlow(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*), max(task_key), max(actor_name) FILTER (WHERE action = 'agent.claim')
 		FROM audit_events WHERE project_id = $1`, proj.ID).Scan(&n, &key, &actor); err != nil || n == 0 || key == "" || !strings.Contains(actor, " · ") {
 		t.Fatalf("audit after delete: n=%d key=%q actor=%q err=%v", n, key, actor, err)
+	}
+	// people's actions, with who did them
+	for _, action := range []string{"project.create", "status.create", "status.update", "task.create", "task.update", "task.move",
+		"task.approve", "token.create", "token.revoke", "project.protected_paths", "project.delete"} {
+		var who string
+		if err := pool.QueryRow(ctx, "SELECT actor_user::text FROM audit_events WHERE project_id = $1 AND action = $2 AND actor_kind = 'user' LIMIT 1",
+			proj.ID, action).Scan(&who); err != nil || who != alice {
+			t.Errorf("%s: not recorded as alice (%q, %v)", action, who, err)
+		}
+	}
+	// a refused write leaves no record
+	var foreign int
+	pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE project_id = $1 AND actor_user = $2", proj.ID, bob).Scan(&foreign)
+	if foreign != 0 {
+		t.Errorf("bob's refused writes were recorded: %d", foreign)
 	}
 	if _, err := pool.Exec(ctx, "DELETE FROM audit_events WHERE project_id = $1", proj.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
 		t.Fatalf("audit delete allowed: %v", err)

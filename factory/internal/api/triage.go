@@ -76,7 +76,9 @@ func (s *Server) patchTriage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "auto_apply is required", http.StatusBadRequest)
 		return
 	}
-	n, err := s.Q.SetTriageAutoApply(r.Context(), store.SetTriageAutoApplyParams{ProjectID: pid, OwnerID: userID(r.Context()), AutoApply: *b.AutoApply})
+	n, err := s.recordedRows(r, pid, noTask, "triage.auto_apply", map[string]any{"auto_apply": *b.AutoApply}, func(q *store.Queries) (int64, error) {
+		return q.SetTriageAutoApply(r.Context(), store.SetTriageAutoApplyParams{ProjectID: pid, OwnerID: userID(r.Context()), AutoApply: *b.AutoApply})
+	})
 	s.writeRows(w, r, n, err) // 0 rows: a member, not the owner
 }
 
@@ -121,8 +123,10 @@ func (s *Server) setTriageKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "couldn't reach TypeSafe to check the key; try again", http.StatusBadGateway)
 		return
 	}
-	n, err := s.Q.SetTriageKey(ctx, store.SetTriageKeyParams{
-		KeyEnc: s.Triage.Keys.Seal(key, pid.Bytes[:]), ProjectID: pid, OwnerID: userID(ctx),
+	n, err := s.recordedRows(r, pid, noTask, "triage.key_set", nil, func(q *store.Queries) (int64, error) { // never the key
+		return q.SetTriageKey(ctx, store.SetTriageKeyParams{
+			KeyEnc: s.Triage.Keys.Seal(key, pid.Bytes[:]), ProjectID: pid, OwnerID: userID(ctx),
+		})
 	})
 	s.writeRows(w, r, n, err)
 }
@@ -132,7 +136,13 @@ func (s *Server) deleteTriageKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, err := s.Q.DeleteTriageKey(r.Context(), store.DeleteTriageKeyParams{ID: pid, OwnerID: userID(r.Context())})
+	err := s.tx(r.Context(), func(q *store.Queries) error {
+		n, err := q.DeleteTriageKey(r.Context(), store.DeleteTriageKeyParams{ID: pid, OwnerID: userID(r.Context())})
+		if err != nil || n == 0 {
+			return err
+		}
+		return record(r, q, pid, noTask, "triage.key_delete", nil)
+	})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -164,7 +174,9 @@ func (s *Server) triageTask(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.needTriage(w, r, pid) {
 		return
 	}
-	n, err := s.Q.EnqueueTriage(r.Context(), store.EnqueueTriageParams{ID: tid, ID_2: pid, UserID: userID(r.Context())})
+	n, err := s.recordedRows(r, pid, tid, "triage.request", nil, func(q *store.Queries) (int64, error) {
+		return q.EnqueueTriage(r.Context(), store.EnqueueTriageParams{ID: tid, ID_2: pid, UserID: userID(r.Context())})
+	})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -181,7 +193,9 @@ func (s *Server) triageUntriaged(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.needTriage(w, r, pid) {
 		return
 	}
-	n, err := s.Q.EnqueueUntriaged(r.Context(), store.EnqueueUntriagedParams{ProjectID: pid, UserID: userID(r.Context()), MaxTasks: maxBulkTriage})
+	n, err := s.enqueueRecorded(r, pid, map[string]any{"scope": "untriaged"}, func(q *store.Queries) (int64, error) {
+		return q.EnqueueUntriaged(r.Context(), store.EnqueueUntriagedParams{ProjectID: pid, UserID: userID(r.Context()), MaxTasks: maxBulkTriage})
+	})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -194,7 +208,9 @@ func (s *Server) triageStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.needTriage(w, r, pid) {
 		return
 	}
-	n, err := s.Q.EnqueueStatus(r.Context(), store.EnqueueStatusParams{ProjectID: pid, UserID: userID(r.Context()), StatusID: sid, MaxTasks: maxBulkTriage})
+	n, err := s.enqueueRecorded(r, pid, map[string]any{"scope": "status", "status_id": sid}, func(q *store.Queries) (int64, error) {
+		return q.EnqueueStatus(r.Context(), store.EnqueueStatusParams{ProjectID: pid, UserID: userID(r.Context()), StatusID: sid, MaxTasks: maxBulkTriage})
+	})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -280,6 +296,19 @@ func (s *Server) triageResult(w http.ResponseWriter, r *http.Request, err error,
 	case !s.boardErr(w, r, err, ""):
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// enqueueRecorded: a bulk triage request, recorded when it queued anything
+// (0 is a valid answer, not a 404).
+func (s *Server) enqueueRecorded(r *http.Request, pid pgtype.UUID, detail map[string]any, enqueue func(q *store.Queries) (int64, error)) (n int64, err error) {
+	err = s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if n, err = enqueue(q); err != nil || n == 0 {
+			return err
+		}
+		detail["queued"] = n
+		return record(r, q, pid, noTask, "triage.request", detail)
+	})
+	return n, err
 }
 
 // readHint: trimmed; "" or null clears.

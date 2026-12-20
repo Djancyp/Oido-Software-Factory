@@ -72,9 +72,11 @@ func (s *Server) setIssuesSync(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if !*b.IssuesSync {
-			return q.DeleteRepoLinks(r.Context(), store.DeleteRepoLinksParams{ProjectID: pid, GithubRepoID: repoID})
+			if err := q.DeleteRepoLinks(r.Context(), store.DeleteRepoLinksParams{ProjectID: pid, GithubRepoID: repoID}); err != nil {
+				return err
+			}
 		}
-		return nil
+		return record(r, q, pid, noTask, "repo.issues_sync", map[string]any{"repo_id": repoID, "enabled": *b.IssuesSync})
 	})
 	if s.boardErr(w, r, err, "another project already syncs this repository's issues") {
 		return
@@ -96,7 +98,9 @@ func (s *Server) resync(w http.ResponseWriter, r *http.Request) {
 	if !ok || s.syncOff(w) {
 		return
 	}
-	n, err := s.Q.RequestReconcileOwned(r.Context(), store.RequestReconcileOwnedParams{ID: pid, UserID: userID(r.Context()), GithubRepoID: repoID})
+	n, err := s.recordedRows(r, pid, noTask, "repo.resync", map[string]any{"repo_id": repoID}, func(q *store.Queries) (int64, error) {
+		return q.RequestReconcileOwned(r.Context(), store.RequestReconcileOwnedParams{ID: pid, UserID: userID(r.Context()), GithubRepoID: repoID})
+	})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
