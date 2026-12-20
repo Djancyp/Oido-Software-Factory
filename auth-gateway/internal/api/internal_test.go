@@ -149,9 +149,10 @@ func TestWebhookPublishes(t *testing.T) {
 	}
 
 	// No queue bound yet: must not be acked to GitHub (lost otherwise).
-	// Other consumers (factory) may already bind "issues.*" in dev, so use a
-	// routing key nobody binds: an unknown action.
-	lonely := fmt.Sprintf(`{"action":"zz-%d","installation":{"id":%d}}`, installation, installation)
+	// The factory binds "issues.*" in dev, and * matches any one word, so an
+	// unknown action alone still routes. A dotted action gives the key
+	// "issues.zz.<n>", which no binding matches.
+	lonely := fmt.Sprintf(`{"action":"zz.%d","installation":{"id":%d}}`, installation, installation)
 	if code := hook("issues", "d-0", lonely); code != http.StatusServiceUnavailable {
 		t.Fatalf("unroutable event: %d, want 503", code)
 	}
