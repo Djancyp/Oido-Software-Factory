@@ -13,9 +13,11 @@ import (
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 
-// Live board updates: triggers (migration 000011) NOTIFY `board` with the
-// project id; Listen holds one LISTEN connection and wakes that project's
-// open event streams, which tell the browser to re-read the board.
+// Live updates: triggers NOTIFY `board` (migration 000011, any board row)
+// and `activity` (000021, a new audit row) with the project id; Listen holds
+// one LISTEN connection and wakes that project's open event streams, which
+// send `change` (re-read the board) or `activity` (fetch the feed after the
+// last id seen). Subscriptions are keyed "<channel>:<project id>".
 // ponytail: in-process fan-out, one LISTEN per factory replica; fine for
 // many replicas too, since each one listens itself.
 
@@ -78,7 +80,7 @@ func (s *Server) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	conn := pc.Hijack() // ours alone: a LISTENing conn must never go back to the pool
 	defer conn.Close(context.Background())
-	if _, err := conn.Exec(ctx, "LISTEN board"); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN board; LISTEN activity"); err != nil {
 		return err
 	}
 	for {
@@ -86,13 +88,13 @@ func (s *Server) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 		if err != nil {
 			return err
 		}
-		s.live.publish(n.Payload)
+		s.live.publish(n.Channel + ":" + n.Payload)
 	}
 }
 
-// boardEvents streams `change` events for one board (text/event-stream).
-// Each event means "re-read the board"; it carries no data, so nothing leaks
-// past the owner check made here.
+// boardEvents streams `change` (re-read the board) and `activity` (fetch
+// /activity?after=<last id>) events for one project (text/event-stream).
+// They carry no data, so nothing leaks past the membership check made here.
 func (s *Server) boardEvents(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r)
 	if !ok {
@@ -106,8 +108,10 @@ func (s *Server) boardEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-	ch, unsubscribe := s.live.subscribe(id.String())
-	defer unsubscribe()
+	board, unsubBoard := s.live.subscribe("board:" + id.String())
+	defer unsubBoard()
+	activity, unsubActivity := s.live.subscribe("activity:" + id.String())
+	defer unsubActivity()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
@@ -120,8 +124,10 @@ func (s *Server) boardEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-ch:
+		case <-board:
 			fmt.Fprint(w, "event: change\ndata: {}\n\n")
+		case <-activity:
+			fmt.Fprint(w, "event: activity\ndata: {}\n\n")
 		case <-ping.C:
 			fmt.Fprint(w, ": ping\n\n")
 		}

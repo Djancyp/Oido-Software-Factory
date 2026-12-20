@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -43,6 +45,74 @@ func (s *Server) recordedRows(r *http.Request, pid, tid pgtype.UUID, action stri
 	}
 	return n, err
 }
+
+// ---- GET /projects/{id}/activity (audit.md step 4)
+
+const activityPage = 100
+
+// getActivity: the project's audit trail, newest first, for members.
+// ?after=N → only rows newer than N (the live feed's catch-up); ?before=N →
+// the page older than N (scrolling back); both unset → the newest page.
+// has_more: older rows remain (before-paging), or — with after — more than a
+// page arrived, so the client should drop its list and start from the top.
+// Filters: task (uuid), actor (user|agent|github|triage|system), user
+// (uuid: that person and their agents), area (task, agent, pr, …).
+func (s *Server) getActivity(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); s.boardErr(w, r, err, "") {
+		return
+	}
+	q := r.URL.Query()
+	p := store.ListActivityParams{ProjectID: pid, Lim: activityPage + 1}
+	bad := ""
+	if v := q.Get("after"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err != nil || n < 0 {
+			bad = "after must be an event id"
+		} else {
+			p.After = n
+		}
+	}
+	if v := q.Get("before"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			bad = "before must be an event id"
+		}
+		p.Before = pgtype.Int8{Int64: n, Valid: true}
+	}
+	if v := q.Get("task"); v != "" && p.TaskID.Scan(v) != nil {
+		bad = "task must be a task id"
+	}
+	if v := q.Get("user"); v != "" && p.ActorUser.Scan(v) != nil {
+		bad = "user must be a user id"
+	}
+	if v := store.AuditActor(q.Get("actor")); v != "" {
+		if !v.Valid() {
+			bad = "actor must be user, agent, github, triage or system"
+		}
+		p.ActorKind = store.NullAuditActor{AuditActor: v, Valid: true}
+	}
+	if v := q.Get("area"); v != "" {
+		if !areaRe.MatchString(v) {
+			bad = "area must be a word such as task, agent or pr"
+		}
+		p.Area = pgtype.Text{String: v, Valid: true}
+	}
+	if badRequest(w, bad) {
+		return
+	}
+	rows, err := s.Q.ListActivity(ctx, p)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	more := len(rows) > activityPage
+	writeJSON(w, http.StatusOK, map[string]any{"events": orEmpty(rows[:min(len(rows), activityPage)]), "has_more": more})
+}
+
+var areaRe = regexp.MustCompile(`^[a-z_]{1,20}$`)
 
 // setFields lists the JSON names of a request body's opt fields that were
 // sent: what an update changed, for the record.

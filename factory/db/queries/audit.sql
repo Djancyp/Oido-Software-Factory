@@ -18,3 +18,21 @@ SELECT sqlc.arg(project_id), sqlc.narg(task_id),
 
 -- name: EnsureAuditPartitions :exec
 SELECT audit_ensure_partitions();
+
+-- Project activity, newest first: one page of up to `lim` rows with id in
+-- (after, before) — after = 0 / before = NULL mean unbounded. Filters are
+-- optional. Served by audit_events_project (project_id, id) in each
+-- partition (a merge of per-month index scans).
+-- ponytail: filters are applied while scanning that index; add
+-- (project_id, actor_id, id)-style indexes if filtered views get slow.
+-- name: ListActivity :many
+SELECT id, task_id, task_key, actor_kind, actor_name, action, detail, created_at FROM audit_events
+WHERE project_id = sqlc.arg(project_id)
+  AND id > sqlc.arg(after)::bigint
+  AND (sqlc.narg(before)::bigint IS NULL OR id < sqlc.narg(before))
+  AND (sqlc.narg(task_id)::uuid IS NULL OR task_id = sqlc.narg(task_id))
+  AND (sqlc.narg(actor_kind)::audit_actor IS NULL OR actor_kind = sqlc.narg(actor_kind))
+  AND (sqlc.narg(actor_user)::uuid IS NULL OR actor_user = sqlc.narg(actor_user))
+  AND (sqlc.narg(area)::text IS NULL OR action LIKE sqlc.narg(area) || '.%')
+ORDER BY id DESC
+LIMIT sqlc.arg(lim);

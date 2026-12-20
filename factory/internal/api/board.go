@@ -31,6 +31,7 @@ const MaxBoardTasks = 5000
 func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /projects/{id}/board", requireUser(s.getBoard))
 	mux.Handle("GET /projects/{id}/events", requireUser(s.boardEvents))
+	mux.Handle("GET /projects/{id}/activity", requireUser(s.getActivity))
 
 	mux.Handle("POST /projects/{id}/statuses", requireUser(s.createStatus))
 	mux.Handle("PATCH /projects/{id}/statuses/{sid}", requireUser(s.updateStatus))

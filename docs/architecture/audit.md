@@ -1,6 +1,6 @@
 # Audit trail and live project dashboard
 
-Status: accepted (2026-12-20); steps 1–3 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
+Status: accepted (2026-12-20); steps 1–4 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
 and the live board in [board.md](board.md).
 
 ## Why
@@ -212,6 +212,14 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    (MCP: runtime = the client's `clientInfo`), `osf heartbeat --note`, `osf done --check …` (repeatable),
    commits from `git rev-list base..HEAD`; MCP tool `report_progress`. Heartbeat is now audited, so the
    route test has no exceptions.
-4. `GET /activity?after=`, `activity` NOTIFY + SSE event.
+4. `GET /activity?after=`, `activity` NOTIFY + SSE event. ✅
+   As built (migration 000021): `AFTER INSERT ON audit_events` → `pg_notify('activity', project_id)`
+   (on the partitioned parent, so every partition). The listener LISTENs `board` and `activity`; the
+   hub is keyed `<channel>:<project>`; `GET /projects/{id}/events` now sends `change` and `activity`.
+   `GET /projects/{id}/activity` (members): newest first, 100 a page, `{events, has_more}`;
+   `?before=N` pages back, `?after=N` catches up (has_more there = more than a page arrived: reload from
+   the top); filters `task`, `actor`, `user` (a person and their agents), `area` (`task`, `agent`,
+   `pr`, …). Planner: per-partition `(project_id, id)` index scans merged under the LIMIT.
+   Tests: `TestActivityFeed`, `TestBoardEvents` (activity event).
 5. Dashboard: Now, Queue, Feed. Then Flow metrics.
 6. Retention job (drop old partitions), operator pseudonymise function.
