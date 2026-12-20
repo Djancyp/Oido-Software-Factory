@@ -86,13 +86,13 @@ func (s *Service) triage(ctx context.Context, taskID pgtype.UUID) error {
 	if t.ArchivedAt.Valid || t.Category == store.StatusCategoryDone {
 		return s.Q.DeleteTriageJob(ctx, taskID) // nothing to sort
 	}
-	sealed, err := s.Q.TriageKey(ctx, t.ProjectID)
+	cfg, err := s.Q.TriageKey(ctx, t.ProjectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s.Q.DeleteTriageJob(ctx, taskID) // key removed: triage off
 	} else if err != nil {
 		return err
 	}
-	key, err := s.Keys.Open(sealed, t.ProjectID.Bytes[:])
+	key, err := s.Keys.Open(cfg.KeyEnc, t.ProjectID.Bytes[:])
 	if err != nil {
 		return err
 	}
@@ -132,6 +132,9 @@ func (s *Service) triage(ctx context.Context, taskID pgtype.UUID) error {
 		applied, suggested, err := Decide(in, cur, res.Answers, dismissed)
 		if err != nil {
 			return err
+		}
+		if !cfg.AutoApply { // approval required: sure changes become suggestions too
+			applied, suggested = nil, append(Suggest(applied), suggested...)
 		}
 		for _, a := range applied {
 			if err := apply(ctx, q, t.ProjectID, taskID, a); err != nil {

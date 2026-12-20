@@ -192,6 +192,7 @@ type ProjectTriage struct {
 	ProjectID pgtype.UUID        `json:"project_id"`
 	KeyEnc    []byte             `json:"key_enc"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	AutoApply bool               `json:"auto_apply"`
 }
 
 type Tag struct {

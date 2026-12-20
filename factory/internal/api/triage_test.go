@@ -220,6 +220,27 @@ func TestTriageFlow(t *testing.T) {
 	if q.Queued != 1 {
 		t.Fatalf("column queued %d", q.Queued)
 	}
+	// Auto-apply off: a sure duplicate is only suggested.
+	must(do(alice, "PATCH", base+"/triage", `{}`), 400, "patch without auto_apply")
+	must(do(alice, "PATCH", base+"/triage", `{"auto_apply":false}`), 204, "auto-apply off")
+	var cfg struct {
+		AutoApply bool `json:"auto_apply"`
+	}
+	must(do(alice, "GET", base+"/triage", ""), 200, "triage cfg", &cfg)
+	if cfg.AutoApply {
+		t.Fatal("auto_apply still on")
+	}
+	var dup2 struct{ ID string }
+	must(do(alice, "POST", base+"/tasks", `{"title":"Login crash again","status_id":"`+todo+`"}`), 201, "dup2", &dup2)
+	runAll()
+	var dupArchived bool
+	var nApplied, nSuggested int
+	pool.QueryRow(ctx, `SELECT t.archived_at IS NOT NULL, jsonb_array_length(r.applied), jsonb_array_length(r.suggested)
+		FROM tasks t JOIN triage_runs r ON r.task_id = t.id WHERE t.id = $1`, dup2.ID).Scan(&dupArchived, &nApplied, &nSuggested)
+	if dupArchived || nApplied != 0 || nSuggested == 0 {
+		t.Fatalf("auto-apply off: archived=%v applied=%d suggested=%d", dupArchived, nApplied, nSuggested)
+	}
+
 	must(do(alice, "DELETE", base+"/triage-key", ""), 204, "delete key")
 	must(do(alice, "POST", base+"/tasks/"+task.ID+"/triage", ""), 409, "triage after key removed")
 }

@@ -90,7 +90,8 @@ two-peaked answers. A suggestion that was dismissed is never made again for that
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/projects/{id}/triage` | `{available, enabled}`. Never the key. |
+| GET | `/projects/{id}/triage` | `{available, enabled, auto_apply}`. Never the key. |
+| PATCH | `/projects/{id}/triage` | `{"auto_apply": bool}`. Off: every change becomes a suggestion. Default on. 204. |
 | PUT | `/projects/{id}/triage-key` | `{key}`, checked with `GET /v1/models`. 204. 400 if TypeSafe rejects it, 502 if TypeSafe can't be reached. |
 | DELETE | `/projects/{id}/triage-key` | 204, idempotent. Triage turns off and queued jobs are dropped. |
 | PATCH | `/projects/{id}/statuses/{sid}` and `/tags/{tag_id}` | `triage_hint` (≤ 500 chars). `""` or `null` clears it. |

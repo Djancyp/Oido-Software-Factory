@@ -17,7 +17,15 @@ WHERE pt.project_id = p.id AND p.id = $1 AND p.owner_id = $2;
 SELECT EXISTS (SELECT 1 FROM project_triage WHERE project_id = $1);
 
 -- name: TriageKey :one
-SELECT key_enc FROM project_triage WHERE project_id = $1;
+SELECT key_enc, auto_apply FROM project_triage WHERE project_id = $1;
+
+-- name: TriageAutoApply :one
+SELECT auto_apply FROM project_triage WHERE project_id = $1;
+
+-- name: SetTriageAutoApply :execrows
+UPDATE project_triage pt SET auto_apply = sqlc.arg(auto_apply)
+FROM projects p
+WHERE pt.project_id = p.id AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id);
 
 -- ---- hints (API; NULL clears)
 

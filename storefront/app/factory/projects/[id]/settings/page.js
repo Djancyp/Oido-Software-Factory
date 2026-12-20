@@ -12,7 +12,7 @@ export default async function SettingsPage({ params }) {
   const [triage, board] = await Promise.all([factory(`${base}/triage`), factory(`${base}/board`)]);
   if (triage.status === 401) redirect("/");
   if (triage.status === 404) notFound();
-  const { available, enabled } = triage.data;
+  const { available, enabled, auto_apply } = triage.data;
   const statuses = board.status === 200 ? board.data.statuses : [];
   const tags = board.status === 200 ? board.data.tags : [];
 
@@ -40,7 +40,7 @@ export default async function SettingsPage({ params }) {
             </EmptyHeader>
           </Empty>
         ) : (
-          <TriageKey projectId={id} enabled={enabled} />
+          <TriageKey projectId={id} enabled={enabled} autoApply={auto_apply} />
         )}
       </section>
 

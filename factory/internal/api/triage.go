@@ -24,6 +24,7 @@ func (s *Server) triageRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /projects/{id}/triage", requireUser(s.getTriage))
 	mux.Handle("PUT /projects/{id}/triage-key", requireUser(s.setTriageKey))
 	mux.Handle("DELETE /projects/{id}/triage-key", requireUser(s.deleteTriageKey))
+	mux.Handle("PATCH /projects/{id}/triage", requireUser(s.patchTriage))
 	mux.Handle("POST /projects/{id}/triage", requireUser(s.triageUntriaged))
 	mux.Handle("POST /projects/{id}/statuses/{sid}/triage", requireUser(s.triageStatus))
 	mux.Handle("POST /projects/{id}/tasks/{tid}/triage", requireUser(s.triageTask))
@@ -40,7 +41,7 @@ func (s *Server) triageOff(w http.ResponseWriter) bool {
 	return false
 }
 
-// getTriage: {available, enabled}. The key itself is never returned.
+// getTriage: {available, enabled, auto_apply}. The key itself is never returned.
 func (s *Server) getTriage(w http.ResponseWriter, r *http.Request) {
 	pid, ok := pathUUID(w, r)
 	if !ok {
@@ -50,7 +51,36 @@ func (s *Server) getTriage(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"available": s.Triage != nil, "enabled": enabled})
+	auto := true // the default a new key gets
+	if enabled {
+		if auto, err = s.Q.TriageAutoApply(r.Context(), pid); s.boardErr(w, r, err, "") {
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"available": s.Triage != nil, "enabled": enabled, "auto_apply": auto})
+}
+
+// patchTriage: {"auto_apply"}. Off = triage only suggests.
+func (s *Server) patchTriage(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathUUID(w, r)
+	if !ok || !s.needTriage(w, r, pid) {
+		return
+	}
+	var b struct {
+		AutoApply *bool `json:"auto_apply"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	if b.AutoApply == nil {
+		http.Error(w, "auto_apply is required", http.StatusBadRequest)
+		return
+	}
+	_, err := s.Q.SetTriageAutoApply(r.Context(), store.SetTriageAutoApplyParams{ProjectID: pid, OwnerID: userID(r.Context()), AutoApply: *b.AutoApply})
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // triageEnabled is owner-scoped: another user's project → ErrNoRows.

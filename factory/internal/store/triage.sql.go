@@ -440,6 +440,26 @@ func (q *Queries) SetTaskPriority(ctx context.Context, arg SetTaskPriorityParams
 	return err
 }
 
+const setTriageAutoApply = `-- name: SetTriageAutoApply :execrows
+UPDATE project_triage pt SET auto_apply = $1
+FROM projects p
+WHERE pt.project_id = p.id AND p.id = $2 AND p.owner_id = $3
+`
+
+type SetTriageAutoApplyParams struct {
+	AutoApply bool        `json:"auto_apply"`
+	ProjectID pgtype.UUID `json:"project_id"`
+	OwnerID   pgtype.UUID `json:"owner_id"`
+}
+
+func (q *Queries) SetTriageAutoApply(ctx context.Context, arg SetTriageAutoApplyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTriageAutoApply, arg.AutoApply, arg.ProjectID, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setTriageKey = `-- name: SetTriageKey :execrows
 
 
@@ -498,6 +518,17 @@ func (q *Queries) TaskHasTag(ctx context.Context, arg TaskHasTagParams) (bool, e
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const triageAutoApply = `-- name: TriageAutoApply :one
+SELECT auto_apply FROM project_triage WHERE project_id = $1
+`
+
+func (q *Queries) TriageAutoApply(ctx context.Context, projectID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, triageAutoApply, projectID)
+	var auto_apply bool
+	err := row.Scan(&auto_apply)
+	return auto_apply, err
 }
 
 const triageBadges = `-- name: TriageBadges :many
@@ -583,14 +614,19 @@ func (q *Queries) TriageJobState(ctx context.Context, taskID pgtype.UUID) (Triag
 }
 
 const triageKey = `-- name: TriageKey :one
-SELECT key_enc FROM project_triage WHERE project_id = $1
+SELECT key_enc, auto_apply FROM project_triage WHERE project_id = $1
 `
 
-func (q *Queries) TriageKey(ctx context.Context, projectID pgtype.UUID) ([]byte, error) {
+type TriageKeyRow struct {
+	KeyEnc    []byte `json:"key_enc"`
+	AutoApply bool   `json:"auto_apply"`
+}
+
+func (q *Queries) TriageKey(ctx context.Context, projectID pgtype.UUID) (TriageKeyRow, error) {
 	row := q.db.QueryRow(ctx, triageKey, projectID)
-	var key_enc []byte
-	err := row.Scan(&key_enc)
-	return key_enc, err
+	var i TriageKeyRow
+	err := row.Scan(&i.KeyEnc, &i.AutoApply)
+	return i, err
 }
 
 const triageStatuses = `-- name: TriageStatuses :many

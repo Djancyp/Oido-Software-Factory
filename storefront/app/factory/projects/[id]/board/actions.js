@@ -143,6 +143,10 @@ export async function deleteTriageKey(projectId) {
   return call(`${p(projectId)}/triage-key`, "DELETE");
 }
 
+export async function setTriageAutoApply(projectId, on) {
+  return call(`${p(projectId)}/triage`, "PATCH", { auto_apply: Boolean(on) });
+}
+
 export async function setStatusHint(projectId, statusId, hint) {
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", { triage_hint: String(hint ?? "") });
 }

@@ -53,6 +53,16 @@ type Current struct {
 
 // Decide maps answers to actions. A missing or malformed answer is an
 // error, never read as "no".
+// Suggest turns applied actions into open suggestions (auto-apply off).
+func Suggest(as []Action) []Action {
+	out := make([]Action, len(as))
+	for i, a := range as {
+		a.State = StateOpen
+		out[i] = a
+	}
+	return out
+}
+
 func Decide(in Input, cur Current, ans map[string]Answer, dismissed map[string]bool) (applied, suggested []Action, err error) {
 	add := func(a Action, apply bool) {
 		if dismissed[a.Key()] {

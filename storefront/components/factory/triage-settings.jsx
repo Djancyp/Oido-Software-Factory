@@ -7,12 +7,14 @@ import {
   deleteTriageKey,
   setStatusHint,
   setTagHint,
+  setTriageAutoApply,
   setTriageKey,
   triageUntriaged,
 } from "@/app/factory/projects/[id]/board/actions";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 
 function useRun() {
@@ -29,7 +31,7 @@ function useRun() {
 }
 
 // TypeSafe key: write-only. Shows "configured", never the key.
-export function TriageKey({ projectId, enabled }) {
+export function TriageKey({ projectId, enabled, autoApply }) {
   const { pending, error, run } = useRun();
   const [notice, setNotice] = useState(null);
   return (
@@ -67,13 +69,14 @@ export function TriageKey({ projectId, enabled }) {
           </div>
           <FieldDescription id="triage-key-desc">
             {enabled
-              ? "Triage is on: new tasks are sorted automatically. Requests are billed to this key."
+              ? "Triage is on: new tasks are triaged as they arrive. Requests are billed to this key."
               : "Triage is off. With a key, new tasks are sorted automatically and billed to it."}{" "}
             The key is checked with TypeSafe, stored encrypted and never shown again.
           </FieldDescription>
           <FieldError>{error}</FieldError>
         </Field>
       </form>
+      {enabled && <AutoApply projectId={projectId} on={autoApply} />}
       {enabled && (
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -138,5 +141,32 @@ export function TriageHints({ projectId, kind, items }) {
         );
       })}
     </FieldGroup>
+  );
+}
+
+// Off: triage never changes a task itself; every change waits in the task panel.
+function AutoApply({ projectId, on }) {
+  const { pending, error, run } = useRun();
+  return (
+    <Field orientation="horizontal" data-invalid={error ? true : undefined} className="items-start">
+      <Switch
+        id="triage-auto"
+        checked={on}
+        disabled={pending}
+        onCheckedChange={(v) => run(() => setTriageAutoApply(projectId, v))}
+        aria-describedby="triage-auto-desc"
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <FieldLabel htmlFor="triage-auto" className="font-normal">
+          Apply sure changes without approval
+        </FieldLabel>
+        <FieldDescription id="triage-auto-desc">
+          {on
+            ? "On: changes triage is sure of are made right away (you can undo them). Less sure ones wait for approval."
+            : "Off: triage only suggests. Every change waits for you to accept it in the task panel."}
+        </FieldDescription>
+        <FieldError>{error}</FieldError>
+      </div>
+    </Field>
   );
 }
