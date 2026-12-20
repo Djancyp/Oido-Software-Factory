@@ -14,9 +14,7 @@ import (
 // DELETE handler and looks for a recording call in it or in the package
 // functions it calls. A new write route fails here until it records, or is
 // listed below with the reason it doesn't.
-var unaudited = map[string]string{
-	"POST /agent/claims/{tid}/heartbeat": "extends a lease; the claim and its end are recorded",
-}
+var unaudited = map[string]string{}
 
 var recorders = map[string]bool{"record": true, "recordedRows": true, "enqueueRecorded": true, "event": true}
 

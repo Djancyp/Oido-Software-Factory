@@ -22,14 +22,15 @@ const usage = `osf: claim and work factory tickets
 
   osf login --url https://<domain>/api/factory --token osf_…
   osf next [--role code|refine] [--no-git]   claim a ticket, write .osf/task.md, check out its branch
-  osf heartbeat                              keep the current claim alive (runs until done or Ctrl-C)
-  osf done --summary "…" [--pr-url URL] [--no-push]
+  osf heartbeat [--note "running tests"]     keep the claim alive (runs until Ctrl-C); --note: report progress once and exit
+  osf done --summary "…" [--pr-url URL] [--no-push] [--check "npm test: pass"]…
   osf done --refine refinement.json          hand back a refinement
   osf release --reason needs_info|blocked|failed [--note "…"]
   osf file --title "…" [--description "…"]   file a follow-up ticket
   osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
 
-Env OSF_URL / OSF_TOKEN override the saved login.
+Env OSF_URL / OSF_TOKEN override the saved login. OSF_RUNTIME, OSF_MODEL and
+OSF_HOST describe this agent to the team (default runtime "osf cli", host = hostname).
 `
 
 func main() {
@@ -81,7 +82,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		cl, err := c.claim(ctx, *role)
+		cl, err := c.claim(ctx, *role, clientInfo(""))
 		if errors.Is(err, errNothing) {
 			fmt.Println("nothing ready for", *role)
 			return nil
@@ -101,9 +102,16 @@ func run(ctx context.Context, cmd string, args []string) error {
 		fmt.Printf("claimed %s (%s), lease until %s\nbrief: .osf/task.md · keep it alive: osf heartbeat\n", cl.Task.Key, cl.Role, cl.LeaseUntil)
 		return nil
 	case "heartbeat":
+		note := fs.String("note", "", "progress note: what you're doing now (sends once and exits)")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
 		cl, err := loadTask()
 		if err != nil {
 			return err
+		}
+		if *note != "" {
+			return c.heartbeat(ctx, cl.Task.ID, *note)
 		}
 		return keepAlive(ctx, c, cl, func(err error) { fmt.Fprintln(os.Stderr, "osf: heartbeat:", err) })
 	case "done":
@@ -111,6 +119,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 		prURL := fs.String("pr-url", "", "PR link; default: push and `gh pr create`")
 		noPush := fs.Bool("no-push", false, "don't push or open a PR")
 		refineFile := fs.String("refine", "", "JSON file with the refinement")
+		var checks multi
+		fs.Var(&checks, "check", `a check you ran and its result, e.g. "go test ./...: pass" (repeatable)`)
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
@@ -136,6 +146,12 @@ func run(ctx context.Context, cmd string, args []string) error {
 				body["branch"] = cl.Branch
 				if touched := changedFiles(ctx, cl.Base); len(touched) > 0 {
 					body["touched"] = touched
+				}
+				if commits := commitsSince(ctx, cl.Base); len(commits) > 0 {
+					body["commits"] = commits
+				}
+				if len(checks) > 0 {
+					body["checks"] = []string(checks)
 				}
 				if *prURL == "" && !*noPush {
 					if *prURL, err = pushAndOpenPR(ctx, cl); err != nil {
@@ -202,7 +218,7 @@ func keepAlive(ctx context.Context, c *client, cl claim, report func(error)) err
 			return nil
 		case <-t.C:
 		}
-		err := c.heartbeat(ctx, cl.Task.ID)
+		err := c.heartbeat(ctx, cl.Task.ID, "")
 		if isStatus(err, 410) {
 			return fmt.Errorf("lost %s: %w", cl.Task.Key, err)
 		} else if err != nil && ctx.Err() == nil {
@@ -283,6 +299,24 @@ func mergeBase(ctx context.Context) string {
 	b, _ := git(ctx, "rev-parse", "HEAD")
 	return b
 }
+
+// commitsSince: SHAs on the branch since base, oldest first, capped at 50.
+func commitsSince(ctx context.Context, base string) []string {
+	if base == "" {
+		return nil
+	}
+	out, err := git(ctx, "rev-list", "--reverse", "--max-count=50", base+"..HEAD")
+	if err != nil || out == "" {
+		return nil
+	}
+	return strings.Split(out, "\n")
+}
+
+// multi is a repeatable string flag.
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ", ") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
 // changedFiles: files changed since base, capped at the API's 500.
 func changedFiles(ctx context.Context, base string) []string {

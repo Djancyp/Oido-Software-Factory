@@ -96,18 +96,27 @@ SELECT id FROM board_statuses WHERE project_id = $1 AND agent_role = $2 ORDER BY
 SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'todo' AND agent_role IS NULL ORDER BY position LIMIT 1;
 
 -- name: CreateClaim :one
-INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, role, lease_until)
-VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => sqlc.arg(lease_secs)::float8))
+INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, role, client, lease_until)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => sqlc.arg(lease_secs)::float8))
 RETURNING lease_until;
 
 -- The holder's claim on a task, if it still holds it.
 -- name: GetClaim :one
 SELECT * FROM task_claims WHERE task_id = $1 AND token_id = $2;
 
+-- A note (NULL = none sent) replaces the claim's progress note. audit is
+-- true when this note should also go to the audit trail: it changed and the
+-- last audited one is a minute old, so a chatty agent can't flood the log.
 -- name: RenewClaim :one
-UPDATE task_claims SET lease_until = now() + make_interval(secs => sqlc.arg(lease_secs)::float8)
-WHERE task_id = sqlc.arg(task_id) AND token_id = sqlc.arg(token_id) AND lease_until >= now()
-RETURNING lease_until;
+WITH old AS (SELECT note, note_audited FROM task_claims WHERE task_id = sqlc.arg(task_id) FOR UPDATE)
+UPDATE task_claims c SET lease_until = now() + make_interval(secs => sqlc.arg(lease_secs)::float8),
+  note = COALESCE(sqlc.narg(note), c.note),
+  note_at = CASE WHEN sqlc.narg(note) IS NULL THEN c.note_at ELSE now() END,
+  note_audited = CASE WHEN sqlc.narg(note) IS NOT NULL AND sqlc.narg(note) IS DISTINCT FROM old.note
+    AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END
+FROM old
+WHERE c.task_id = sqlc.arg(task_id) AND c.token_id = sqlc.arg(token_id) AND c.lease_until >= now()
+RETURNING c.lease_until, c.project_id, (c.note_audited IS NOT DISTINCT FROM now())::bool AS audit;
 
 -- name: DeleteClaim :exec
 DELETE FROM task_claims WHERE task_id = $1;
@@ -162,7 +171,8 @@ UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1;
 -- ---------- owner views ----------
 
 -- name: ListClaims :many
-SELECT c.task_id, c.lease_until, c.role, k.name AS agent, u.name AS user_name FROM task_claims c
+SELECT c.task_id, c.lease_until, c.role, k.name AS agent, u.name AS user_name,
+       c.claimed_at, c.client, c.note, c.note_at FROM task_claims c
 JOIN agent_tokens k ON k.id = c.token_id
 JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1;

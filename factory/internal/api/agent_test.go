@@ -175,15 +175,30 @@ func TestAgentFlow(t *testing.T) {
 		t.Fatalf("board claims: %+v", bc.Claims)
 	}
 
-	// --- heartbeat: holder only
+	// --- heartbeat: holder only; progress notes, audited at most once a minute
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 200, "heartbeat")
-	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 410, "other agent's heartbeat")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", `{"note":"hijack"}`), 410, "other agent's heartbeat")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", `{"note":" "}`), 400, "blank note")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", `{"note":"reading the code"}`), 200, "note")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", `{"note":"writing tests"}`), 200, "note within a minute")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 200, "plain heartbeat keeps the note")
+	var bn struct {
+		Claims map[string]struct{ Note string }
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board note", &bn)
+	var progress int
+	pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'agent.progress'", ids[0]).Scan(&progress)
+	if bn.Claims[ids[0]].Note != "writing tests" || progress != 1 {
+		t.Fatalf("note %q, progress audited %d times", bn.Claims[ids[0]].Note, progress)
+	}
 
 	// --- complete → next active column (Review); validation first
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":""}`), 400, "empty summary")
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x","pr_url":"http://evil"}`), 400, "non-https pr")
 	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x"}`), 410, "complete someone else's")
-	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"Fixed it","branch":"osf-1","pr_url":"https://github.com/o/r/pull/1"}`), 204, "complete")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x","commits":["not-a-sha"]}`), 400, "bad commit")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"Fixed it","branch":"osf-1","pr_url":"https://github.com/o/r/pull/1",
+		"commits":["abc1234"],"checks":["go test ./...: pass"]}`), 204, "complete")
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 410, "heartbeat after complete")
 	var withEvents struct {
 		StatusID string `json:"status_id"`
@@ -193,7 +208,7 @@ func TestAgentFlow(t *testing.T) {
 		} `json:"agent_events"`
 	}
 	must(do(alice, "GET", P+"/tasks/1", ""), 200, "completed task", &withEvents)
-	if withEvents.StatusID != review || len(withEvents.Events) != 2 || withEvents.Events[0].Kind != "complete" ||
+	if withEvents.StatusID != review || len(withEvents.Events) != 3 || withEvents.Events[0].Kind != "complete" ||
 		withEvents.Events[0].Detail["pr_url"] != "https://github.com/o/r/pull/1" || !strings.HasPrefix(withEvents.Events[0].Agent, "claude-1 · ") {
 		t.Fatalf("after complete: %+v", withEvents)
 	}

@@ -506,6 +506,7 @@ function TagPicker({ tags, selected, onToggle, onCreate }) {
 
 const AGENT_EVENT = {
   claim: "took the task",
+  progress: "reported progress",
   complete: "finished",
   release: "handed it back",
   expire: "stopped responding; task handed back",
@@ -513,6 +514,13 @@ const AGENT_EVENT = {
   feedback: "sent it back to coding agents",
 };
 const RELEASE_REASON = { needs_info: "needs more information", blocked: "blocked", failed: "couldn't finish" };
+
+// "Claude Code 2.1 · opus · laptop (osf 0.2.0), agent-reported" — or "".
+function clientText(c) {
+  if (!c) return "";
+  const parts = [c.runtime, c.model, c.host].filter(Boolean).join(" · ");
+  return parts && `${parts}${c.osf ? ` (osf ${c.osf})` : ""}, as reported by the agent`;
+}
 
 // What agents did with this task, newest first (claims, hand-backs, results).
 function AgentActivity({ events }) {
@@ -542,6 +550,21 @@ function AgentActivity({ events }) {
               </a>
             )}
             {e.detail?.branch && <span className="font-mono text-xs text-muted-foreground">{e.detail.branch}</span>}
+            {e.kind === "claim" && clientText(e.detail?.client) && (
+              <span className="text-xs text-muted-foreground">{clientText(e.detail.client)}</span>
+            )}
+            {e.detail?.commits?.length > 0 && (
+              <span className="font-mono text-xs text-muted-foreground">
+                {e.detail.commits.length} commit(s): {e.detail.commits.map((c) => c.slice(0, 7)).join(" ")}
+              </span>
+            )}
+            {e.detail?.checks?.length > 0 && (
+              <ul className="text-xs text-muted-foreground" aria-label="Checks the agent reports it ran">
+                {e.detail.checks.map((c, j) => (
+                  <li key={j}>✓ {c} <span className="sr-only">(reported by the agent)</span></li>
+                ))}
+              </ul>
+            )}
           </li>
         ))}
       </ul>

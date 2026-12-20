@@ -142,6 +142,14 @@ func TestMCPFlow(t *testing.T) {
 	if txt, isErr := tool("claim_next", `{}`); !isErr || !strings.Contains(txt, "already holding OSF-1") {
 		t.Fatalf("second claim: %q", txt)
 	}
+	if txt, isErr := tool("report_progress", `{"note":"reproducing the loop"}`); isErr || txt != "Noted on OSF-1." {
+		t.Fatalf("progress: %q", txt)
+	}
+	var client, note string
+	pool.QueryRow(ctx, "SELECT client->>'runtime', note FROM task_claims WHERE project_id = $1", p.ID).Scan(&client, &note)
+	if client != "t 0" || note != "reproducing the loop" {
+		t.Fatalf("claim client %q note %q", client, note)
+	}
 	if txt, _ := tool("file_task", `{"title":"Add SSO test"}`); txt != "Filed OSF-2." {
 		t.Fatalf("file: %q", txt)
 	}

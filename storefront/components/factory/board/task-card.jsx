@@ -176,6 +176,12 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
             </span>
           </span>
         )}
+        {claim?.note && (
+          <span className="w-full truncate text-muted-foreground" title={claim.note}>
+            <span className="sr-only">Agent progress: </span>
+            {claim.note}
+          </span>
+        )}
         {queue?.rank > 0 && (
           <span className="inline-flex items-center gap-1 font-medium text-primary">
             <BotIcon className="size-3" aria-hidden />

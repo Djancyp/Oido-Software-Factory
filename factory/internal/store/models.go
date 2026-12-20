@@ -446,14 +446,18 @@ type Task struct {
 }
 
 type TaskClaim struct {
-	TaskID     pgtype.UUID        `json:"task_id"`
-	ProjectID  pgtype.UUID        `json:"project_id"`
-	TokenID    pgtype.UUID        `json:"token_id"`
-	StatusID   pgtype.UUID        `json:"status_id"`
-	FromStatus pgtype.UUID        `json:"from_status"`
-	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
-	ClaimedAt  pgtype.Timestamptz `json:"claimed_at"`
-	Role       AgentRole          `json:"role"`
+	TaskID      pgtype.UUID        `json:"task_id"`
+	ProjectID   pgtype.UUID        `json:"project_id"`
+	TokenID     pgtype.UUID        `json:"token_id"`
+	StatusID    pgtype.UUID        `json:"status_id"`
+	FromStatus  pgtype.UUID        `json:"from_status"`
+	LeaseUntil  pgtype.Timestamptz `json:"lease_until"`
+	ClaimedAt   pgtype.Timestamptz `json:"claimed_at"`
+	Role        AgentRole          `json:"role"`
+	Client      json.RawMessage    `json:"client"`
+	Note        pgtype.Text        `json:"note"`
+	NoteAt      pgtype.Timestamptz `json:"note_at"`
+	NoteAudited pgtype.Timestamptz `json:"note_audited"`
 }
 
 type TaskDependency struct {

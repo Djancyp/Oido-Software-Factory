@@ -116,7 +116,8 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	}
 	claims := map[string]any{} // task id → {agent, user, lease_until}
 	for _, c := range claimRows {
-		claims[c.TaskID.String()] = map[string]any{"agent": c.Agent, "user": c.UserName, "role": c.Role, "lease_until": c.LeaseUntil}
+		claims[c.TaskID.String()] = map[string]any{"agent": c.Agent, "user": c.UserName, "role": c.Role, "lease_until": c.LeaseUntil,
+			"claimed_at": c.ClaimedAt, "client": c.Client, "note": c.Note.String, "note_at": c.NoteAt}
 	}
 	prRows, err := s.Q.ListProjectPRs(ctx, id)
 	if s.boardErr(w, r, err, "") {

@@ -1,6 +1,6 @@
 # Audit trail and live project dashboard
 
-Status: accepted (2026-12-20); steps 1–2 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
+Status: accepted (2026-12-20); steps 1–3 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
 and the live board in [board.md](board.md).
 
 ## Why
@@ -201,7 +201,17 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    `task.requeue` (trigger, migration 000019). Description text is not copied, only field names.
    `TestEveryWriteIsAudited` parses the package and fails for a write route whose handler (or what it
    calls) doesn't record; exceptions are listed with a reason (heartbeat only).
-3. Agent "how": client metadata on claim, progress notes (`osf heartbeat --note`, MCP tool), commits.
+3. Agent "how": client metadata on claim, progress notes (`osf heartbeat --note`, MCP tool), commits. ✅
+   As built (migration 000020): claim takes an optional body `{client: {osf, runtime, model, host}}`
+   (single lines ≤ 100 chars), stored on `task_claims.client` and in `agent.claim`. Heartbeat takes
+   optional `{note}` (≤ 500): kept on the claim as the latest note; written as `agent.progress` only
+   when it changed and the last audited note is ≥ 1 min old (decided in `RenewClaim`). Complete (code)
+   takes `commits` (≤ 50 hex SHAs) and `checks` (≤ 20, agent-reported). The board's `claims` now carry
+   `claimed_at, client, note, note_at`; the card shows the latest note, the panel shows runtime/host,
+   commits and checks, labelled as agent-reported. osf 0.2.0: `OSF_RUNTIME`/`OSF_MODEL`/`OSF_HOST`
+   (MCP: runtime = the client's `clientInfo`), `osf heartbeat --note`, `osf done --check …` (repeatable),
+   commits from `git rev-list base..HEAD`; MCP tool `report_progress`. Heartbeat is now audited, so the
+   route test has no exceptions.
 4. `GET /activity?after=`, `activity` NOTIFY + SSE event.
 5. Dashboard: Now, Queue, Feed. Then Flow metrics.
 6. Retention job (drop old partitions), operator pseudonymise function.

@@ -155,14 +155,49 @@ type claim struct {
 	Base          string   `json:"base,omitempty"` // osf: commit the branch started from, for `done`'s touched list
 }
 
-func (c *client) claim(ctx context.Context, role string) (claim, error) {
+// version is osf's, reported with each claim.
+const version = "0.2.0"
+
+// clientInfo tells the factory what works the claim (audit.md step 3):
+// shown to the team as agent-reported. runtime: the MCP client's name, else
+// OSF_RUNTIME, else "osf cli"; model: OSF_MODEL; host: OSF_HOST, else the
+// hostname.
+func clientInfo(runtime string) map[string]string {
+	if runtime == "" {
+		runtime = os.Getenv("OSF_RUNTIME")
+	}
+	if runtime == "" {
+		runtime = "osf cli"
+	}
+	host := os.Getenv("OSF_HOST")
+	if host == "" {
+		host, _ = os.Hostname()
+	}
+	info := map[string]string{"osf": version, "runtime": oneLine(runtime), "host": oneLine(host)}
+	if m := os.Getenv("OSF_MODEL"); m != "" {
+		info["model"] = oneLine(m)
+	}
+	return info
+}
+
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	return string([]rune(s)[:min(len([]rune(s)), 100)])
+}
+
+func (c *client) claim(ctx context.Context, role string, info map[string]string) (claim, error) {
 	var cl claim
-	err := c.do(ctx, "/agent/claim?role="+role, nil, &cl)
+	err := c.do(ctx, "/agent/claim?role="+role, map[string]any{"client": info}, &cl)
 	return cl, err
 }
 
-func (c *client) heartbeat(ctx context.Context, taskID string) error {
-	return c.do(ctx, "/agent/claims/"+taskID+"/heartbeat", nil, nil)
+// heartbeat renews the lease; note (optional) is what the agent is doing now.
+func (c *client) heartbeat(ctx context.Context, taskID, note string) error {
+	var body any
+	if note != "" {
+		body = map[string]string{"note": note}
+	}
+	return c.do(ctx, "/agent/claims/"+taskID+"/heartbeat", body, &struct{}{})
 }
 
 func (c *client) complete(ctx context.Context, taskID string, body map[string]any) error {
