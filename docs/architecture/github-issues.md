@@ -5,6 +5,18 @@ Status: **Accepted** (2026-12-19). Built: steps 1–4. Builds on board.md (tasks
 
 Goal: a project's board and the GitHub issues of its repos stay in step, both ways.
 
+## Dev webhooks
+
+GitHub cannot reach `oido.localhost`, so the dev stack has a `tunnel` service (cloudflared quick
+tunnel, no account). It reaches only Traefik's `webhook` entrypoint (`127.0.0.1:8089`), which
+serves only `POST /api/github/webhook`; everything else is a 404. The tunnel's hostname changes on
+every restart: the gateway reads it from cloudflared's metrics (`DEV_TUNNEL_METRICS_URL`, checked
+every 30 s) and patches the App's webhook URL (`PATCH /app/hook/config`, App JWT). Leave
+`DEV_TUNNEL_METRICS_URL` unset in production.
+
+One-time App setup: General → Webhook **Active**, secret = `GITHUB_WEBHOOK_SECRET`; Permissions &
+events → subscribe to **Issues**, **Label** and **Pull request**.
+
 ## Requirements
 
 Decided with the user (2026-12-19):

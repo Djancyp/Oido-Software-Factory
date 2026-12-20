@@ -30,6 +30,18 @@ services:
       - ./docker/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
       - ./docker/traefik/certs:/certs:ro
 
+  # Public URL for GitHub webhooks (cloudflared quick tunnel, no account).
+  # Reaches only Traefik's `webhook` entrypoint, which serves only
+  # POST /api/github/webhook. Its hostname changes on every restart; the
+  # gateway reads it from the metrics server and updates the App's webhook
+  # URL (DEV_TUNNEL_METRICS_URL).
+  tunnel:
+    image: cloudflare/cloudflared:2026.11.2
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://traefik:8089
+    depends_on:
+      - traefik
+    restart: unless-stopped
+
   postgres:
     image: postgres:17-alpine
     environment:
@@ -114,6 +126,8 @@ services:
       GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github-app.pem
       # internal API on :8081 (installation tokens for factory); no Traefik router
       INTERNAL_TOKEN_FILE: /run/secrets/internal.token
+      # dev: keep the GitHub App webhook URL on the `tunnel` quick tunnel
+      DEV_TUNNEL_METRICS_URL: http://tunnel:2000
     volumes:
       - ./auth-gateway:/app
       - ./secrets:/run/secrets:ro # github-app.pem, internal.token (gitignored)

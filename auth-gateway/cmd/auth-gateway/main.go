@@ -83,6 +83,11 @@ func run() error {
 		gw.Events = &events.Publisher{URL: url}
 		defer gw.Events.Close()
 	}
+	// Dev only: keep the App's webhook URL on the cloudflared quick tunnel
+	// (docker-compose.dev.yml `tunnel`), whose hostname changes per restart.
+	if m := os.Getenv("DEV_TUNNEL_METRICS_URL"); m != "" && gw.App != nil {
+		go gw.FollowTunnel(ctx, m, 30*time.Second)
+	}
 	var internalSrv *http.Server
 	if gw.App != nil {
 		secret, err := loadInternalSecret()
