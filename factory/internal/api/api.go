@@ -31,6 +31,10 @@ type Server struct {
 	Sync   *syncer.Syncer  // nil → issue sync endpoints answer 503
 	Triage *triage.Service // nil → triage endpoints answer 503
 
+	// AuditRetentionMonths: audit months kept; older ones are dropped by the
+	// reaper (audit.md step 6). 0 keeps everything.
+	AuditRetentionMonths int
+
 	live hub // board change streams (live.go)
 }
 

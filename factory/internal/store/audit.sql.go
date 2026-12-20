@@ -12,6 +12,30 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const dropOldAuditPartitions = `-- name: DropOldAuditPartitions :many
+SELECT audit_drop_partitions($1::int)::text AS dropped
+`
+
+func (q *Queries) DropOldAuditPartitions(ctx context.Context, keepMonths int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, dropOldAuditPartitions, keepMonths)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var dropped string
+		if err := rows.Scan(&dropped); err != nil {
+			return nil, err
+		}
+		items = append(items, dropped)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ensureAuditPartitions = `-- name: EnsureAuditPartitions :exec
 SELECT audit_ensure_partitions()
 `

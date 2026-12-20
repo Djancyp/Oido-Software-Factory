@@ -85,3 +85,6 @@ FROM audit_events e JOIN tasks t ON t.id = e.task_id
 WHERE e.project_id = $1 AND e.action = 'agent.complete' AND coalesce(e.detail->>'role', 'code') = 'code'
   AND e.created_at >= sqlc.arg(since)::timestamptz
   AND jsonb_array_length(COALESCE(e.detail->'touched', '[]')) > 0 AND cardinality(t.touches) > 0;
+
+-- name: DropOldAuditPartitions :many
+SELECT audit_drop_partitions(sqlc.arg(keep_months)::int)::text AS dropped;

@@ -753,9 +753,18 @@ func (s *Server) ReapClaims(ctx context.Context) {
 }
 
 func (s *Server) ReapOnce(ctx context.Context) error {
-	// ponytail: every 30 s; it's a few IF NOT EXISTS checks.
+	// ponytail: every 30 s; both are a few catalog lookups when there's nothing to do.
 	if err := s.Q.EnsureAuditPartitions(ctx); err != nil {
 		return err
+	}
+	if s.AuditRetentionMonths > 0 {
+		dropped, err := s.Q.DropOldAuditPartitions(ctx, int32(s.AuditRetentionMonths))
+		if err != nil {
+			return err
+		}
+		for _, d := range dropped {
+			slog.Info("audit retention: dropped a month", "table", d, "keep_months", s.AuditRetentionMonths)
+		}
 	}
 	expired, err := s.Q.ExpiredClaims(ctx)
 	if err != nil {

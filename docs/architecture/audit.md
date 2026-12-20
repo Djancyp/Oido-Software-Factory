@@ -1,6 +1,6 @@
 # Audit trail and live project dashboard
 
-Status: accepted (2026-12-20); steps 1–5 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
+Status: accepted (2026-12-20); steps 1–6 built. Builds on [pipeline.md](pipeline.md), [agent-queue.md](agent-queue.md)
 and the live board in [board.md](board.md).
 
 ## Why
@@ -241,4 +241,12 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    gate). UI `activity/flow.jsx`: tiles plus a one-series daily bar chart with per-bar tooltips and a
    table view. Test `TestFlow` (known durations), `TestOutside`, `duration()`.
    ponytail: on-request aggregation; a daily rollup table when big projects make it slow.
-6. Retention job (drop old partitions), operator pseudonymise function.
+6. Retention job (drop old partitions), operator pseudonymise function. ✅
+   As built (migration 000022): `audit_drop_partitions(keep_months)` drops monthly partitions that
+   ended more than N months ago (never the default one; ≥ 1 month), called by the reaper when
+   `AUDIT_RETENTION_MONTHS` > 0 (env, default 13; 0 keeps everything); each drop is logged.
+   `audit_forget_user(uid)` runs on `AFTER DELETE ON users` (no operator step): actor names on the
+   person's and their agents' events become "a deleted user" / "an agent of a deleted user", the
+   login in `member.add` and the reported machine (`client.host`) are removed; `actor_user` keeps the
+   bare id so counts add up. Maintenance mode is on only inside the function. Not scanned: free text
+   agents or people wrote (notes, summaries, titles). Test `TestAuditRetentionAndForget`.
