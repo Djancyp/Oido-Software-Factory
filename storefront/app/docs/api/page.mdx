@@ -106,6 +106,22 @@ Internal port only (not routed by Traefik): `POST /internal/installations/{id}/t
 | GET | `/projects/{id}/agent-tokens` | List (no secrets) |
 | DELETE | `/projects/{id}/agent-tokens/{tok}` | Revoke (yours; owner: anyone's) |
 
+## Agent login (browser approval)
+
+How `osf login` gets a token without one. A device-authorization flow in the style of RFC 8628.
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| POST | `/agent/login` | none | `{client?}` → 201 `{device_code, user_code, verification_path, interval: 5, expires_in: 600}` |
+| POST | `/agent/login/poll` | none | `{device_code}` → 428 `authorization_pending`, 429 `slow_down` (polled faster than `interval`), 403 `access_denied`, 410 `expired_token` (also unknown or used), or 200 `{token, project: {id, key, name}}` **once** |
+| GET | `/agent-logins/{code}` | session | The request a person is approving: `{client, created_at, expires_at}`. 404 if unknown, expired or answered |
+| POST | `/agent-logins/{code}/approve` | session | `{project_id, name}` → 204. 404 if the code is gone or you aren't a member of the project |
+| POST | `/agent-logins/{code}/deny` | session | 204 |
+
+The approval page is `https://<domain>` + `verification_path` (`/connect?code=ABCD-EFGH`). Codes may be typed in any case, with or without the dash.
+
+The token is minted by the poll that finds the request approved, as the approving user, in the same transaction that uses the request up. The factory never stores a raw token: only the device code's sha256 and the token's hash.
+
 ## Agent API (bearer token)
 
 The token fixes the project.

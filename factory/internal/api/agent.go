@@ -66,21 +66,33 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	if badRequest(w, map[bool]string{true: "name must be 1-50 characters"}[!runeLen(name, 1, 50)]) {
 		return
 	}
-	raw := make([]byte, 32)
-	rand.Read(raw) // never fails (crypto/rand, Go ≥ 1.24)
-	token := tokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(token))
 	var row store.CreateAgentTokenRow
+	var token string
 	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
-		if row, err = q.CreateAgentToken(r.Context(), store.CreateAgentTokenParams{Name: name, Hash: sum[:], ProjectID: pid, UserID: userID(r.Context())}); err != nil {
-			return err
-		}
-		return record(r, q, pid, noTask, "token.create", map[string]any{"token_id": row.ID, "name": name}) // never the secret
+		row, token, err = mintToken(r.Context(), q, pid, userID(r.Context()), name, "settings")
+		return err
 	})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": row.ID, "name": row.Name, "created_at": row.CreatedAt, "token": token})
+}
+
+// mintToken creates a member's token in q's tx and records token.create as
+// that member (via: settings | browser). Only the sha256 is stored; the raw
+// token is returned once, to the caller. Not a member → pgx.ErrNoRows.
+func mintToken(ctx context.Context, q *store.Queries, pid, uid pgtype.UUID, name, via string) (store.CreateAgentTokenRow, string, error) {
+	raw := make([]byte, 32)
+	rand.Read(raw) // never fails (crypto/rand, Go ≥ 1.24)
+	token := tokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(token))
+	row, err := q.CreateAgentToken(ctx, store.CreateAgentTokenParams{Name: name, Hash: sum[:], ProjectID: pid, UserID: uid})
+	if err != nil {
+		return row, "", err
+	}
+	// never the secret
+	err = audit.Record(ctx, q, pid, noTask, audit.User(uid), "token.create", map[string]any{"token_id": row.ID, "name": name, "via": via})
+	return row, token, err
 }
 
 func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
@@ -129,6 +141,9 @@ func (s *Server) AgentRoutes() http.Handler {
 	mux.Handle("POST /agent/claims/{tid}/complete", s.requireAgent(s.complete))
 	mux.Handle("POST /agent/claims/{tid}/release", s.requireAgent(s.release))
 	mux.Handle("POST /agent/tasks", s.requireAgent(s.fileTask))
+	// no token yet: how one is obtained (login.go)
+	mux.HandleFunc("POST /agent/login", s.startLogin)
+	mux.HandleFunc("POST /agent/login/poll", s.pollLogin)
 	return mux
 }
 
@@ -765,6 +780,9 @@ func (s *Server) ReapOnce(ctx context.Context) error {
 		for _, d := range dropped {
 			slog.Info("audit retention: dropped a month", "table", d, "keep_months", s.AuditRetentionMonths)
 		}
+	}
+	if err := s.Q.DeleteExpiredAgentLogins(ctx); err != nil {
+		return err
 	}
 	expired, err := s.Q.ExpiredClaims(ctx)
 	if err != nil {

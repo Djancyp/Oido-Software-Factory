@@ -76,8 +76,9 @@ var tools = []tool{
 }
 
 type mcpServer struct {
-	c   *client
-	ctx context.Context
+	c        *client
+	ctx      context.Context
+	notReady error // not logged in: every tool says so
 
 	runtime string // the MCP client, from initialize: "claude-code 2.1.0"
 
@@ -87,8 +88,8 @@ type mcpServer struct {
 	lost   error // set by the heartbeat when the claim is gone
 }
 
-func serveMCP(ctx context.Context, c *client, in io.Reader, out io.Writer) error {
-	s := &mcpServer{c: c, ctx: ctx}
+func serveMCP(ctx context.Context, c *client, notReady error, in io.Reader, out io.Writer) error {
+	s := &mcpServer{c: c, ctx: ctx, notReady: notReady}
 	defer s.drop()
 	enc := json.NewEncoder(out)
 	sc := bufio.NewScanner(in)
@@ -156,6 +157,9 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 		if err := json.Unmarshal(raw, &args); err != nil {
 			return "", errors.New("arguments must be an object")
 		}
+	}
+	if s.notReady != nil {
+		return "", fmt.Errorf("osf isn't logged in on this machine (%v). Ask the person to run `osf login --url https://<domain>/api/factory` in a terminal and approve it in the browser, then restart this MCP server", s.notReady)
 	}
 	ctx := s.ctx
 	switch name {

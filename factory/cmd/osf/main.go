@@ -20,7 +20,8 @@ import (
 
 const usage = `osf: claim and work factory tickets
 
-  osf login --url https://<domain>/api/factory --token osf_…
+  osf login --url https://<domain>/api/factory [--no-browser]   approve this machine in the browser
+  osf login --url https://<domain>/api/factory --token osf_…    or paste a token (CI, headless)
   osf next [--role code|refine] [--no-git]   claim a ticket, write .osf/task.md, check out its branch
   osf heartbeat [--note "running tests"]     keep the claim alive (runs until Ctrl-C); --note: report progress once and exit
   osf done --summary "…" [--pr-url URL] [--no-push] [--check "npm test: pass"]…
@@ -50,15 +51,28 @@ func run(ctx context.Context, cmd string, args []string) error {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	if cmd == "login" {
 		url := fs.String("url", "", "factory API base, https://<domain>/api/factory")
-		token := fs.String("token", "", "agent token (osf_…)")
+		token := fs.String("token", "", "agent token (osf_…); omit to approve in the browser")
+		noBrowser := fs.Bool("no-browser", false, "print the approval link, don't open a browser")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if !strings.HasPrefix(*url, "https://") && !strings.HasPrefix(*url, "http://localhost") {
 			return errors.New("--url must be https (the token is sent with every call)")
 		}
-		if !strings.HasPrefix(*token, "osf_") {
+		if *token != "" && !strings.HasPrefix(*token, "osf_") {
 			return errors.New("--token must be an osf_ agent token")
+		}
+		if *token == "" {
+			open := openBrowser
+			if *noBrowser {
+				open = nil
+			}
+			res, err := deviceLogin(ctx, *url, os.Stdout, open)
+			if err != nil {
+				return err
+			}
+			*token = res.Token
+			fmt.Printf("approved: this machine works %s (%s)\n", res.Project.Name, res.Project.Key)
 		}
 		p, err := saveConfig(config{URL: *url, Token: *token})
 		if err == nil {
@@ -71,6 +85,10 @@ func run(ctx context.Context, cmd string, args []string) error {
 		return nil
 	}
 	cfg, err := loadConfig()
+	if cmd == "mcp" && err != nil {
+		// stay up so the agent can tell the person what to do (it has no terminal for a login)
+		return serveMCP(ctx, nil, err, os.Stdin, os.Stdout)
+	}
 	if err != nil {
 		return err
 	}
@@ -201,7 +219,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		}
 		return err
 	case "mcp":
-		return serveMCP(ctx, c, os.Stdin, os.Stdout)
+		return serveMCP(ctx, c, nil, os.Stdin, os.Stdout)
 	}
 	return fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
 }

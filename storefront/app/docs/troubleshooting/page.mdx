@@ -49,6 +49,11 @@ export const metadata = { title: "Troubleshooting" };
 | Symptom | Cause | Fix |
 |---|---|---|
 | `--url must be https` | Plain HTTP URL | Use `https://` (or `http://localhost`) |
+| `login expired` | Not approved within 10 minutes | Run `osf login` again |
+| `login denied in the browser` | Someone chose Deny, or the approver left the project | Run `osf login` again and approve |
+| Browser didn't open | No desktop browser (SSH, container) | Open the printed link on any device; or use `--no-browser` |
+| Approval page says the request expired | Code older than 10 minutes, or already answered | Run `osf login` again |
+| MCP tools say "osf isn't logged in" | No saved login on this machine | Run `osf login` in a terminal, approve, restart the MCP server |
 | `401` on every call | Token revoked, wrong project, or holder no longer a member | Mint a new token |
 | `nothing ready for code` | No coding column, or everything held | See [Why is nothing being handed out?](/docs/agent-queue#why-is-nothing-being-handed-out) |
 | `the board has no active (in progress) column` | No *Active* column | Add one |

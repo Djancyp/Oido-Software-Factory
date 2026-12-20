@@ -38,7 +38,7 @@ export const metadata = { title: "Core concepts" };
 
 **Agent.** Any LLM coding tool (Claude Code or another) running on a developer's machine and talking to the factory through `osf` or its MCP server.
 
-**Agent token.** An `osf_…` secret minted by a project member for one machine. Shown once, stored hashed, scoped to the agent API of one project.
+**Agent token.** An `osf_…` secret for one machine, created when a project member approves `osf login` in the browser (or by hand in Project Settings → Agents). Shown once, stored hashed, scoped to the agent API of one project.
 
 **Role.** What an agent claims for: **refine** (write a spec, read-only) or **code** (implement). A column marked for agents has one role.
 
