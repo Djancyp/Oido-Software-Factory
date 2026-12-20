@@ -54,7 +54,7 @@ export default async function FactoryLayout({ children }) {
           </Button>
         </SidebarFooter>
       </Sidebar>
-      <SidebarInset>
+      <SidebarInset className="min-w-0">
         <AppHeader me={me} />
         <div className="flex flex-1 flex-col p-4 sm:p-6">{children}</div>
       </SidebarInset>

@@ -235,7 +235,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
   });
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
+    <div className="flex h-[calc(100svh-6rem)] min-h-80 min-w-0 flex-col gap-4 sm:h-[calc(100svh-7rem)]">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{view.project.name} board</h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -540,7 +540,7 @@ function Column({
       {!collapsed && (
         <>
           <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
-            <ul className="flex min-h-12 flex-col gap-2 overflow-y-auto px-2 pb-1" aria-label={`${status.name} tasks`}>
+            <ul className="relative flex min-h-12 flex-col gap-2 overflow-y-auto px-2 pb-1" aria-label={`${status.name} tasks`}>
               {children}
             </ul>
           </SortableContext>
