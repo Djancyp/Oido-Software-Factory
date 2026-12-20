@@ -191,3 +191,9 @@ export async function answerSuggestion(projectId, runId, index, accept) {
 export async function undoTriage(projectId, runId) {
   return call(`${p(projectId)}/triage-runs/${seg(runId)}/undo`, "POST");
 }
+
+// taskId is blocked by blockerId (agent-queue.md). 409 = would form a cycle.
+export async function setBlocker(projectId, taskId, blockerId, on) {
+  const res = await call(`${p(projectId)}/tasks/${seg(taskId)}/blockers/${seg(blockerId)}`, on ? "PUT" : "DELETE");
+  return on && res.error === MESSAGES[409] ? { error: "That task already depends on this one, directly or through others." } : res;
+}

@@ -2,7 +2,7 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArchiveIcon, CalendarIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
+import { ArchiveIcon, BanIcon, CalendarIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,14 +20,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "cn";
 
-import { isOverdue } from "./model";
-
-export const PRIORITY = {
-  urgent: { label: "Urgent", className: "text-destructive" },
-  high: { label: "High", className: "text-orange-500" },
-  normal: { label: "Normal", className: "text-blue-500" },
-  low: { label: "Low", className: "text-muted-foreground" },
-};
+import { PRIORITY, isOverdue } from "./model";
 
 const fmtDate = (d) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
@@ -54,7 +47,7 @@ export function TaskKey({ projectKey, number }) {
 }
 
 // Presentational card; SortableTaskCard adds drag behaviour, DragOverlay uses it bare.
-export function TaskCard({ task, github, suggestions, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
+export function TaskCard({ task, github, suggestions, blocked, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -138,6 +131,14 @@ export function TaskCard({ task, github, suggestions, projectKey, tags, statuses
             <span>
               {suggestions}
               <span className="sr-only"> triage suggestion{suggestions === 1 ? "" : "s"} to review</span>
+            </span>
+          </span>
+        )}
+        {blocked > 0 && !task.completed_at && (
+          <span className="inline-flex items-center gap-1 font-medium text-orange-600 dark:text-orange-400">
+            <BanIcon className="size-3" aria-hidden />
+            <span>
+              Blocked<span className="sr-only"> by {blocked} open task{blocked === 1 ? "" : "s"}</span>
             </span>
           </span>
         )}

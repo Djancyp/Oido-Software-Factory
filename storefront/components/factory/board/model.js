@@ -1,6 +1,13 @@
 // Pure board state: server payload → ordered view, and the optimistic
 // reducer. Positions compare bytewise, like the DB's COLLATE "C".
 
+export const PRIORITY = {
+  urgent: { label: "Urgent", className: "text-destructive" },
+  high: { label: "High", className: "text-orange-500" },
+  normal: { label: "Normal", className: "text-blue-500" },
+  low: { label: "Low", className: "text-muted-foreground" },
+};
+
 const byPos = (a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0);
 
 export function toView(board) {
@@ -99,4 +106,21 @@ export function matches(task, f, today = new Date().toISOString().slice(0, 10)) 
     if (!task.due_at || task.due_at < today || task.due_at > end) return false;
   }
   return true;
+}
+
+// ---- dependencies (board.deps = [{task_id, blocker_id}])
+
+// task id → { blockers: [id], blocks: [id], open: n }. open counts blockers not
+// done; a blocker missing from the payload (archived, hidden) counts as open,
+// like the server's ready check (only a done column unblocks).
+export function dependencyIndex(deps, tasks) {
+  const done = new Map(tasks.map((t) => [t.id, Boolean(t.completed_at)]));
+  const idx = {};
+  const at = (id) => (idx[id] ??= { blockers: [], blocks: [], open: 0 });
+  for (const d of deps ?? []) {
+    at(d.task_id).blockers.push(d.blocker_id);
+    at(d.blocker_id).blocks.push(d.task_id);
+    if (!done.get(d.blocker_id)) at(d.task_id).open++;
+  }
+  return idx;
 }

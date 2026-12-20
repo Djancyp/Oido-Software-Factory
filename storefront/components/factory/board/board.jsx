@@ -62,7 +62,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "cn";
 
 import { FilterBar } from "./filter-bar";
-import { afterIdOf, findColumn, hasFilters, matches, parseFilters, reduce, toView } from "./model";
+import { afterIdOf, dependencyIndex, findColumn, hasFilters, matches, parseFilters, reduce, toView } from "./model";
 import { StatusDialog } from "./status-dialog";
 import { SortableTaskCard, TaskCard } from "./task-card";
 import { TaskSheet } from "./task-sheet";
@@ -89,6 +89,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const triageOn = Boolean(board.triage?.enabled);
+  const deps = useMemo(() => dependencyIndex(board.deps, board.tasks), [board.deps, board.tasks]);
   const collapsed = useCollapsed(board.project.id);
 
   const pid = board.project.id;
@@ -233,6 +234,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
   const cardProps = (t) => ({
     github: board.github?.[t.id],
     suggestions: board.triage?.tasks?.[t.id],
+    blocked: deps[t.id]?.open ?? 0,
     projectKey: view.project.key,
     tags,
     statuses: view.statuses,
@@ -381,6 +383,8 @@ export function Board({ board, openTask, syncedRepos = [] }) {
         tags={view.tags}
         syncedRepos={syncedRepos}
         triageEnabled={triageOn}
+        deps={openTask?.id ? deps[openTask.id] : undefined}
+        allTasks={board.tasks}
         onMove={(sid) => openTask?.id && moveToEnd(openTask.id, sid)}
         onClose={closeTask}
       />

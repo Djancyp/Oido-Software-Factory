@@ -17,8 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 
-import { DUE_FILTERS, hasFilters } from "./model";
-import { PRIORITY } from "./task-card";
+import { DUE_FILTERS, PRIORITY, hasFilters } from "./model";
 
 const PRIORITIES = { ...Object.fromEntries(Object.entries(PRIORITY).map(([k, v]) => [k, v.label])), none: "No priority" };
 

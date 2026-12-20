@@ -82,3 +82,20 @@ test("filters", () => {
   assert.equal(matches({ ...t, due_at: null }, f("due=week"), today), false);
   assert.equal(f("due=bogus").due, "");
 });
+
+test("dependencyIndex: open blockers, reverse edges, missing counts as open", async () => {
+  const { dependencyIndex } = await import("./model.js");
+  const idx = dependencyIndex(
+    [
+      { task_id: "a", blocker_id: "b" },
+      { task_id: "a", blocker_id: "c" },
+      { task_id: "a", blocker_id: "gone" },
+    ],
+    [{ id: "a" }, { id: "b", completed_at: "x" }, { id: "c" }],
+  );
+  assert.equal(idx.a.open, 2); // c + gone
+  assert.deepEqual(idx.a.blockers, ["b", "c", "gone"]);
+  assert.deepEqual(idx.b.blocks, ["a"]);
+  assert.equal(idx.b.open, 0);
+  assert.equal(dependencyIndex(undefined, []).a, undefined);
+});

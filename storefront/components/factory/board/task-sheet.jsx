@@ -20,6 +20,7 @@ import {
   createIssue,
   createTagOnTask,
   deleteTask,
+  setBlocker,
   setTaskTag,
   triageTask,
   undoTriage,
@@ -42,15 +43,16 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "cn";
 
-import { PRIORITY } from "./task-card";
+import { PRIORITY } from "./model";
 
 export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#87909e"];
 
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
-export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, onMove, onClose }) {
+export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, allTasks, onMove, onClose }) {
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="right" className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
@@ -70,6 +72,8 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
               tags={tags}
               syncedRepos={syncedRepos}
               triageEnabled={triageEnabled}
+              deps={deps}
+              allTasks={allTasks}
               onMove={onMove}
               onClose={onClose}
             />
@@ -80,7 +84,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
   );
 }
 
-function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, onMove, onClose }) {
+function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, allTasks, onMove, onClose }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState(null);
   const run = (fn) =>
@@ -223,6 +227,17 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
             />
           </div>
         </Field>
+
+        <DependencySection
+          task={task}
+          projectKey={projectKey}
+          // the sheet's own GET carries blocker_ids even when a blocker is off the board (archived)
+          blockers={task.blocker_ids ?? deps?.blockers ?? []}
+          blocks={deps?.blocks ?? []}
+          allTasks={allTasks ?? []}
+          disabled={pending}
+          onSet={(blockerId, on) => run(() => setBlocker(projectId, task.id, blockerId, on))}
+        />
 
         {triageEnabled && (
           <TriageSection
@@ -381,6 +396,56 @@ function TagPicker({ tags, selected, onToggle, onCreate }) {
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+// Blocked by (editable) and Blocks (read-only, edit from the other task).
+// Picker lists board tasks other than this one and those already blocking it.
+function DependencySection({ task, projectKey, blockers, blocks, allTasks, disabled, onSet }) {
+  const byId = new Map(allTasks.map((t) => [t.id, t]));
+  const label = (id) => {
+    const t = byId.get(id);
+    return t ? `${projectKey}-${t.number} ${t.title}` : "Task not on the board (archived)";
+  };
+  const taken = new Set([task.id, ...blockers]);
+  const options = allTasks.filter((t) => !taken.has(t.id) && !t.archived_at).sort((a, b) => a.number - b.number);
+  return (
+    <Field>
+      <FieldLabel htmlFor="task-blocker">Blocked by</FieldLabel>
+      {blockers.length > 0 && (
+        <ul className="flex flex-col gap-1" aria-label="Blocking tasks">
+          {blockers.map((id) => (
+            <li key={id} className="flex items-center gap-2 text-sm">
+              <span className={cn("min-w-0 flex-1 truncate", byId.get(id)?.completed_at && "text-muted-foreground line-through")}>
+                {label(id)}
+              </span>
+              <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={`Remove blocker ${label(id)}`} onClick={() => onSet(id, false)}>
+                <XIcon />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <NativeSelect
+        id="task-blocker"
+        className="w-full"
+        value=""
+        disabled={disabled || options.length === 0}
+        onChange={(e) => e.currentTarget.value && onSet(e.currentTarget.value, true)}
+      >
+        <NativeSelectOption value="">{options.length ? "Add a blocking task…" : "No other tasks"}</NativeSelectOption>
+        {options.map((t) => (
+          <NativeSelectOption key={t.id} value={t.id}>
+            {projectKey}-{t.number} {t.title}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+      {blocks.length > 0 && (
+        <FieldDescription>
+          Blocks: {blocks.map(label).join(", ")}
+        </FieldDescription>
+      )}
+    </Field>
   );
 }
 

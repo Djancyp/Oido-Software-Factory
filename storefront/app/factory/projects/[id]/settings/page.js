@@ -1,17 +1,27 @@
+import { Trash2Icon } from "lucide-react";
 import { notFound, redirect } from "next/navigation";
 
+import { deleteProject } from "@/app/factory/actions";
+import { ProjectRepos } from "@/components/factory/project-repos";
 import { TriageHints, TriageKey } from "@/components/factory/triage-settings";
+import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { factory } from "@/lib/auth";
+import { factory, getInstallations } from "@/lib/auth";
 
 export const metadata = { title: "Project Settings | Oido Software Factory" };
 
 export default async function SettingsPage({ params }) {
   const { id } = await params;
   const base = `/projects/${encodeURIComponent(id)}`;
-  const [triage, board] = await Promise.all([factory(`${base}/triage`), factory(`${base}/board`)]);
-  if (triage.status === 401) redirect("/");
-  if (triage.status === 404) notFound();
+  const [proj, triage, board, installations] = await Promise.all([
+    factory(base),
+    factory(`${base}/triage`),
+    factory(`${base}/board`),
+    getInstallations(),
+  ]);
+  if (proj.status === 401 || triage.status === 401) redirect("/");
+  if (proj.status === 404 || triage.status === 404) notFound();
+  const { project, repos } = proj.data;
   const { available, enabled, auto_apply } = triage.data;
   const statuses = board.status === 200 ? board.data.statuses : [];
   const tags = board.status === 200 ? board.data.tags : [];
@@ -19,6 +29,8 @@ export default async function SettingsPage({ params }) {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-10">
       <h1 className="text-3xl font-semibold tracking-tight">Project settings</h1>
+
+      <ProjectRepos project={project} repos={repos} installations={installations} />
 
       <section aria-labelledby="triage-heading" className="flex flex-col gap-4">
         <div>
@@ -80,6 +92,22 @@ export default async function SettingsPage({ params }) {
           </section>
         </>
       )}
+
+      <section aria-labelledby="danger-heading" className="flex flex-col gap-4">
+        <div>
+          <h2 id="danger-heading" className="text-lg font-semibold">
+            Delete project
+          </h2>
+          <p className="text-sm text-muted-foreground">Removes the project, its board and its tasks.</p>
+        </div>
+        <form action={deleteProject}>
+          <input type="hidden" name="id" value={project.id} />
+          <Button type="submit" variant="destructive">
+            <Trash2Icon data-icon="inline-start" />
+            Delete project
+          </Button>
+        </form>
+      </section>
     </div>
   );
 }
