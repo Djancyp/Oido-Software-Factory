@@ -10,7 +10,7 @@ export const metadata = { title: "Operations" };
 |---|---|
 | Gateway | `GET /healthz` on the gateway (pings the database) |
 | Factory | `GET /healthz` on the factory (pings the database) |
-| Postgres, Redis, RabbitMQ | Compose healthchecks (`pg_isready`, `redis-cli ping`, `rabbitmq-diagnostics ping`) |
+| Postgres, Redis, RabbitMQ, RustFS | Compose healthchecks (`pg_isready`, `redis-cli ping`, `rabbitmq-diagnostics ping`, `curl :9000/health`) |
 | Webhook delivery | GitHub App page → Advanced → Recent deliveries |
 | Routing | Traefik dashboard (dev: `http://localhost:8090`) |
 
@@ -56,6 +56,7 @@ Dropping a partition is instant: no long DELETE, no vacuum storm.
 - **Postgres** holds everything that matters: users, projects, boards, links, triage runs, audit. Back it up (`pg_dump` or continuous archiving).
 - **Redis** holds sessions only. Losing it signs everyone out; nothing else is lost. Enable AOF to survive restarts.
 - **RabbitMQ** holds in-flight webhook events. Losing them is repaired by reconcile.
+- **RustFS** holds uploaded objects (none yet). Back up the `rustfsdata` volume once attachments land.
 - **Secrets**: back up `triage.key` with care. Without it, stored TypeSafe keys can't be decrypted (owners would have to paste them again).
 
 ## Rotating secrets

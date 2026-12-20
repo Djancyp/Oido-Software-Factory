@@ -2,7 +2,7 @@ export const metadata = { title: "Run the stack" };
 
 # Run the stack
 
-<p className="lead">Bring up the whole factory on your machine with Docker Compose: Traefik, Postgres, Redis, RabbitMQ, the gateway, the factory and the web app.</p>
+<p className="lead">Bring up the whole factory on your machine with Docker Compose: Traefik, Postgres, Redis, RabbitMQ, RustFS (S3 object storage), the gateway, the factory and the web app.</p>
 
 ## Prerequisites
 
@@ -99,7 +99,7 @@ The compose file is a development stack. For production:
 
 - Build the `production` targets of each Dockerfile (the storefront uses Next's standalone output).
 - Use a real certificate (Traefik's ACME resolver) and a real `DOMAIN`. Set `PUBLIC_URL` accordingly.
-- Don't publish Postgres, Redis, RabbitMQ or Traefik's dashboard ports. Remove `--api.insecure`.
+- Don't publish Postgres, Redis, RabbitMQ, RustFS (9000/9001) or Traefik's dashboard ports. Remove `--api.insecure`.
 - Remove the `tunnel` service and `DEV_TUNNEL_METRICS_URL`; point the App's webhook at `https://<domain>/api/github/webhook`.
 - Enable Redis persistence (AOF), or a restart signs everyone out.
 - Mount secrets read-only from your secret store, not from the repo directory.
