@@ -78,6 +78,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
   const triageOn = Boolean(board.triage?.enabled);
   const deps = useMemo(() => dependencyIndex(board.deps, board.tasks), [board.deps, board.tasks]);
   const collapsed = useCollapsed(board.project.id);
+  useLiveBoard(board.project.id, router);
 
   const pid = board.project.id;
   const allColumns = drag?.columns ?? view.columns;
@@ -636,6 +637,30 @@ function InlineInput({ label, defaultValue = "", placeholder, maxLength, keepOpe
       }}
     />
   );
+}
+
+// Live board: factory streams a `change` event whenever anything on this
+// board changes (GitHub sync, agents, triage, another tab); re-read it then.
+// A burst of changes is one refresh. The stream goes straight to factory
+// through Traefik (cookie auth), not through a server action.
+function useLiveBoard(projectId, router) {
+  useEffect(() => {
+    let timer;
+    const refresh = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => router.refresh(), 300);
+    };
+    const es = new EventSource(`/api/factory/projects/${encodeURIComponent(projectId)}/events`);
+    es.addEventListener("change", refresh);
+    es.addEventListener("open", refresh); // reconnected: catch up on what was missed
+    const onVisible = () => document.visibilityState === "visible" && refresh();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearTimeout(timer);
+      es.close();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [projectId, router]);
 }
 
 // Collapsed columns: per-browser UI state (localStorage), not saved server-side.

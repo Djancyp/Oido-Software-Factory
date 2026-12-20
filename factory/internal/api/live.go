@@ -1,0 +1,130 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+)
+
+// Live board updates: triggers (migration 000011) NOTIFY `board` with the
+// project id; Listen holds one LISTEN connection and wakes that project's
+// open event streams, which tell the browser to re-read the board.
+// ponytail: in-process fan-out, one LISTEN per factory replica; fine for
+// many replicas too, since each one listens itself.
+
+type hub struct {
+	mu   sync.Mutex
+	subs map[string]map[chan struct{}]struct{} // project id → streams
+}
+
+func (h *hub) subscribe(pid string) (chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	h.mu.Lock()
+	if h.subs == nil {
+		h.subs = map[string]map[chan struct{}]struct{}{}
+	}
+	if h.subs[pid] == nil {
+		h.subs[pid] = map[chan struct{}]struct{}{}
+	}
+	h.subs[pid][ch] = struct{}{}
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		delete(h.subs[pid], ch)
+		if len(h.subs[pid]) == 0 {
+			delete(h.subs, pid)
+		}
+		h.mu.Unlock()
+	}
+}
+
+func (h *hub) publish(pid string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch := range h.subs[pid] {
+		select {
+		case ch <- struct{}{}:
+		default: // a wake-up is already pending; one re-read covers both
+		}
+	}
+}
+
+// Listen keeps a LISTEN board connection open until ctx ends, reconnecting
+// after errors. Changes made while reconnecting are missed; the browser also
+// re-reads when its stream reconnects or its tab regains focus.
+func (s *Server) Listen(ctx context.Context, pool *pgxpool.Pool) {
+	for ctx.Err() == nil {
+		if err := s.listenOnce(ctx, pool); err != nil && ctx.Err() == nil {
+			slog.Warn("board listen", "err", err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+}
+
+func (s *Server) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
+	pc, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	conn := pc.Hijack() // ours alone: a LISTENing conn must never go back to the pool
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(ctx, "LISTEN board"); err != nil {
+		return err
+	}
+	for {
+		n, err := conn.WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		s.live.publish(n.Payload)
+	}
+}
+
+// boardEvents streams `change` events for one board (text/event-stream).
+// Each event means "re-read the board"; it carries no data, so nothing leaks
+// past the owner check made here.
+func (s *Server) boardEvents(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: id, OwnerID: userID(r.Context())}); s.boardErr(w, r, err, "") {
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	ch, unsubscribe := s.live.subscribe(id.String())
+	defer unsubscribe()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	fmt.Fprint(w, "retry: 3000\n\n")
+	flusher.Flush()
+	ping := time.NewTicker(25 * time.Second) // keeps proxies from closing an idle stream
+	defer ping.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+			fmt.Fprint(w, "event: change\ndata: {}\n\n")
+		case <-ping.C:
+			fmt.Fprint(w, ": ping\n\n")
+		}
+		flusher.Flush()
+	}
+}

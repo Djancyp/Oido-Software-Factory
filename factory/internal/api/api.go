@@ -29,6 +29,8 @@ type Server struct {
 	DB     *pgxpool.Pool   // for transactions
 	Sync   *syncer.Syncer  // nil → issue sync endpoints answer 503
 	Triage *triage.Service // nil → triage endpoints answer 503
+
+	live hub // board change streams (live.go)
 }
 
 func (s *Server) Routes() http.Handler {

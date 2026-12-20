@@ -96,6 +96,7 @@ sequenceDiagram
 | DELETE | `/projects/{id}/tasks/{tid}` | 204 |
 | POST/PATCH/DELETE | `/projects/{id}/tags[/{tag_id}]` | tag CRUD |
 | PUT/DELETE | `/projects/{id}/tasks/{tid}/tags/{tag_id}` | attach / detach, idempotent |
+| GET | `/projects/{id}/events` | `text/event-stream`: `change` (no data) on any board write; see ADR-B05 |
 
 Validation at the boundary: title 1–500 chars, description ≤ 100 KB, colour `#rrggbb`, priority/category
 enum, `due_at ≥ start_at`, unknown JSON fields → 400 (same `DisallowUnknownFields` as projects).
@@ -233,6 +234,13 @@ CREATE TABLE task_tags (
   path and client-side fetch layer to maintain.
 - **Consequences**: + no new infra or client cache library. − other tabs see changes on next
   navigation/focus (add `router.refresh()` on `visibilitychange`).
+- **Update (live board)**: GitHub sync, agents and triage now change boards with nobody clicking, so
+  the SSE alternative is built: triggers on every board table (migration 000011) `pg_notify('board',
+  project_id)`; factory holds one `LISTEN board` connection and fans out to
+  `GET /projects/{id}/events` streams (owner-checked when opened). An event carries no data: the
+  browser (`useLiveBoard`) debounces 300 ms and `router.refresh()`es through the normal owner-checked
+  read. It also refreshes on stream reconnect and tab focus, covering notifications lost while
+  LISTEN reconnects. The stream goes straight to factory via Traefik (cookie forwardAuth).
 
 ### ADR-B06: One `GET /board` payload, client-side filtering
 - **Context**: Filters must feel instant; boards are hundreds, not millions, of tasks.

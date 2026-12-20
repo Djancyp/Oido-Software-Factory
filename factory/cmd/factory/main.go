@@ -62,6 +62,7 @@ func run() error {
 
 	apiSrv := &api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri}
 	go apiSrv.ReapClaims(ctx)
+	go apiSrv.Listen(ctx, pool)
 	mux := http.NewServeMux()
 	mux.Handle("/", apiSrv.Routes())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
