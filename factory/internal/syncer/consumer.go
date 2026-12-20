@@ -61,7 +61,7 @@ func Declare(ch *amqp.Channel) error {
 	if _, err := ch.QueueDeclare(ParkedQueue, true, false, false, false, nil); err != nil {
 		return err
 	}
-	for _, key := range []string{"issues.*", "label.*"} {
+	for _, key := range []string{"issues.*", "label.*", "pull_request.*"} {
 		if err := ch.QueueBind(Queue, key, Exchange, false, nil); err != nil {
 			return err
 		}
@@ -147,8 +147,9 @@ func deaths(d amqp.Delivery) int {
 func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte) error {
 	event, action, _ := strings.Cut(routingKey, ".")
 	var p struct {
-		Issue      *github.Issue `json:"issue"`
-		Repository struct {
+		Issue       *github.Issue       `json:"issue"`
+		PullRequest *github.PullRequest `json:"pull_request"`
+		Repository  struct {
 			ID int64 `json:"id"`
 		} `json:"repository"`
 	}
@@ -162,6 +163,11 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 			return nil
 		}
 		return s.ApplyIssue(ctx, p.Repository.ID, *p.Issue, action)
+	case "pull_request":
+		if p.PullRequest == nil {
+			return nil
+		}
+		return s.ApplyPullRequest(ctx, p.Repository.ID, *p.PullRequest)
 	case "label":
 		// renamed/recoloured/deleted label: issues aren't re-sent, so
 		// reconcile the repo (cheap; merge handles the rename as remove+add)

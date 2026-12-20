@@ -135,6 +135,9 @@ func (s *Syncer) ApplyIssue(ctx context.Context, repoID int64, is github.Issue, 
 		if err := saveLink(ctx, q, link.TaskID, rs.ProjectID, repoID, is, next); err != nil {
 			return err
 		}
+		if err := syncBlockers(ctx, q, rs, link.TaskID, is); err != nil {
+			return err
+		}
 		if !r.Remote.Empty() { // board had unpushed edits: push them
 			return q.EnqueuePush(ctx, link.TaskID)
 		}
@@ -171,7 +174,57 @@ func (s *Syncer) importIssue(ctx context.Context, q *store.Queries, rs store.Syn
 	if err := setTags(ctx, q, rs.ProjectID, t.ID, remote.Labels, labelColors(is)); err != nil {
 		return err
 	}
-	return saveLink(ctx, q, t.ID, rs.ProjectID, rs.GithubRepoID, is, remote)
+	if err := saveLink(ctx, q, t.ID, rs.ProjectID, rs.GithubRepoID, is, remote); err != nil {
+		return err
+	}
+	return syncBlockers(ctx, q, rs, t.ID, is)
+}
+
+// syncBlockers mirrors "blocked by #N" / "depends on #N" in the issue body
+// onto the board as github-sourced dependencies: adds the ones named (if
+// #N is linked here and no cycle forms), removes github-sourced ones no
+// longer named. Edges a person or triage added are never touched.
+// ponytail: a blocker issue not imported yet is skipped until the blocked
+// issue's next event or reconcile; scan backwards on import if that bites.
+func syncBlockers(ctx context.Context, q *store.Queries, rs store.SyncedRepoRow, taskID pgtype.UUID, is github.Issue) error {
+	body := ""
+	if is.Body != nil {
+		body = *is.Body
+	}
+	want := map[pgtype.UUID]bool{}
+	for _, n := range ghsync.BlockedBy(body, rs.FullName) {
+		l, err := q.GetLinkByIssue(ctx, store.GetLinkByIssueParams{GithubRepoID: rs.GithubRepoID, IssueNumber: int32(n)})
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && (l.ProjectID != rs.ProjectID || l.TaskID == taskID) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		want[l.TaskID] = true
+	}
+	have, err := q.GithubBlockers(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	for _, b := range have {
+		if !want[b] {
+			if err := q.DeleteDependency(ctx, store.DeleteDependencyParams{TaskID: taskID, BlockerID: b}); err != nil {
+				return err
+			}
+		}
+		delete(want, b)
+	}
+	for b := range want {
+		if cycle, err := q.WouldCycle(ctx, store.WouldCycleParams{TaskID: taskID, BlockerID: b}); err != nil {
+			return err
+		} else if cycle {
+			slog.Info("issue dependency skipped: would form a cycle", "repo", rs.FullName, "issue", is.Number)
+			continue
+		}
+		if _, err := q.AddDependency(ctx, store.AddDependencyParams{ProjectID: rs.ProjectID, TaskID: taskID, BlockerID: b, Source: "github"}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // applyLocal writes the task side of a merge. closedOK is false when the
@@ -568,4 +621,69 @@ func friendly(err error) string {
 		return "GitHub rejected the change: " + err.Error()
 	}
 	return err.Error()
+}
+
+// ---- pull requests (agent-queue.md step 5)
+
+// ApplyPullRequest links a PR to every task whose key (OSF-42) is in its
+// title or branch, in every project that has the repo. A merged PR moves
+// the task to the first done column (a person merged it: that's the "done"
+// a claim never sets), which closes a linked issue through the outbox.
+func (s *Syncer) ApplyPullRequest(ctx context.Context, repoID int64, pr github.PullRequest) error {
+	refs := ghsync.TaskRefs(pr.Title, pr.Head.Ref)
+	if len(refs) == 0 {
+		return nil
+	}
+	projects, err := s.Q.ProjectsWithRepo(ctx, repoID)
+	if err != nil {
+		return err
+	}
+	state := pr.State
+	if pr.Merged {
+		state = "merged"
+	}
+	for _, p := range projects {
+		for _, ref := range refs {
+			if ref.Key != p.Key {
+				continue
+			}
+			err := s.inProject(ctx, p.ID, func(q *store.Queries) error {
+				t, err := q.TaskForPR(ctx, store.TaskForPRParams{ProjectID: p.ID, Number: int32(ref.Number)})
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil // no such task: a stray match
+				} else if err != nil {
+					return err
+				}
+				if err := q.UpsertTaskPR(ctx, store.UpsertTaskPRParams{
+					TaskID: t.ID, ProjectID: p.ID, GithubRepoID: repoID, Number: int32(pr.Number),
+					Title: clip(pr.Title, 500), Url: pr.HTMLURL, State: state, UpdatedAt: pgtype.Timestamptz{Time: pr.UpdatedAt, Valid: true},
+				}); err != nil {
+					return err
+				}
+				if state != "merged" || t.Category == store.StatusCategoryDone {
+					return nil
+				}
+				done, err := q.FirstStatusFor(ctx, store.FirstStatusForParams{ProjectID: p.ID, Closed: true})
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil // no done column
+				} else if err != nil {
+					return err
+				}
+				pos, err := endOf(ctx, q, done)
+				if err != nil {
+					return err
+				}
+				if _, err := q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: t.ID, ProjectID: p.ID, StatusID: done}); err != nil {
+					return err
+				}
+				// inProject marks writes as sync writes (no outbox echo); this
+				// move is the board's own, so a linked issue must be closed.
+				return q.EnqueuePush(ctx, t.ID) // github_enqueue: no-op unless linked
+			})
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -312,7 +312,7 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch event := r.Header.Get("X-GitHub-Event"); {
-	case event == "issues", event == "label":
+	case event == "issues", event == "label", event == "pull_request":
 		err = s.publishEvent(r, event, ev.Action, ev.Installation.ID, body)
 		if err != nil {
 			// GitHub doesn't redeliver failures by itself; factory's periodic

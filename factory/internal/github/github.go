@@ -140,6 +140,19 @@ type Issue struct {
 	PullRequest *struct{} `json:"pull_request"` // set → it's a PR, not an issue
 }
 
+// PullRequest is the part of a pull_request webhook payload the board uses.
+type PullRequest struct {
+	Number    int       `json:"number"`
+	Title     string    `json:"title"`
+	HTMLURL   string    `json:"html_url"`
+	State     string    `json:"state"` // open | closed
+	Merged    bool      `json:"merged"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Head      struct {
+		Ref string `json:"ref"`
+	} `json:"head"`
+}
+
 // IssuePatch: nil fields are not sent. Labels replaces the whole set.
 type IssuePatch struct {
 	Title  *string   `json:"title,omitempty"`

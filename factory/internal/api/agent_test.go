@@ -123,6 +123,7 @@ func TestAgentFlow(t *testing.T) {
 		Task struct {
 			ID, Key, Source string
 		}
+		Branch     string
 		LeaseUntil string `json:"lease_until"`
 	}
 	got := make([]claimResp, 10)
@@ -145,7 +146,7 @@ func TestAgentFlow(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, c := range got {
-		if seen[c.Task.ID] || c.LeaseUntil == "" || c.Task.Source != "board" {
+		if seen[c.Task.ID] || c.LeaseUntil == "" || c.Task.Source != "board" || !strings.HasPrefix(c.Branch, strings.ToLower(c.Task.Key)+"-t") {
 			t.Fatalf("claims: %+v", got)
 		}
 		seen[c.Task.ID] = true

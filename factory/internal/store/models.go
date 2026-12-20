@@ -272,6 +272,17 @@ type TaskGithub struct {
 	PushError       pgtype.Text        `json:"push_error"`
 }
 
+type TaskPullRequest struct {
+	TaskID       pgtype.UUID        `json:"task_id"`
+	ProjectID    pgtype.UUID        `json:"project_id"`
+	GithubRepoID int64              `json:"github_repo_id"`
+	Number       int32              `json:"number"`
+	Title        string             `json:"title"`
+	Url          string             `json:"url"`
+	State        string             `json:"state"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
 type TaskTag struct {
 	ProjectID pgtype.UUID `json:"project_id"`
 	TaskID    pgtype.UUID `json:"task_id"`

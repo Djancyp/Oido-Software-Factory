@@ -2,7 +2,7 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
+import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,12 +42,27 @@ export function IssueRef({ github }) {
   );
 }
 
+// Open PR first, else merged, else the latest closed one.
+function PullRequestRef({ prs }) {
+  const pr = prs.find((p) => p.state === "open") ?? prs.find((p) => p.state === "merged") ?? prs[0];
+  const Icon = pr.state === "merged" ? GitMergeIcon : GitPullRequestIcon;
+  const tone = { open: "text-green-600 dark:text-green-400", merged: "text-purple-600 dark:text-purple-400" }[pr.state];
+  return (
+    <span className={cn("inline-flex items-center gap-1", tone)}>
+      <Icon className="size-3" aria-hidden />
+      <span>
+        <span className="sr-only">Pull request, {pr.state}: </span>#{pr.number}
+      </span>
+    </span>
+  );
+}
+
 export function TaskKey({ projectKey, number }) {
   return <span className="font-mono text-xs text-muted-foreground">{number ? `${projectKey}-${number}` : "…"}</span>;
 }
 
 // Presentational card; SortableTaskCard adds drag behaviour, DragOverlay uses it bare.
-export function TaskCard({ task, github, suggestions, blocked, queue, claim, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -134,6 +149,7 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, pro
             </span>
           </span>
         )}
+        {prs?.length > 0 && <PullRequestRef prs={prs} />}
         {claim && (
           <span className="inline-flex items-center gap-1 font-medium text-primary">
             <BotIcon className="size-3" aria-hidden />

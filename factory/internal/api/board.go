@@ -116,6 +116,14 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	for _, c := range claimRows {
 		claims[c.TaskID.String()] = map[string]any{"agent": c.Agent, "lease_until": c.LeaseUntil}
 	}
+	prRows, err := s.Q.ListProjectPRs(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	prs := map[string][]store.ListProjectPRsRow{} // task id → PRs naming its key
+	for _, p := range prRows {
+		prs[p.TaskID.String()] = append(prs[p.TaskID.String()], p)
+	}
 	ready := map[string]any{} // task id → {rank, reasons}, tasks in agent_ready columns only
 	for _, e := range queue.Rank(facts, today()) {
 		ready[e.ID.String()] = map[string]any{"rank": e.Rank, "reasons": e.Reasons}
@@ -133,6 +141,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"deps":     orEmpty(deps),
 		"ready":    ready,
 		"claims":   claims,
+		"prs":      prs,
 		"triage":   map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})
 }

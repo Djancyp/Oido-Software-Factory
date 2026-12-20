@@ -1,6 +1,6 @@
 # Agent Work Queue: Dependencies, Ranking, Ready Gate, Claims — Design
 
-Status: **Proposed** (2026-12-20). Built: steps 1–4 (dependencies, ready gate and rank, triage questions, tokens and claims).
+Status: **Proposed** (2026-12-20). Built: steps 1–5 (dependencies, ready gate and rank, triage questions, tokens and claims, GitHub link-up).
 Builds on board.md (tasks, statuses), triage.md (Jev, job and run tables) and github-issues.md.
 
 Goal: an LLM coding agent asks the factory "what next?", gets exactly one task that is unblocked,
@@ -303,5 +303,20 @@ tasks not claimed).
      heartbeat/complete, release, person-move, expiry and revoke.
    - Not built: per-token rate limiting (claims serialise per project already), `POST /agent/tasks`
      for follow-ups.
-5. GitHub: parse `blocked by #N`, write PR link on complete, `OSF-42` in PR title auto-links (board.md
-   phase 2).
+5. ✅ GitHub link-up:
+   - Issue bodies: `blocked by #N` / `depends on: #N, #M` (same repo) become `source = 'github'`
+     dependencies on import and every issue event; removed when the body no longer names them. Edges
+     added by a person or triage are never touched; a cycle is skipped and logged
+     (`ghsync.BlockedBy`, `syncer.syncBlockers`).
+   - Pull requests: the gateway now forwards `pull_request` webhooks; factory binds `pull_request.*`.
+     A key (`OSF-42`) in the PR title or branch links the PR to that task in every project with the
+     repo (`task_pull_requests`, migration 000010; older events dropped). Merged → task to the first
+     done column, which closes a linked issue through the outbox. Claim responses suggest a branch
+     (`osf-42-fix-login`), so an agent's PR links itself.
+   - Board: PR badge on cards (open / merged), PR list in the panel.
+   - Instead of the agent writing a PR link onto the issue (an outward write on every complete), the
+     PR links by key; the agent's `pr_url` stays in agent activity.
+   - Tests: `ghsync/refs_test.go`, `syncer/refs_test.go`. Verified live: signed `pull_request` webhook
+     → Traefik → gateway → RabbitMQ → factory → task linked and moved to Done.
+   - **User on GitHub:** App settings → subscribe to the **Pull request** event, and give the App
+     **Pull requests: Read** permission; installation owners accept it.

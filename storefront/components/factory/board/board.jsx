@@ -224,6 +224,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
     blocked: deps[t.id]?.open ?? 0,
     queue: board.ready?.[t.id],
     claim: board.claims?.[t.id],
+    prs: board.prs?.[t.id],
     projectKey: view.project.key,
     tags,
     statuses: view.statuses,
@@ -374,6 +375,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
         triageEnabled={triageOn}
         deps={openTask?.id ? deps[openTask.id] : undefined}
         queue={openTask?.id ? board.ready?.[openTask.id] : undefined}
+        prs={openTask?.id ? board.prs?.[openTask.id] : undefined}
         allTasks={board.tasks}
         onMove={(sid) => openTask?.id && moveToEnd(openTask.id, sid)}
         onClose={closeTask}

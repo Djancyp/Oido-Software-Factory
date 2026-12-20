@@ -34,6 +34,9 @@ Decided with the user (2026-12-19):
 - Card and task panel show `owner/repo#12` linking to the issue, plus a sync error if pushing failed.
 - Pull requests are ignored (GitHub's issues API also returns PRs).
 
+Pull requests that name a task key are linked, and blocked-by lines become dependencies: see
+agent-queue.md step 5.
+
 Out of scope now: comments (board has none yet), assignees (no project members yet), milestones,
 issue types, sub-issues, authoring as the user instead of the App bot (ADR-I05).
 

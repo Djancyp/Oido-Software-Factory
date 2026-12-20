@@ -52,7 +52,7 @@ export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6"
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
-export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, allTasks, onMove, onClose }) {
+export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }) {
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="right" className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
@@ -74,6 +74,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
               triageEnabled={triageEnabled}
               deps={deps}
               queue={queue}
+              prs={prs}
               allTasks={allTasks}
               onMove={onMove}
               onClose={onClose}
@@ -85,7 +86,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
   );
 }
 
-function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, allTasks, onMove, onClose }) {
+function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState(null);
   const run = (fn) =>
@@ -250,6 +251,23 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
                 : `Agents skip it: ${holdText(queue.reasons)}.`}
           </FieldDescription>
         </Field>
+
+        {prs?.length > 0 && (
+          <Field>
+            <FieldLabel id="task-prs-label">Pull requests</FieldLabel>
+            <ul className="flex flex-col gap-1 text-sm" aria-labelledby="task-prs-label">
+              {prs.map((p) => (
+                <li key={p.url}>
+                  <a href={p.url} target="_blank" rel="noreferrer noopener" className="text-primary underline-offset-4 hover:underline">
+                    #{p.number} {p.title}
+                  </a>{" "}
+                  <span className="text-muted-foreground">({p.state})</span>
+                </li>
+              ))}
+            </ul>
+            <FieldDescription>Linked because the title or branch names {projectKey}-{task.number}. Merging moves the task to Done.</FieldDescription>
+          </Field>
+        )}
 
         {task.agent_events?.length > 0 && <AgentActivity events={task.agent_events} />}
 
