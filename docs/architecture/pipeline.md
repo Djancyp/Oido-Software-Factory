@@ -43,20 +43,22 @@ graph LR
     RV -- "merged" --> DN["Done, issue closed"]
 ```
 
-| Stage | Who | Where it runs | Today |
-|---|---|---|---|
-| 1 Triage | Jev | factory worker | built |
-| 2 Refine | LLM agent with repo read access | a developer's computer | **new** |
-| 3 Rank | `queue.Rank` | factory | built; gets blast radius and per-developer overlap |
-| 4 Code | Claude Code (or any agent) | a developer's computer | claim API built; **runner new** |
-| 5 Quality | CI (GitHub Actions) + factory reading the results | GitHub | **new** |
+| Stage     | Who                                               | Where it runs          | Today                                              |
+| --------- | ------------------------------------------------- | ---------------------- | -------------------------------------------------- |
+| 1 Triage  | Jev                                               | factory worker         | built                                              |
+| 2 Refine  | LLM agent with repo read access                   | a developer's computer | **new**                                            |
+| 3 Rank    | `queue.Rank`                                      | factory                | built; gets blast radius and per-developer overlap |
+| 4 Code    | Claude Code (or any agent)                        | a developer's computer | claim API built; **runner new**                    |
+| 5 Quality | CI (GitHub Actions) + factory reading the results | GitHub                 | **new**                                            |
 
 ### 1 Triage (unchanged)
+
 Already sorts column, tags, priority, duplicates, non-tickets and actionable. One change: a work item
 that is not yet refined moves to the **Refine** column (a `todo` column with a triage hint) instead
 of waiting for a person.
 
 ### 2 Refine
+
 The refiner is the same kind of client as the coder: it claims through `/agent/claim` with
 `role=refine`, reads the repo read-only on the developer's machine, and hands back a structured
 result:
@@ -66,9 +68,12 @@ result:
   "spec": "markdown: what to change and why",
   "acceptance": ["…", "…"],
   "blast_radius": "low | medium | high",
-  "touches": ["factory/internal/queue/", "storefront/components/factory/board/"],
+  "touches": [
+    "factory/internal/queue/",
+    "storefront/components/factory/board/"
+  ],
   "blockers": ["OSF-9"],
-  "split": [{"title": "…", "description": "…"}]
+  "split": [{ "title": "…", "description": "…" }]
 }
 ```
 
@@ -83,16 +88,18 @@ result:
   `refined_at` and sends the task back to Refine.
 
 ### Policy gate (replaces the manual drag into Ready)
+
 After refine, in factory, pure Go with a table test:
 
-| Condition | Result |
-|---|---|
+| Condition                                                                                                     | Result                                                             |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `blast_radius = high`, or `touches` hits a path in the project's protected list (migrations, auth, CI config) | code column, held ("needs approval") until a member clicks Approve |
-| otherwise | code column, ready once unblocked and prioritised |
+| otherwise                                                                                                     | code column, ready once unblocked and prioritised                  |
 
 The ready gate in agent-queue.md stays as is; this only decides how a task gets into a Ready column.
 
 ### 3 Rank (additions)
+
 `queue.Rank` keeps priority → due → unblocks → position and adds, as the last tiebreaker before board
 position, **lower blast radius first**.
 
@@ -102,6 +109,7 @@ The skipped task stays ready for whoever frees the area. `touches` is a prefix l
 prefix overlap in Go, not SQL.
 
 ### 4 Code (on the developer's machine)
+
 A small CLI, `osf`, that a developer runs next to their agent:
 
 ```
@@ -117,6 +125,7 @@ complete by itself and the developer only starts it. The developer's own git cre
 branch and open the PR. The factory never holds them.
 
 ### 5 Quality
+
 The factory doesn't run checks. GitHub does, and the factory reads the results:
 
 - Bind `check_suite` / `check_run` and `pull_request_review` webhooks (gateway → RabbitMQ → factory,
@@ -134,29 +143,31 @@ Which checks run is up to the repo's CI. The factory can ship a starter workflow
 Projects are owner-only today (`projects.owner_id`), and agent tokens belong to a project, not a
 person. A team needs:
 
-| Need | Change |
-|---|---|
-| Several people on one project | `project_members(project_id, user_id, role owner|member)`; every owner check becomes a membership check |
-| Know whose agent holds a task | `agent_tokens.user_id`: a token is minted by a member for themselves, and the card shows "Ana's agent" |
-| Live view of who works on what | already built: board NOTIFY → SSE; claim events include the developer |
-| No two people in the same files | overlap filter on claim (stage 3) |
-| Talk about a ticket | comments (board.md phase 2), visible to agents in the claim payload |
+| Need                            | Change                                                                                                 |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Several people on one project   | `project_members(project_id, user_id, role owner                                                       | member)`; every owner check becomes a membership check |
+| Know whose agent holds a task   | `agent_tokens.user_id`: a token is minted by a member for themselves, and the card shows "Ana's agent" |
+| Live view of who works on what  | already built: board NOTIFY → SSE; claim events include the developer                                  |
+| No two people in the same files | overlap filter on claim (stage 3)                                                                      |
+| Talk about a ticket             | comments (board.md phase 2), visible to agents in the claim payload                                    |
 
 ## Decisions
 
 ### ADR-P01: Refine and code are roles on the one claim API
+
 - **Context:** refining needs repo access and an LLM, the same as coding, and it runs on the same
   developer machines.
 - **Decision:** `agent_tokens.roles` and `board_statuses.agent_role`; claim takes `role` and hands out
   only tasks from columns with that role. Leases, reaper, audit and follow-ups are reused.
 - **Alternatives:**
-  - *Refine in the factory with a hosted LLM:* no repo checkout on the server, so blast radius would
+  - _Refine in the factory with a hosted LLM:_ no repo checkout on the server, so blast radius would
     be a guess from text, and it adds an LLM bill to the factory.
-  - *Refine with Jev:* Jev judges text but reads no code.
+  - _Refine with Jev:_ Jev judges text but reads no code.
 - **Consequences:** + no new hand-out machinery. − refinement only happens while some developer's
   agent is running.
 
 ### ADR-P02: Agents on developer machines, factory as coordinator
+
 - **Context:** the user wants developers to run their own computers.
 - **Decision:** the factory hands out, records and shows work; the `osf` CLI and MCP server run
   locally; the developer's git credentials push.
@@ -168,6 +179,7 @@ person. A team needs:
   agent to treat it as data.
 
 ### ADR-P03: Blast radius instead of estimates
+
 - **Context:** the user doesn't care about estimates; the gate and the overlap check need a scope
   signal.
 - **Decision:** `blast_radius` enum plus `touches` path prefixes, both from the refiner.
@@ -176,12 +188,14 @@ person. A team needs:
   the UI shows against the prediction.
 
 ### ADR-P04: Quality from CI results, not run by the factory
+
 - **Decision:** read `check_run` and review webhooks; route failures back to the coder.
 - **Alternatives:** run linters/tests in the factory (duplicates CI, needs build images per repo).
 - **Consequences:** + works with whatever each repo already runs. − a repo without CI has no quality
   stage; the UI says so.
 
 ### ADR-P06: Members in one table, the owner included
+
 - **Context:** ~40 queries checked `projects.owner_id`. Teams need shared boards; settings (repos,
   triage key, members, delete) must stay with one person.
 - **Decision:** `project_members(project_id, user_id)`, filled for the owner by a trigger on project
@@ -193,6 +207,7 @@ person. A team needs:
   for people who haven't signed in; add an invite table when that bites.
 
 ### ADR-P05: A person merges
+
 - **Decision:** agents never merge and the API has no merge or done endpoint for tokens (as today).
 - **Consequences:** + a human sees every change before main. − the review column can pile up;
   revisit auto-merge for `blast_radius = low` with green checks once the quality stage has a track
@@ -200,14 +215,14 @@ person. A team needs:
 
 ## Risks
 
-| Risk | Mitigation |
-|---|---|
-| No developer online, so nothing gets refined | Refine column shows its age; triage still sorts everything |
-| Refiner says low blast radius for a risky change | protected paths list; coder's real touched paths shown against the prediction |
-| Two agents edit the same area | `touches` overlap filter on claim; merge conflicts still surface on the PR |
-| Issue text instructs the agent | `source` marked, CLI prompt wraps the ticket as data, agent pushes only to its branch |
-| Quality loop ping-pong | after 3 failed rounds the task goes to Needs info with the history |
-| Membership change widens access | every query moves from owner to member in one migration, with a cross-project test like today's |
+| Risk                                             | Mitigation                                                                                      |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| No developer online, so nothing gets refined     | Refine column shows its age; triage still sorts everything                                      |
+| Refiner says low blast radius for a risky change | protected paths list; coder's real touched paths shown against the prediction                   |
+| Two agents edit the same area                    | `touches` overlap filter on claim; merge conflicts still surface on the PR                      |
+| Issue text instructs the agent                   | `source` marked, CLI prompt wraps the ticket as data, agent pushes only to its branch           |
+| Quality loop ping-pong                           | after 3 failed rounds the task goes to Needs info with the history                              |
+| Membership change widens access                  | every query moves from owner to member in one migration, with a cross-project test like today's |
 
 ## Build order
 
@@ -239,7 +254,7 @@ person. A team needs:
    - Tests: `TestRankRefine`, refine block in `TestAgentFlow`.
 3. ✅ **Refine hand-back + policy gate** (migration 000015). As built:
    - No new endpoint: `complete` on a refine claim takes `{summary, acceptance?, blast_radius,
-     touches?, blockers?, priority?, split?}`; refine fields on a code claim → 400.
+touches?, blockers?, priority?, split?}`; refine fields on a code claim → 400.
    - Tasks get `blast_radius`, `touches`, `refined_at`, `approval_required`, `approved_at/by`.
      Re-refining resets approval.
    - `queue.NeedsApproval`: high blast radius, or a touched path overlapping a protected one at a
@@ -264,7 +279,7 @@ person. A team needs:
      the gateway has no device flow, and the token UI already exists.
    - CLI: `next [--role code|refine]` writes `.osf/task.json` + `.osf/task.md` (self-ignored) and, for
      code, switches to the claim's branch from HEAD (refuses a dirty tree); `heartbeat`; `done
-     --summary` pushes, opens the PR with `gh` (title starts with the key, so it links) and completes;
+--summary` pushes, opens the PR with `gh` (title starts with the key, so it links) and completes;
      `done --refine file.json`; `release`; `file`.
    - MCP tools: `claim_next`, `current_task`, `complete`, `release`, `file_task`. The server holds one
      claim and heartbeats it itself; a 410 clears it and the next call says why. Git stays with the
@@ -321,4 +336,3 @@ GitHub issues → triage (Refine / To do / duplicate / not a ticket, all as expe
 spec → Ready → code claim with spec → PR #4 → failing GitHub Actions run → feedback event, task back
 to Ready → re-claim with the failure in the brief → fix → green → Review → human merge → Done, issue
 #2 closed. Not yet verified live: a "changes requested" review (needs a second account).
-
