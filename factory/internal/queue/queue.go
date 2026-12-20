@@ -21,7 +21,33 @@ const (
 	Unjudged      = "unjudged"    // actionable not set yet (triage or a person)
 	NotActionable = "not_actionable"
 	Suggestions   = "suggestions" // open triage suggestions to review
+	Approval      = "approval"    // refined as risky: a person must approve
 )
+
+// NeedsApproval is the policy gate after refining (pipeline.md): high blast
+// radius, or a touched path overlapping a protected one, needs a person's OK;
+// anything else goes straight to the coding queue. Prefixes overlap when one
+// starts the other at a path boundary, so "auth/" covers "auth/login.go" and
+// "auth" covers "auth/x" but not "author.go".
+func NeedsApproval(blast store.BlastRadius, touches, protected []string) bool {
+	if blast == store.BlastRadiusHigh {
+		return true
+	}
+	for _, t := range touches {
+		for _, p := range protected {
+			if within(t, p) || within(p, t) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// within: path a lies inside prefix b ("auth/x" in "auth"; "author" not).
+func within(a, b string) bool {
+	a, b = strings.TrimPrefix(a, "./"), strings.TrimSuffix(strings.TrimPrefix(b, "./"), "/")
+	return b != "" && (a == b || strings.HasPrefix(a, b+"/"))
+}
 
 type Entry struct {
 	store.QueueFactsRow
@@ -55,13 +81,17 @@ func Gate(t store.QueueFactsRow) []string {
 	if t.OpenSuggestions > 0 {
 		r = append(r, Suggestions)
 	}
+	if t.AwaitingApproval {
+		r = append(r, Approval)
+	}
 	return r
 }
 
 // Rank returns ready tasks first, best first, then held-back ones by board
-// order. Ranks count per role: each role has its own rank 1. Order: priority, due within DueSoon (earliest first), how many open
-// tasks it unblocks, column position, card position. Card position last
-// means dragging a card up is the human override.
+// order. Ranks count per role: each role has its own rank 1. Order: priority,
+// due within DueSoon (earliest first), how many open tasks it unblocks, lower
+// blast radius (unrefined counts as medium), column position, card position.
+// Card position last means dragging a card up is the human override.
 func Rank(facts []store.QueueFactsRow, today time.Time) []Entry {
 	soon := today.AddDate(0, 0, DueSoon)
 	due := func(t store.QueueFactsRow) (bool, time.Time) {
@@ -94,6 +124,9 @@ func Rank(facts []store.QueueFactsRow, today time.Time) []Entry {
 			if c := int(b.Unblocks) - int(a.Unblocks); c != 0 {
 				return c
 			}
+			if c := blast(a.BlastRadius) - blast(b.BlastRadius); c != 0 {
+				return c // smaller change first
+			}
 		}
 		if c := strings.Compare(a.StatusPosition, b.StatusPosition); c != 0 {
 			return c
@@ -115,4 +148,11 @@ func prio(p store.TaskPriority) int {
 	return slices.Index([]store.TaskPriority{
 		store.TaskPriorityUrgent, store.TaskPriorityHigh, store.TaskPriorityNormal, store.TaskPriorityLow, store.TaskPriorityNone,
 	}, p)
+}
+
+func blast(b store.NullBlastRadius) int {
+	if !b.Valid {
+		return 1
+	}
+	return slices.Index([]store.BlastRadius{store.BlastRadiusLow, store.BlastRadiusMedium, store.BlastRadiusHigh}, b.BlastRadius)
 }

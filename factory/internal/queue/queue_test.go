@@ -83,3 +83,37 @@ func TestRankRefine(t *testing.T) {
 		t.Fatalf("ranks: %v", ranks)
 	}
 }
+
+func TestNeedsApproval(t *testing.T) {
+	prot := []string{"factory/db/migrations/", "auth-gateway", ".github/workflows"}
+	for _, c := range []struct {
+		blast   store.BlastRadius
+		touches []string
+		want    bool
+	}{
+		{store.BlastRadiusLow, []string{"storefront/components/"}, false},
+		{store.BlastRadiusMedium, nil, false},
+		{store.BlastRadiusHigh, nil, true},                                         // risky whatever it touches
+		{store.BlastRadiusLow, []string{"factory/db/migrations/000016.sql"}, true}, // inside a protected dir
+		{store.BlastRadiusLow, []string{"auth-gateway/internal/api"}, true},        // protected without slash
+		{store.BlastRadiusLow, []string{"factory/"}, true},                         // contains a protected dir
+		{store.BlastRadiusLow, []string{"./.github/workflows/ci.yml"}, true},       // ./ ignored
+		{store.BlastRadiusLow, []string{"auth-gateway-docs/readme.md"}, false},     // boundary, not prefix
+	} {
+		if got := NeedsApproval(c.blast, c.touches, prot); got != c.want {
+			t.Errorf("NeedsApproval(%s, %v) = %v, want %v", c.blast, c.touches, got, c.want)
+		}
+	}
+}
+
+func TestRankApprovalAndBlast(t *testing.T) {
+	yes := pgtype.Bool{Bool: true, Valid: true}
+	row := func(title string, b store.BlastRadius, awaiting bool) store.QueueFactsRow {
+		return store.QueueFactsRow{Title: title, Priority: store.TaskPriorityHigh, Actionable: yes, Role: store.AgentRoleCode,
+			StatusPosition: "a1", Position: "a" + title, BlastRadius: store.NullBlastRadius{BlastRadius: b, Valid: true}, AwaitingApproval: awaiting}
+	}
+	got := Rank([]store.QueueFactsRow{row("1", store.BlastRadiusMedium, false), row("2", store.BlastRadiusLow, false), row("3", store.BlastRadiusHigh, true)}, time.Now())
+	if got[0].Title != "2" || got[1].Title != "1" || got[2].Rank != 0 || !slices.Equal(got[2].Reasons, []string{Approval}) {
+		t.Fatalf("got %+v", got)
+	}
+}

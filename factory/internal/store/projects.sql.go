@@ -66,7 +66,7 @@ func (q *Queries) AllocateRepo(ctx context.Context, arg AllocateRepoParams) (int
 
 const createProject = `-- name: CreateProject :one
 WITH p AS (
-    INSERT INTO projects (owner_id, name, key) VALUES ($1, $2, $3) RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number
+    INSERT INTO projects (owner_id, name, key) VALUES ($1, $2, $3) RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths
 ), s AS (
     INSERT INTO board_statuses (project_id, name, color, category, position)
     SELECT p.id, d.name, d.color, d.category::status_category, d.position
@@ -77,7 +77,7 @@ WITH p AS (
         ('Done',        '#22c55e', 'done',   'a4')
     ) AS d(name, color, category, position)
 )
-SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM p
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths FROM p
 `
 
 type CreateProjectParams struct {
@@ -94,6 +94,7 @@ type CreateProjectRow struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 	Key            string             `json:"key"`
 	NextTaskNumber int32              `json:"next_task_number"`
+	ProtectedPaths []string           `json:"protected_paths"`
 }
 
 // Seeds the default board workflow in the same statement (atomic, no tx).
@@ -108,6 +109,7 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (C
 		&i.UpdatedAt,
 		&i.Key,
 		&i.NextTaskNumber,
+		&i.ProtectedPaths,
 	)
 	return i, err
 }
@@ -130,7 +132,7 @@ func (q *Queries) DeleteProject(ctx context.Context, arg DeleteProjectParams) (i
 }
 
 const getProject = `-- name: GetProject :one
-SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM projects WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2)
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths FROM projects WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 `
 
 type GetProjectParams struct {
@@ -149,6 +151,7 @@ func (q *Queries) GetProject(ctx context.Context, arg GetProjectParams) (Project
 		&i.UpdatedAt,
 		&i.Key,
 		&i.NextTaskNumber,
+		&i.ProtectedPaths,
 	)
 	return i, err
 }
@@ -274,7 +277,7 @@ func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposPara
 
 const listProjects = `-- name: ListProjects :many
 
-SELECT id, owner_id, name, created_at, updated_at, key, next_task_number FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id = $1) ORDER BY created_at DESC
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id = $1) ORDER BY created_at DESC
 `
 
 // Reads are scoped by membership, settings by owner_id: a project you're not
@@ -296,6 +299,7 @@ func (q *Queries) ListProjects(ctx context.Context, userID pgtype.UUID) ([]Proje
 			&i.UpdatedAt,
 			&i.Key,
 			&i.NextTaskNumber,
+			&i.ProtectedPaths,
 		); err != nil {
 			return nil, err
 		}
@@ -349,7 +353,7 @@ func (q *Queries) RemoveMember(ctx context.Context, arg RemoveMemberParams) (int
 const renameProject = `-- name: RenameProject :one
 UPDATE projects SET name = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
-RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number
+RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths
 `
 
 type RenameProjectParams struct {
@@ -369,6 +373,35 @@ func (q *Queries) RenameProject(ctx context.Context, arg RenameProjectParams) (P
 		&i.UpdatedAt,
 		&i.Key,
 		&i.NextTaskNumber,
+		&i.ProtectedPaths,
+	)
+	return i, err
+}
+
+const setProtectedPaths = `-- name: SetProtectedPaths :one
+UPDATE projects SET protected_paths = $3, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths
+`
+
+type SetProtectedPathsParams struct {
+	ID             pgtype.UUID `json:"id"`
+	OwnerID        pgtype.UUID `json:"owner_id"`
+	ProtectedPaths []string    `json:"protected_paths"`
+}
+
+func (q *Queries) SetProtectedPaths(ctx context.Context, arg SetProtectedPathsParams) (Project, error) {
+	row := q.db.QueryRow(ctx, setProtectedPaths, arg.ID, arg.OwnerID, arg.ProtectedPaths)
+	var i Project
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Key,
+		&i.NextTaskNumber,
+		&i.ProtectedPaths,
 	)
 	return i, err
 }

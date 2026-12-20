@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -286,6 +287,11 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 
 // complete: {summary, branch?, pr_url?} → task to the next active column
 // (In progress → Review); never to done: a person or CI closes it.
+//
+// A refining claim hands back the refinement instead (pipeline.md step 3):
+// {summary (the spec), acceptance?, blast_radius, touches?, blockers?,
+// priority?, split?}. The task becomes actionable and moves to the first code
+// column; NeedsApproval decides whether a person must OK it first.
 func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathID(w, r, "tid")
 	if !ok {
@@ -295,6 +301,7 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 		Summary string `json:"summary"`
 		Branch  string `json:"branch"`
 		PRURL   string `json:"pr_url"`
+		refineBody
 	}
 	if !decode(w, r, &b) {
 		return
@@ -312,19 +319,16 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withClaim(w, r, tid, func(ctx context.Context, q *store.Queries, c store.TaskClaim) error {
+		if c.Role == store.AgentRoleRefine {
+			return refine(ctx, q, c, b.Summary, b.refineBody)
+		}
+		if !b.refineBody.empty() {
+			return invalidErr("blast_radius, touches, blockers, priority, acceptance and split are for refining claims")
+		}
 		if err := q.DeleteClaim(ctx, tid); err != nil {
 			return err
 		}
 		next, err := q.NextActiveStatus(ctx, c.StatusID)
-		if c.Role == store.AgentRoleRefine {
-			// The refiner vouches the ticket can be started: it becomes
-			// actionable and moves to the first coding column. ponytail: no
-			// policy gate yet (pipeline.md step 3: blast radius, protected paths).
-			if err = q.SetTaskActionable(ctx, store.SetTaskActionableParams{ID: tid, Actionable: pgtype.Bool{Bool: true, Valid: true}}); err != nil {
-				return err
-			}
-			next, err = q.FirstRoleStatus(ctx, store.FirstRoleStatusParams{ProjectID: c.ProjectID, AgentRole: store.NullAgentRole{AgentRole: store.AgentRoleCode, Valid: true}})
-		}
 		if err == nil {
 			err = moveToColumnEnd(ctx, q, c.ProjectID, tid, next)
 		} else if errors.Is(err, pgx.ErrNoRows) {
@@ -334,6 +338,136 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		return event(ctx, q, c.ProjectID, tid, c.TokenID, "complete", map[string]any{"role": c.Role, "summary": b.Summary, "branch": b.Branch, "pr_url": b.PRURL})
+	})
+}
+
+type refineBody struct {
+	Acceptance  []string           `json:"acceptance"`
+	BlastRadius store.BlastRadius  `json:"blast_radius"`
+	Touches     []string           `json:"touches"`
+	Blockers    []string           `json:"blockers"` // task keys, "OSF-9" or "9"
+	Priority    store.TaskPriority `json:"priority"` // fills a blank only
+	Split       []struct {
+		Title       string `json:"title"`
+		Description string `json:"description"`
+	} `json:"split"`
+}
+
+func (b refineBody) empty() bool {
+	return len(b.Acceptance)+len(b.Touches)+len(b.Blockers)+len(b.Split) == 0 && b.BlastRadius == "" && b.Priority == ""
+}
+
+func (b refineBody) validate() string {
+	switch {
+	case !b.BlastRadius.Valid():
+		return "blast_radius must be low, medium or high"
+	case b.Priority != "" && (!b.Priority.Valid() || b.Priority == store.TaskPriorityNone):
+		return "priority must be urgent, high, normal or low"
+	case len(b.Acceptance) > 30 || len(b.Touches) > 50 || len(b.Blockers) > 20 || len(b.Split) > 10:
+		return "at most 30 acceptance criteria, 50 touches, 20 blockers and 10 split tasks"
+	}
+	for _, a := range b.Acceptance {
+		if !runeLen(strings.TrimSpace(a), 1, 500) {
+			return "each acceptance criterion must be 1-500 characters"
+		}
+	}
+	for _, t := range b.Touches {
+		if !runeLen(t, 1, 300) || strings.HasPrefix(t, "/") || slices.Contains(strings.Split(t, "/"), "..") {
+			return "touches must be repo-relative paths of 1-300 characters, without .."
+		}
+	}
+	for _, p := range b.Split {
+		if !runeLen(strings.TrimSpace(p.Title), 1, 500) || utf8.RuneCountInString(p.Description) > 100_000 {
+			return "each split task needs a 1-500 character title and a description of at most 100000 characters"
+		}
+	}
+	return ""
+}
+
+func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary string, b refineBody) error {
+	if msg := b.validate(); msg != "" {
+		return invalidErr(msg)
+	}
+	key, err := q.ProjectKeyByID(ctx, c.ProjectID)
+	if err != nil {
+		return err
+	}
+	// Blockers first: an unknown key rejects the whole hand-back.
+	var blockers []pgtype.UUID
+	for _, k := range b.Blockers {
+		n, err := strconv.ParseInt(strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(k)), key+"-"), 10, 32)
+		if err != nil || n <= 0 {
+			return invalidErr(fmt.Sprintf("blocker %q is not a task key of this project", k))
+		}
+		id, err := q.TaskIDByNumber(ctx, store.TaskIDByNumberParams{ProjectID: c.ProjectID, Number: int32(n)})
+		if errors.Is(err, pgx.ErrNoRows) || id == c.TaskID {
+			return invalidErr(fmt.Sprintf("blocker %q is not another task of this project", k))
+		} else if err != nil {
+			return err
+		}
+		blockers = append(blockers, id)
+	}
+	if len(b.Split) > 0 {
+		if n, err := q.CountTokenFiled(ctx, c.TokenID); err != nil {
+			return err
+		} else if n+int64(len(b.Split)) > maxFiledPerDay {
+			return errLimited
+		}
+	}
+	if err := q.DeleteClaim(ctx, c.TaskID); err != nil {
+		return err
+	}
+	var split []string
+	for _, p := range b.Split { // each part blocks the parent
+		t, err := fileAgentTask(ctx, q, c.ProjectID, c.TokenID, strings.TrimSpace(p.Title), p.Description, map[string]any{"from": c.TaskID, "split": true})
+		if err != nil {
+			return err
+		}
+		blockers = append(blockers, t.ID)
+		split = append(split, fmt.Sprintf("%s-%d", key, t.Number))
+	}
+	var skipped int
+	for _, bid := range blockers {
+		if cycle, err := q.WouldCycle(ctx, store.WouldCycleParams{TaskID: c.TaskID, BlockerID: bid}); err != nil {
+			return err
+		} else if cycle {
+			skipped++ // the refiner's mistake: drop the edge, keep the rest
+			continue
+		}
+		if _, err := q.AddDependency(ctx, store.AddDependencyParams{ProjectID: c.ProjectID, TaskID: c.TaskID, BlockerID: bid, Source: "agent"}); err != nil {
+			return err
+		}
+	}
+	protected, err := q.ProjectProtectedPaths(ctx, c.ProjectID)
+	if err != nil {
+		return err
+	}
+	approval := queue.NeedsApproval(b.BlastRadius, b.Touches, protected)
+	if err := q.SetRefinement(ctx, store.SetRefinementParams{
+		ID: c.TaskID, BlastRadius: store.NullBlastRadius{BlastRadius: b.BlastRadius, Valid: true},
+		Touches: orEmpty(b.Touches), ApprovalRequired: approval,
+	}); err != nil {
+		return err
+	}
+	if b.Priority != "" {
+		if err := q.FillTaskPriority(ctx, store.FillTaskPriorityParams{ID: c.TaskID, Priority: b.Priority}); err != nil {
+			return err
+		}
+	}
+	if next, err := q.FirstRoleStatus(ctx, store.FirstRoleStatusParams{ProjectID: c.ProjectID, AgentRole: store.NullAgentRole{AgentRole: store.AgentRoleCode, Valid: true}}); err == nil {
+		if err := moveToColumnEnd(ctx, q, c.ProjectID, c.TaskID, next); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) { // no code column: it stays
+		return err
+	}
+	spec := summary
+	if len(b.Acceptance) > 0 {
+		spec += "\n\nDone when:\n- " + strings.Join(b.Acceptance, "\n- ")
+	}
+	return event(ctx, q, c.ProjectID, c.TaskID, c.TokenID, "complete", map[string]any{
+		"role": c.Role, "summary": spec, "blast_radius": b.BlastRadius, "touches": orEmpty(b.Touches),
+		"approval_required": approval, "split": orEmpty(split), "skipped_blockers": skipped,
 	})
 }
 
@@ -411,7 +545,7 @@ func (s *Server) fileTask(w http.ResponseWriter, r *http.Request) {
 	var invalid, key string
 	var t store.Task
 	var limited bool
-	err := s.tx(ctx, func(q *store.Queries) error {
+	err := s.tx(ctx, func(q *store.Queries) (err error) {
 		if _, err := q.LockProjectByID(ctx, ag.ProjectID); err != nil { // serialises the cap check too
 			return err
 		}
@@ -431,33 +565,11 @@ func (s *Server) fileTask(w http.ResponseWriter, r *http.Request) {
 			}
 			detail["from"] = b.From
 		}
-		status, err := q.FirstStatusFor(ctx, store.FirstStatusForParams{ProjectID: ag.ProjectID, Closed: false})
-		if err != nil {
+		if t, err = fileAgentTask(ctx, q, ag.ProjectID, ag.ID, b.Title, b.Description, detail); err != nil {
 			return err
 		}
-		num, err := q.NextTaskNumberByID(ctx, ag.ProjectID)
-		if err != nil {
-			return err
-		}
-		last, err := q.LastTaskPosition(ctx, status)
-		if err != nil {
-			return err
-		}
-		pos, err := board.KeyBetween(last, "")
-		if err != nil {
-			return err
-		}
-		t, err = q.CreateTask(ctx, store.CreateTaskParams{
-			ProjectID: ag.ProjectID, Number: num, StatusID: status, Position: pos,
-			Title: b.Title, Description: b.Description, Priority: store.TaskPriorityNone,
-		})
-		if err != nil {
-			return err
-		}
-		if key, err = q.ProjectKeyByID(ctx, ag.ProjectID); err != nil {
-			return err
-		}
-		return event(ctx, q, ag.ProjectID, t.ID, ag.ID, "file", detail)
+		key, err = q.ProjectKeyByID(ctx, ag.ProjectID)
+		return err
 	})
 	switch {
 	case limited:
@@ -488,15 +600,27 @@ func (s *Server) withClaim(w http.ResponseWriter, r *http.Request, tid pgtype.UU
 		}
 		return fn(ctx, q, c)
 	})
+	var bad invalidErr
 	switch {
 	case errors.Is(err, errGone):
 		gone(w)
+	case errors.As(err, &bad):
+		badRequest(w, string(bad))
+	case errors.Is(err, errLimited):
+		http.Error(w, fmt.Sprintf("this token filed %d tasks in the last 24 hours, the limit", maxFiledPerDay), http.StatusTooManyRequests)
 	case err != nil:
 		s.fail(w, r, err)
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
+
+// invalidErr: a request found invalid inside the transaction (400).
+type invalidErr string
+
+func (e invalidErr) Error() string { return string(e) }
+
+var errLimited = errors.New("daily filing cap")
 
 func gone(w http.ResponseWriter) {
 	http.Error(w, "you no longer hold this task: the lease ran out, it was moved on the board, or the token was revoked", http.StatusGone)
@@ -567,6 +691,36 @@ func handBack(ctx context.Context, q *store.Queries, c store.TaskClaim) error {
 }
 
 // ---------- helpers ----------
+
+// fileAgentTask files a task the way a new board task lands: end of the first
+// todo column, no priority, actionability unjudged, so triage (or a person)
+// passes it before any coding agent can claim it. Records a 'file' event.
+func fileAgentTask(ctx context.Context, q *store.Queries, pid, tok pgtype.UUID, title, desc string, detail map[string]any) (store.Task, error) {
+	var t store.Task
+	status, err := q.FirstStatusFor(ctx, store.FirstStatusForParams{ProjectID: pid, Closed: false})
+	if err != nil {
+		return t, err
+	}
+	num, err := q.NextTaskNumberByID(ctx, pid)
+	if err != nil {
+		return t, err
+	}
+	last, err := q.LastTaskPosition(ctx, status)
+	if err != nil {
+		return t, err
+	}
+	pos, err := board.KeyBetween(last, "")
+	if err != nil {
+		return t, err
+	}
+	if t, err = q.CreateTask(ctx, store.CreateTaskParams{
+		ProjectID: pid, Number: num, StatusID: status, Position: pos,
+		Title: title, Description: desc, Priority: store.TaskPriorityNone,
+	}); err != nil {
+		return t, err
+	}
+	return t, event(ctx, q, pid, t.ID, tok, "file", detail)
+}
 
 func moveToColumnEnd(ctx context.Context, q *store.Queries, pid, tid, sid pgtype.UUID) error {
 	last, err := q.LastTaskPosition(ctx, sid)

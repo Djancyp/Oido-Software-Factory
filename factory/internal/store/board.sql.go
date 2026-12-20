@@ -11,6 +11,49 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const approveTask = `-- name: ApproveTask :one
+UPDATE tasks SET approved_at = now(), approved_by = $1, updated_at = now()
+WHERE id = $2 AND project_id = $3 AND approval_required AND approved_at IS NULL
+RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by
+`
+
+type ApproveTaskParams struct {
+	UserID    pgtype.UUID `json:"user_id"`
+	ID        pgtype.UUID `json:"id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+}
+
+// Any member approves a refined task the policy held back.
+func (q *Queries) ApproveTask(ctx context.Context, arg ApproveTaskParams) (Task, error) {
+	row := q.db.QueryRow(ctx, approveTask, arg.UserID, arg.ID, arg.ProjectID)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Number,
+		&i.StatusID,
+		&i.Position,
+		&i.Title,
+		&i.Description,
+		&i.Priority,
+		&i.StartAt,
+		&i.DueAt,
+		&i.EstimateMin,
+		&i.ArchivedAt,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Actionable,
+		&i.BlastRadius,
+		&i.Touches,
+		&i.RefinedAt,
+		&i.ApprovalRequired,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+	)
+	return i, err
+}
+
 const attachTag = `-- name: AttachTag :execrows
 INSERT INTO task_tags (project_id, task_id, tag_id)
 SELECT p.id, $1, $2 FROM projects p
@@ -126,7 +169,7 @@ INSERT INTO tasks (project_id, number, status_id, position, title, description,
                    priority, start_at, due_at, estimate_min, completed_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
         CASE WHEN (SELECT category FROM board_statuses WHERE id = $3) = 'done' THEN now() END)
-RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable
+RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by
 `
 
 type CreateTaskParams struct {
@@ -173,6 +216,12 @@ func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (Task, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Actionable,
+		&i.BlastRadius,
+		&i.Touches,
+		&i.RefinedAt,
+		&i.ApprovalRequired,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
 	)
 	return i, err
 }
@@ -287,7 +336,7 @@ func (q *Queries) GetStatus(ctx context.Context, arg GetStatusParams) (BoardStat
 }
 
 const getTask = `-- name: GetTask :one
-SELECT id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable FROM tasks WHERE id = $1 AND project_id = $2
+SELECT id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by FROM tasks WHERE id = $1 AND project_id = $2
 `
 
 type GetTaskParams struct {
@@ -315,12 +364,18 @@ func (q *Queries) GetTask(ctx context.Context, arg GetTaskParams) (Task, error) 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Actionable,
+		&i.BlastRadius,
+		&i.Touches,
+		&i.RefinedAt,
+		&i.ApprovalRequired,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
 	)
 	return i, err
 }
 
 const getTaskByNumber = `-- name: GetTaskByNumber :one
-SELECT t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable FROM tasks t
+SELECT t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable, t.blast_radius, t.touches, t.refined_at, t.approval_required, t.approved_at, t.approved_by FROM tasks t
 JOIN projects p ON p.id = t.project_id
 WHERE t.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2) AND t.number = $3
 `
@@ -351,6 +406,12 @@ func (q *Queries) GetTaskByNumber(ctx context.Context, arg GetTaskByNumberParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Actionable,
+		&i.BlastRadius,
+		&i.Touches,
+		&i.RefinedAt,
+		&i.ApprovalRequired,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
 	)
 	return i, err
 }
@@ -380,6 +441,7 @@ func (q *Queries) LastTaskPosition(ctx context.Context, statusID pgtype.UUID) (s
 const listBoardTasks = `-- name: ListBoardTasks :many
 
 SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
+       t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
        t.created_at, t.updated_at,
        COALESCE(array_agg(tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids
@@ -401,21 +463,23 @@ type ListBoardTasksParams struct {
 }
 
 type ListBoardTasksRow struct {
-	ID          pgtype.UUID        `json:"id"`
-	Number      int32              `json:"number"`
-	StatusID    pgtype.UUID        `json:"status_id"`
-	Position    string             `json:"position"`
-	Title       string             `json:"title"`
-	Priority    TaskPriority       `json:"priority"`
-	Actionable  pgtype.Bool        `json:"actionable"`
-	StartAt     pgtype.Date        `json:"start_at"`
-	DueAt       pgtype.Date        `json:"due_at"`
-	EstimateMin pgtype.Int4        `json:"estimate_min"`
-	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
-	CompletedAt pgtype.Timestamptz `json:"completed_at"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-	TagIds      []pgtype.UUID      `json:"tag_ids"`
+	ID               pgtype.UUID        `json:"id"`
+	Number           int32              `json:"number"`
+	StatusID         pgtype.UUID        `json:"status_id"`
+	Position         string             `json:"position"`
+	Title            string             `json:"title"`
+	Priority         TaskPriority       `json:"priority"`
+	Actionable       pgtype.Bool        `json:"actionable"`
+	BlastRadius      NullBlastRadius    `json:"blast_radius"`
+	AwaitingApproval bool               `json:"awaiting_approval"`
+	StartAt          pgtype.Date        `json:"start_at"`
+	DueAt            pgtype.Date        `json:"due_at"`
+	EstimateMin      pgtype.Int4        `json:"estimate_min"`
+	ArchivedAt       pgtype.Timestamptz `json:"archived_at"`
+	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	TagIds           []pgtype.UUID      `json:"tag_ids"`
 }
 
 // ---------- tasks ----------
@@ -442,6 +506,8 @@ func (q *Queries) ListBoardTasks(ctx context.Context, arg ListBoardTasksParams) 
 			&i.Title,
 			&i.Priority,
 			&i.Actionable,
+			&i.BlastRadius,
+			&i.AwaitingApproval,
 			&i.StartAt,
 			&i.DueAt,
 			&i.EstimateMin,
@@ -627,7 +693,7 @@ UPDATE tasks t SET status_id = s.id, position = $1, updated_at = now(),
 FROM board_statuses s
 WHERE t.id = $2 AND t.project_id = $3
   AND s.id = $4 AND s.project_id = t.project_id
-RETURNING t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable
+RETURNING t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable, t.blast_radius, t.touches, t.refined_at, t.approval_required, t.approved_at, t.approved_by
 `
 
 type MoveTaskParams struct {
@@ -664,6 +730,12 @@ func (q *Queries) MoveTask(ctx context.Context, arg MoveTaskParams) (Task, error
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Actionable,
+		&i.BlastRadius,
+		&i.Touches,
+		&i.RefinedAt,
+		&i.ApprovalRequired,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
 	)
 	return i, err
 }
@@ -856,7 +928,7 @@ const updateTask = `-- name: UpdateTask :one
 UPDATE tasks SET title = $3, description = $4, priority = $5, start_at = $6,
                  due_at = $7, estimate_min = $8, archived_at = $9, actionable = $10, updated_at = now()
 WHERE id = $1 AND project_id = $2
-RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable
+RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by
 `
 
 type UpdateTaskParams struct {
@@ -904,6 +976,12 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Actionable,
+		&i.BlastRadius,
+		&i.Touches,
+		&i.RefinedAt,
+		&i.ApprovalRequired,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
 	)
 	return i, err
 }

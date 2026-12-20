@@ -133,6 +133,7 @@ export const HOLD_REASONS = {
   unjudged: "not marked actionable yet",
   not_actionable: "not actionable",
   suggestions: "triage suggestions to review",
+  approval: "needs approval",
 };
 
 export const holdText = (reasons) => (reasons ?? []).map((r) => HOLD_REASONS[r] ?? r).join(", ");

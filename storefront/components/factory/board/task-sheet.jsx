@@ -17,6 +17,7 @@ import { useState, useTransition } from "react";
 
 import {
   answerSuggestion,
+  approveTask,
   createIssue,
   createTagOnTask,
   deleteTask,
@@ -251,6 +252,45 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
                 : `Agents skip it: ${holdText(queue.reasons)}.`}
           </FieldDescription>
         </Field>
+
+        {task.blast_radius && (
+          <Field>
+            <FieldLabel id="task-refined-label">Refinement</FieldLabel>
+            <p className="text-sm" aria-labelledby="task-refined-label">
+              Blast radius: <span className="font-medium">{task.blast_radius}</span>
+              {task.refined_at && (
+                <span className="text-muted-foreground">
+                  {" "}
+                  · refined {new Date(task.refined_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+                </span>
+              )}
+            </p>
+            {task.touches?.length > 0 && (
+              <ul className="flex flex-wrap gap-1 text-xs" aria-label="Paths it changes">
+                {task.touches.map((p) => (
+                  <li key={p} className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                    {p}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {task.approval_required &&
+              (task.approved_at ? (
+                <FieldDescription>Approved for coding agents.</FieldDescription>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <FieldDescription className="flex-1">
+                    Held for approval: high blast radius or a protected path. Coding agents skip it until a member
+                    approves.
+                  </FieldDescription>
+                  <Button size="sm" disabled={pending} onClick={() => run(() => approveTask(projectId, task.id))}>
+                    <CheckIcon data-icon="inline-start" />
+                    Approve
+                  </Button>
+                </div>
+              ))}
+          </Field>
+        )}
 
         {prs?.length > 0 && (
           <Field>

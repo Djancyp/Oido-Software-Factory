@@ -284,7 +284,10 @@ func TestAgentFlow(t *testing.T) {
 	if cur.StatusID != refineCol.ID {
 		t.Fatal("a refine claim moved the task")
 	}
-	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"Spec: cache the board query. Done when p95 < 200ms."}`), 204, "refine done")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"x"}`), 400, "refine needs blast_radius")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"x","blast_radius":"low","touches":["../etc"]}`), 400, "touches escape")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"x","blast_radius":"low","blockers":["NOPE-1"]}`), 400, "unknown blocker")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"Spec: cache the board query. Done when p95 < 200ms.","blast_radius":"low","touches":["factory/internal/api/board.go"]}`), 204, "refine done")
 	must(do(alice, "GET", P+"/tasks/"+rc.Task.Key, ""), 200, "refined task", &cur)
 	if cur.StatusID != ready.ID || cur.Actionable == nil || !*cur.Actionable {
 		t.Fatalf("refined task: %+v, want actionable in the code column", cur)
@@ -307,6 +310,54 @@ func TestAgentFlow(t *testing.T) {
 	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "code claim", &cc)
 	if cc.Task.ID != vague.ID || cc.Role != "code" || !strings.HasPrefix(cc.Refinement, "Spec: cache") {
 		t.Fatalf("code claim: %+v", cc)
+	}
+	must(ag(tok2.Token, "POST", "/agent/claims/"+cc.Task.ID+"/complete", `{"summary":"x","blast_radius":"low"}`), 400, "refine fields on a code claim")
+
+	// --- policy gate: protected path → held for approval; split parts block the parent;
+	// a refiner's priority fills the blank; any member approves
+	must(do(bob, "PUT", P+"/protected-paths", `{"paths":["db/"]}`), 404, "protected paths, not owner")
+	must(do(alice, "PUT", P+"/protected-paths", `{"paths":["/abs"]}`), 400, "absolute protected path")
+	must(do(alice, "PUT", P+"/protected-paths", `{"paths":["factory/db/migrations/"," ",""]}`), 200, "protected paths")
+	pool.Exec(ctx, "DELETE FROM agent_events WHERE token_id = $1 AND kind = 'file'", tok2.ID) // reset the daily cap hit above
+	var risky task
+	must(do(alice, "POST", P+"/tasks", `{"title":"Add column","status_id":"`+refineCol.ID+`"}`), 201, "risky", &risky)
+	var rc3 claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 200, "refine risky", &rc3)
+	must(ag(tok2.Token, "POST", "/agent/claims/"+risky.ID+"/complete", `{"summary":"Add a column","acceptance":["migrates up and down"],
+		"blast_radius":"medium","touches":["factory/db/migrations/000099_x.up.sql"],"priority":"high",
+		"blockers":["`+cc.Task.Key+`"],"split":[{"title":"Backfill script"}]}`), 204, "refine risky done")
+	var rt struct {
+		task
+		Priority         string
+		BlastRadius      string   `json:"blast_radius"`
+		ApprovalRequired bool     `json:"approval_required"`
+		BlockerIDs       []string `json:"blocker_ids"`
+	}
+	must(do(alice, "GET", P+"/tasks/"+rc3.Task.Key, ""), 200, "risky after refine", &rt)
+	if rt.StatusID != ready.ID || rt.Priority != "high" || rt.BlastRadius != "medium" || !rt.ApprovalRequired || len(rt.BlockerIDs) != 2 {
+		t.Fatalf("risky refined: %+v", rt)
+	}
+	var rq struct {
+		Tasks []struct {
+			ID      string
+			Reasons []string
+		}
+	}
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready with risky", &rq)
+	for _, e := range rq.Tasks {
+		if e.ID == risky.ID && !slices.Contains(e.Reasons, "approval") {
+			t.Fatalf("risky reasons: %v", e.Reasons)
+		}
+	}
+	must(do(bob, "POST", P+"/tasks/"+risky.ID+"/approve", ""), 404, "foreign approve")
+	must(do(alice, "POST", P+"/tasks/"+vague.ID+"/approve", ""), 409, "approve unheld task")
+	must(do(alice, "POST", P+"/tasks/"+risky.ID+"/approve", ""), 200, "approve")
+	must(do(alice, "POST", P+"/tasks/"+risky.ID+"/approve", ""), 409, "approve twice")
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready after approve", &rq)
+	for _, e := range rq.Tasks {
+		if e.ID == risky.ID && slices.Contains(e.Reasons, "approval") {
+			t.Fatal("still held after approval")
+		}
 	}
 	must(do(alice, "DELETE", P, ""), 204, "delete project cascades")
 }

@@ -44,6 +44,7 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}", requireUser(s.deleteTask))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.attachTag))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.detachTag))
+	mux.Handle("POST /projects/{id}/tasks/{tid}/approve", requireUser(s.approveTask))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.addBlocker))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.removeBlocker))
 	mux.Handle("GET /projects/{id}/ready", requireUser(s.getReady))
@@ -658,6 +659,35 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	n, err := s.Q.DeleteTask(r.Context(), store.DeleteTaskParams{ID: tid, ID_2: pid, UserID: userID(r.Context())})
 	s.writeRows(w, r, n, err)
 }
+
+// approveTask: a member OKs a refined task the policy held (high blast radius
+// or a protected path), so coding agents may take it. 409 if nothing to approve.
+func (s *Server) approveTask(w http.ResponseWriter, r *http.Request) {
+	pid, tid, ok := pathIDs(w, r, "tid")
+	if !ok {
+		return
+	}
+	var t store.Task
+	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
+		t, err = q.ApproveTask(r.Context(), store.ApproveTaskParams{UserID: userID(r.Context()), ID: tid, ProjectID: pid})
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, err = q.GetTask(r.Context(), store.GetTaskParams{ID: tid, ProjectID: pid}); err == nil {
+				return errNothing
+			}
+		}
+		return err
+	})
+	if errors.Is(err, errNothing) {
+		http.Error(w, "this task doesn't need approval, or is already approved", http.StatusConflict)
+		return
+	}
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+var errNothing = errors.New("nothing to do")
 
 // attachTag is idempotent; a task or tag of another project → 404 (composite FK).
 func (s *Server) attachTag(w http.ResponseWriter, r *http.Request) {

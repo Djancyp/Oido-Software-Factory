@@ -280,6 +280,21 @@ func (q *Queries) ExpiredClaims(ctx context.Context) ([]TaskClaim, error) {
 	return items, nil
 }
 
+const fillTaskPriority = `-- name: FillTaskPriority :exec
+UPDATE tasks SET priority = $2, updated_at = now() WHERE id = $1 AND priority = 'none'
+`
+
+type FillTaskPriorityParams struct {
+	ID       pgtype.UUID  `json:"id"`
+	Priority TaskPriority `json:"priority"`
+}
+
+// A refiner's priority fills a blank only (triage.md ADR-T05).
+func (q *Queries) FillTaskPriority(ctx context.Context, arg FillTaskPriorityParams) error {
+	_, err := q.db.Exec(ctx, fillTaskPriority, arg.ID, arg.Priority)
+	return err
+}
+
 const firstActiveStatus = `-- name: FirstActiveStatus :one
 SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'active' ORDER BY position LIMIT 1
 `
@@ -527,6 +542,19 @@ func (q *Queries) ProjectKeyByID(ctx context.Context, id pgtype.UUID) (string, e
 	return key, err
 }
 
+const projectProtectedPaths = `-- name: ProjectProtectedPaths :one
+
+SELECT protected_paths FROM projects WHERE id = $1
+`
+
+// ---------- refinement (pipeline.md step 3, under the project lock) ----------
+func (q *Queries) ProjectProtectedPaths(ctx context.Context, id pgtype.UUID) ([]string, error) {
+	row := q.db.QueryRow(ctx, projectProtectedPaths, id)
+	var protected_paths []string
+	err := row.Scan(&protected_paths)
+	return protected_paths, err
+}
+
 const projectRepoNames = `-- name: ProjectRepoNames :many
 SELECT ir.full_name FROM project_repos pr
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
@@ -577,6 +605,7 @@ WITH RECURSIVE down AS (
     SELECT down.root, d.task_id FROM down JOIN task_dependencies d ON d.blocker_id = down.task_id
 )
 SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role::agent_role AS role,
+       t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        s.position AS status_position, t.position,
        (SELECT count(*) FROM task_dependencies d
           JOIN tasks b ON b.id = d.blocker_id
@@ -593,18 +622,20 @@ WHERE t.project_id = $1 AND s.agent_role IS NOT NULL AND t.archived_at IS NULL
 `
 
 type QueueFactsRow struct {
-	ID              pgtype.UUID  `json:"id"`
-	Number          int32        `json:"number"`
-	Title           string       `json:"title"`
-	Priority        TaskPriority `json:"priority"`
-	DueAt           pgtype.Date  `json:"due_at"`
-	Actionable      pgtype.Bool  `json:"actionable"`
-	Role            AgentRole    `json:"role"`
-	StatusPosition  string       `json:"status_position"`
-	Position        string       `json:"position"`
-	OpenBlockers    int32        `json:"open_blockers"`
-	OpenSuggestions int32        `json:"open_suggestions"`
-	Unblocks        int32        `json:"unblocks"`
+	ID               pgtype.UUID     `json:"id"`
+	Number           int32           `json:"number"`
+	Title            string          `json:"title"`
+	Priority         TaskPriority    `json:"priority"`
+	DueAt            pgtype.Date     `json:"due_at"`
+	Actionable       pgtype.Bool     `json:"actionable"`
+	Role             AgentRole       `json:"role"`
+	BlastRadius      NullBlastRadius `json:"blast_radius"`
+	AwaitingApproval bool            `json:"awaiting_approval"`
+	StatusPosition   string          `json:"status_position"`
+	Position         string          `json:"position"`
+	OpenBlockers     int32           `json:"open_blockers"`
+	OpenSuggestions  int32           `json:"open_suggestions"`
+	Unblocks         int32           `json:"unblocks"`
 }
 
 // Agent work queue (docs/architecture/agent-queue.md). Facts only; the gate
@@ -629,6 +660,8 @@ func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]Queu
 			&i.DueAt,
 			&i.Actionable,
 			&i.Role,
+			&i.BlastRadius,
+			&i.AwaitingApproval,
 			&i.StatusPosition,
 			&i.Position,
 			&i.OpenBlockers,
@@ -718,6 +751,30 @@ func (q *Queries) RevokeMemberTokens(ctx context.Context, arg RevokeMemberTokens
 	return items, nil
 }
 
+const setRefinement = `-- name: SetRefinement :exec
+UPDATE tasks SET blast_radius = $2, touches = $3, approval_required = $4,
+    refined_at = now(), approved_at = NULL, approved_by = NULL, actionable = true, updated_at = now()
+WHERE id = $1
+`
+
+type SetRefinementParams struct {
+	ID               pgtype.UUID     `json:"id"`
+	BlastRadius      NullBlastRadius `json:"blast_radius"`
+	Touches          []string        `json:"touches"`
+	ApprovalRequired bool            `json:"approval_required"`
+}
+
+// Re-refining resets the approval: the new scope needs its own OK.
+func (q *Queries) SetRefinement(ctx context.Context, arg SetRefinementParams) error {
+	_, err := q.db.Exec(ctx, setRefinement,
+		arg.ID,
+		arg.BlastRadius,
+		arg.Touches,
+		arg.ApprovalRequired,
+	)
+	return err
+}
+
 const setTaskNotActionable = `-- name: SetTaskNotActionable :exec
 UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1
 `
@@ -725,4 +782,20 @@ UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1
 func (q *Queries) SetTaskNotActionable(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, setTaskNotActionable, id)
 	return err
+}
+
+const taskIDByNumber = `-- name: TaskIDByNumber :one
+SELECT id FROM tasks WHERE project_id = $1 AND number = $2
+`
+
+type TaskIDByNumberParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	Number    int32       `json:"number"`
+}
+
+func (q *Queries) TaskIDByNumber(ctx context.Context, arg TaskIDByNumberParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, taskIDByNumber, arg.ProjectID, arg.Number)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }

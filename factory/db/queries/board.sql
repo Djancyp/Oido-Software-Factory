@@ -50,6 +50,7 @@ DELETE FROM board_statuses WHERE id = $1 AND project_id = $2;
 -- Board payload: no description (loaded with the detail sheet, ADR-B06).
 -- name: ListBoardTasks :many
 SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
+       t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
        t.created_at, t.updated_at,
        COALESCE(array_agg(tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids
@@ -122,6 +123,12 @@ FROM board_statuses s
 WHERE t.id = sqlc.arg(id) AND t.project_id = sqlc.arg(project_id)
   AND s.id = sqlc.arg(status_id) AND s.project_id = t.project_id
 RETURNING t.*;
+
+-- Any member approves a refined task the policy held back.
+-- name: ApproveTask :one
+UPDATE tasks SET approved_at = now(), approved_by = sqlc.arg(user_id), updated_at = now()
+WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND approval_required AND approved_at IS NULL
+RETURNING *;
 
 -- name: DeleteTask :execrows
 DELETE FROM tasks t USING projects p

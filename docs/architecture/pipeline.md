@@ -1,6 +1,6 @@
 # Ticket Pipeline: Triage → Refine → Rank → Code → Quality — Design
 
-Status: **Accepted** (2026-12-20). Built: steps 1–2 (project members, agent roles).
+Status: **Accepted** (2026-12-20). Built: steps 1–3 (project members, agent roles, refine hand-back and policy gate).
 Builds on board.md, github-issues.md, triage.md and agent-queue.md.
 
 Goal: one place where a team's tickets, the agents working them and the developers driving those
@@ -87,9 +87,8 @@ After refine, in factory, pure Go with a table test:
 
 | Condition | Result |
 |---|---|
-| `blast_radius = high`, or `touches` hits a path in the project's protected list (migrations, auth, CI config) | Approve column; a person clicks Approve |
-| open dependency suggestions | stays in Refine until accepted or dismissed |
-| otherwise | moves to Ready |
+| `blast_radius = high`, or `touches` hits a path in the project's protected list (migrations, auth, CI config) | code column, held ("needs approval") until a member clicks Approve |
+| otherwise | code column, ready once unblocked and prioritised |
 
 The ready gate in agent-queue.md stays as is; this only decides how a task gets into a Ready column.
 
@@ -238,8 +237,25 @@ person. A team needs:
    - Not built: roles on tokens. Any member's token claims either role; the CLI picks. Add
      `agent_tokens.roles` if a team wants refine-only machines.
    - Tests: `TestRankRefine`, refine block in `TestAgentFlow`.
-3. **Refine hand-back:** `blast_radius`, `touches`, `refined_at` on tasks; `POST
-   /agent/claims/{tid}/refine` with the JSON above; policy gate + protected paths; Approve column.
+3. ✅ **Refine hand-back + policy gate** (migration 000015). As built:
+   - No new endpoint: `complete` on a refine claim takes `{summary, acceptance?, blast_radius,
+     touches?, blockers?, priority?, split?}`; refine fields on a code claim → 400.
+   - Tasks get `blast_radius`, `touches`, `refined_at`, `approval_required`, `approved_at/by`.
+     Re-refining resets approval.
+   - `queue.NeedsApproval`: high blast radius, or a touched path overlapping a protected one at a
+     path boundary. Owner edits `projects.protected_paths` in settings (`PUT /projects/{id}/protected-paths`).
+   - **No Approve column:** a held task sits in the code column with hold reason `approval` and an
+     Approve button in the task panel (`POST /projects/{id}/tasks/{tid}/approve`, any member). One
+     less column to configure; the existing "Held" badge already explains it.
+   - `blockers` (task keys) and `split` parts become real dependencies (`source = 'agent'`), not
+     suggestions: a wrong edge only delays work and is removed like any other. Split parts are filed
+     like follow-ups (count toward the 20/day cap) and block the parent. A cycle drops that edge.
+   - `priority` fills a blank only, which closes the "refined but no priority" gap from step 2.
+   - Rank: lower blast radius first after unblocks (unrefined = medium).
+   - Spec = summary + "Done when:" list, sent as `refinement` with the code claim.
+   - Not built: re-refine when the description changes after refining; the coder's real touched
+     paths shown against the prediction.
+   - Tests: `TestNeedsApproval`, `TestRankApprovalAndBlast`, policy block in `TestAgentFlow`.
 4. **`osf` CLI + MCP server:** login, next, heartbeat, done, release; refine and code prompts.
 5. **Rank + overlap:** blast radius tiebreaker, `touches` overlap filter on claim.
 6. **Quality:** check-run and review webhooks, per-PR summary on the card, failures back to the coder.

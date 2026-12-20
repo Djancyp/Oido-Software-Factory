@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -41,6 +42,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /projects/{id}", requireUser(s.getProject))
 	mux.Handle("PATCH /projects/{id}", requireUser(s.renameProject))
 	mux.Handle("DELETE /projects/{id}", requireUser(s.deleteProject))
+	mux.Handle("PUT /projects/{id}/protected-paths", requireUser(s.setProtectedPaths))
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.allocateRepo))
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
 	s.boardRoutes(mux)
@@ -129,6 +131,44 @@ func (s *Server) renameProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := s.Q.RenameProject(r.Context(), store.RenameProjectParams{ID: id, OwnerID: userID(r.Context()), Name: name})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// setProtectedPaths: {"paths": [...]} (owner). A refined task touching one of
+// these waits for a person's approval (pipeline.md). Replaces the list.
+func (s *Server) setProtectedPaths(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		Paths []string `json:"paths"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&b) != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	paths := []string{}
+	for _, p := range b.Paths {
+		if p = strings.TrimSpace(p); p == "" || slices.Contains(paths, p) {
+			continue
+		}
+		if utf8.RuneCountInString(p) > 300 || strings.HasPrefix(p, "/") {
+			http.Error(w, "paths must be repo-relative and at most 300 characters", http.StatusBadRequest)
+			return
+		}
+		paths = append(paths, p)
+	}
+	if len(paths) > 50 {
+		http.Error(w, "at most 50 protected paths", http.StatusBadRequest)
+		return
+	}
+	p, err := s.Q.SetProtectedPaths(r.Context(), store.SetProtectedPathsParams{ID: id, OwnerID: userID(r.Context()), ProtectedPaths: paths})
 	if s.writeErr(w, r, err) {
 		return
 	}

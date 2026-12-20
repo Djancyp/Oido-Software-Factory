@@ -217,6 +217,20 @@ export async function revokeAgentToken(projectId, tokenId) {
   return call(`${p(projectId)}/agent-tokens/${seg(tokenId)}`, "DELETE");
 }
 
+// ---- refinement (pipeline.md step 3)
+
+export async function approveTask(projectId, taskId) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/approve`, "POST");
+}
+
+export async function setProtectedPaths(projectId, text) {
+  const paths = String(text ?? "")
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return call(`${p(projectId)}/protected-paths`, "PUT", { paths });
+}
+
 // ---- members (pipeline.md). Owner adds by GitHub login; anyone can leave.
 
 export async function addMember(projectId, login) {

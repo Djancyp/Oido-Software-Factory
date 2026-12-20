@@ -63,6 +63,59 @@ func (e AgentRole) Valid() bool {
 	return false
 }
 
+type BlastRadius string
+
+const (
+	BlastRadiusLow    BlastRadius = "low"
+	BlastRadiusMedium BlastRadius = "medium"
+	BlastRadiusHigh   BlastRadius = "high"
+)
+
+func (e *BlastRadius) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = BlastRadius(s)
+	case string:
+		*e = BlastRadius(s)
+	default:
+		return fmt.Errorf("unsupported scan type for BlastRadius: %T", src)
+	}
+	return nil
+}
+
+type NullBlastRadius struct {
+	BlastRadius BlastRadius `json:"blast_radius"`
+	Valid       bool        `json:"valid"` // Valid is true if BlastRadius is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullBlastRadius) Scan(value interface{}) error {
+	if value == nil {
+		ns.BlastRadius, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.BlastRadius.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullBlastRadius) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.BlastRadius), nil
+}
+
+func (e BlastRadius) Valid() bool {
+	switch e {
+	case BlastRadiusLow,
+		BlastRadiusMedium,
+		BlastRadiusHigh:
+		return true
+	}
+	return false
+}
+
 type StatusCategory string
 
 const (
@@ -249,6 +302,7 @@ type Project struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 	Key            string             `json:"key"`
 	NextTaskNumber int32              `json:"next_task_number"`
+	ProtectedPaths []string           `json:"protected_paths"`
 }
 
 type ProjectMember struct {
@@ -283,22 +337,28 @@ type Tag struct {
 }
 
 type Task struct {
-	ID          pgtype.UUID        `json:"id"`
-	ProjectID   pgtype.UUID        `json:"project_id"`
-	Number      int32              `json:"number"`
-	StatusID    pgtype.UUID        `json:"status_id"`
-	Position    string             `json:"position"`
-	Title       string             `json:"title"`
-	Description string             `json:"description"`
-	Priority    TaskPriority       `json:"priority"`
-	StartAt     pgtype.Date        `json:"start_at"`
-	DueAt       pgtype.Date        `json:"due_at"`
-	EstimateMin pgtype.Int4        `json:"estimate_min"`
-	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
-	CompletedAt pgtype.Timestamptz `json:"completed_at"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-	Actionable  pgtype.Bool        `json:"actionable"`
+	ID               pgtype.UUID        `json:"id"`
+	ProjectID        pgtype.UUID        `json:"project_id"`
+	Number           int32              `json:"number"`
+	StatusID         pgtype.UUID        `json:"status_id"`
+	Position         string             `json:"position"`
+	Title            string             `json:"title"`
+	Description      string             `json:"description"`
+	Priority         TaskPriority       `json:"priority"`
+	StartAt          pgtype.Date        `json:"start_at"`
+	DueAt            pgtype.Date        `json:"due_at"`
+	EstimateMin      pgtype.Int4        `json:"estimate_min"`
+	ArchivedAt       pgtype.Timestamptz `json:"archived_at"`
+	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	Actionable       pgtype.Bool        `json:"actionable"`
+	BlastRadius      NullBlastRadius    `json:"blast_radius"`
+	Touches          []string           `json:"touches"`
+	RefinedAt        pgtype.Timestamptz `json:"refined_at"`
+	ApprovalRequired bool               `json:"approval_required"`
+	ApprovedAt       pgtype.Timestamptz `json:"approved_at"`
+	ApprovedBy       pgtype.UUID        `json:"approved_by"`
 }
 
 type TaskClaim struct {

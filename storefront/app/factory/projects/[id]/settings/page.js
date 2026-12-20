@@ -5,6 +5,7 @@ import { deleteProject } from "@/app/factory/actions";
 import { AgentTokens } from "@/components/factory/agent-tokens";
 import { ProjectMembers } from "@/components/factory/project-members";
 import { ProjectRepos } from "@/components/factory/project-repos";
+import { ProtectedPaths } from "@/components/factory/protected-paths";
 import { TriageHints, TriageKey } from "@/components/factory/triage-settings";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
@@ -136,6 +137,7 @@ export default async function SettingsPage({ params }) {
               finished ones move to the next one (for example Review), never straight to Done.
             </p>
             <AgentTokens projectId={id} tokens={tokens.status === 200 ? tokens.data : []} isOwner={isOwner} />
+            {isOwner && <ProtectedPaths projectId={id} paths={project.protected_paths ?? []} />}
           </AccordionContent>
         </AccordionItem>
 

@@ -11,6 +11,7 @@ WITH RECURSIVE down AS (
     SELECT down.root, d.task_id FROM down JOIN task_dependencies d ON d.blocker_id = down.task_id
 )
 SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role::agent_role AS role,
+       t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        s.position AS status_position, t.position,
        (SELECT count(*) FROM task_dependencies d
           JOIN tasks b ON b.id = d.blocker_id
@@ -170,3 +171,21 @@ WHERE token_id = $1 AND kind = 'file' AND created_at > now() - interval '24 hour
 
 -- name: ProjectTask :one
 SELECT id FROM tasks WHERE id = $1 AND project_id = $2;
+
+-- ---------- refinement (pipeline.md step 3, under the project lock) ----------
+
+-- name: ProjectProtectedPaths :one
+SELECT protected_paths FROM projects WHERE id = $1;
+
+-- Re-refining resets the approval: the new scope needs its own OK.
+-- name: SetRefinement :exec
+UPDATE tasks SET blast_radius = $2, touches = $3, approval_required = $4,
+    refined_at = now(), approved_at = NULL, approved_by = NULL, actionable = true, updated_at = now()
+WHERE id = $1;
+
+-- A refiner's priority fills a blank only (triage.md ADR-T05).
+-- name: FillTaskPriority :exec
+UPDATE tasks SET priority = $2, updated_at = now() WHERE id = $1 AND priority = 'none';
+
+-- name: TaskIDByNumber :one
+SELECT id FROM tasks WHERE project_id = $1 AND number = $2;
