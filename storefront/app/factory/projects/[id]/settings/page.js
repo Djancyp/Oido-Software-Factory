@@ -2,6 +2,7 @@ import { Trash2Icon } from "lucide-react";
 import { notFound, redirect } from "next/navigation";
 
 import { deleteProject } from "@/app/factory/actions";
+import { AgentTokens } from "@/components/factory/agent-tokens";
 import { ProjectRepos } from "@/components/factory/project-repos";
 import { TriageHints, TriageKey } from "@/components/factory/triage-settings";
 import { Button } from "@/components/ui/button";
@@ -13,11 +14,12 @@ export const metadata = { title: "Project Settings | Oido Software Factory" };
 export default async function SettingsPage({ params }) {
   const { id } = await params;
   const base = `/projects/${encodeURIComponent(id)}`;
-  const [proj, triage, board, installations] = await Promise.all([
+  const [proj, triage, board, installations, tokens] = await Promise.all([
     factory(base),
     factory(`${base}/triage`),
     factory(`${base}/board`),
     getInstallations(),
+    factory(`${base}/agent-tokens`),
   ]);
   if (proj.status === 401 || triage.status === 401) redirect("/");
   if (proj.status === 404 || triage.status === 404) notFound();
@@ -92,6 +94,21 @@ export default async function SettingsPage({ params }) {
           </section>
         </>
       )}
+
+      <section aria-labelledby="agents-heading" className="flex flex-col gap-4">
+        <div>
+          <h2 id="agents-heading" className="text-lg font-semibold">
+            Agents
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Coding agents take the next ready task from columns marked for agents (column settings on the board). A
+            task is ready when it&apos;s unblocked, has a priority, is marked actionable and has no open triage
+            suggestions. Claimed tasks move to the first in-progress column; finished ones move to the next one
+            (for example Review), never straight to Done.
+          </p>
+        </div>
+        <AgentTokens projectId={id} tokens={tokens.status === 200 ? tokens.data : []} />
+      </section>
 
       <section aria-labelledby="danger-heading" className="flex flex-col gap-4">
         <div>

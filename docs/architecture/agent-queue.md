@@ -1,6 +1,6 @@
 # Agent Work Queue: Dependencies, Ranking, Ready Gate, Claims — Design
 
-Status: **Proposed** (2026-12-20). Built: steps 1–3 (dependencies, ready gate and rank, triage questions).
+Status: **Proposed** (2026-12-20). Built: steps 1–4 (dependencies, ready gate and rank, triage questions, tokens and claims).
 Builds on board.md (tasks, statuses), triage.md (Jev, job and run tables) and github-issues.md.
 
 Goal: an LLM coding agent asks the factory "what next?", gets exactly one task that is unblocked,
@@ -190,7 +190,7 @@ Agent (Bearer token) endpoints, the token fixes the project:
 | POST | `/agent/claims/{tid}/heartbeat` | renew lease; 410 if expired/stolen |
 | POST | `/agent/claims/{tid}/complete` | `{branch?, pr_url?, summary}` → review column |
 | POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note}` |
-| POST | `/agent/tasks` | file a follow-up task (lands untriaged in the first `todo` column, goes through triage) |
+| POST | `/agent/tasks` | *not built yet*: file a follow-up task (lands untriaged in the first `todo` column, goes through triage) |
 
 ## Triage additions (questions.go / decide.go)
 
@@ -286,7 +286,22 @@ tasks not claimed).
    every actionable answer pointed the right way (clear tickets ≥ 0.8 or suggested, vague ones
    applied false); the one real dependency (CSV date filter → CSV export) was suggested, with no
    false dependency on the other 20. 0.8/0.2 and 0.7 thresholds kept.
-4. Agent tokens + `/agent/*` router + Traefik route + claim/heartbeat/complete/release + reaper +
-   `agent_events`. API test: 10 concurrent claims → 10 distinct tasks in rank order.
+4. ✅ Agent tokens + `/agent/*` + Traefik route + claim/heartbeat/complete/release + reaper +
+   `agent_events` (migration 000009). As built:
+   - Agent routes are served on their own listener (`AGENT_PORT`, 8082), not just a separate router:
+     nothing on that port reads `X-User-Id` or serves an owner route. Traefik's `factory-agent`
+     router sends `/api/factory/agent/` there without forwardAuth.
+   - Complete moves the task to the next `active` column after the claimed one (In progress →
+     Review), else it stays; never to `done`.
+   - Release (any reason) moves it back and sets `actionable = false`, so the next claim doesn't hand
+     the same task straight back; editing it re-triages (step 3).
+   - Any move by someone else drops the claim (trigger `task_claims_drop`); revoking a token expires
+     its claims and the reaper (every 30 s) hands them back.
+   - Owner UI: tokens in project settings (shown once), the agent's name on claimed cards, agent
+     activity (summary, PR link, hand-back note) in the task panel.
+   - Test `TestAgentFlow`: 10 concurrent claims → 10 distinct tasks in board order, plus holder-only
+     heartbeat/complete, release, person-move, expiry and revoke.
+   - Not built: per-token rate limiting (claims serialise per project already), `POST /agent/tasks`
+     for follow-ups.
 5. GitHub: parse `blocked by #N`, write PR link on complete, `OSF-42` in PR title auto-links (board.md
    phase 2).

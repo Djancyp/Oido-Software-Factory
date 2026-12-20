@@ -197,3 +197,22 @@ export async function setBlocker(projectId, taskId, blockerId, on) {
   const res = await call(`${p(projectId)}/tasks/${seg(taskId)}/blockers/${seg(blockerId)}`, on ? "PUT" : "DELETE");
   return on && res.error === MESSAGES[409] ? { error: "That task already depends on this one, directly or through others." } : res;
 }
+
+// ---- agent tokens (agent-queue.md). The token comes back once, here only.
+
+export async function createAgentToken(projectId, name) {
+  let res;
+  try {
+    res = await factory(`${p(projectId)}/agent-tokens`, { method: "POST", body: { name: String(name) } });
+  } catch {
+    return { error: "The server had a problem. Try again." };
+  }
+  if (res.status === 401) redirect("/");
+  refresh();
+  if (res.status !== 201) return { error: typeof res.data === "string" && res.data ? cap(res.data) : "Couldn't create the token." };
+  return { error: null, token: res.data.token };
+}
+
+export async function revokeAgentToken(projectId, tokenId) {
+  return call(`${p(projectId)}/agent-tokens/${seg(tokenId)}`, "DELETE");
+}

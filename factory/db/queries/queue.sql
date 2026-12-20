@@ -22,4 +22,111 @@ SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable,
 FROM tasks t
 JOIN board_statuses s ON s.id = t.status_id
 LEFT JOIN LATERAL (SELECT suggested FROM triage_runs WHERE task_id = t.id ORDER BY created_at DESC LIMIT 1) r ON true
-WHERE t.project_id = $1 AND s.agent_ready AND t.archived_at IS NULL;
+WHERE t.project_id = $1 AND s.agent_ready AND t.archived_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id);
+
+-- ---------- tokens (owner, session) ----------
+
+-- name: CreateAgentToken :one
+INSERT INTO agent_tokens (project_id, name, hash)
+SELECT p.id, sqlc.arg(name), sqlc.arg(hash) FROM projects p
+WHERE p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+RETURNING id, name, created_at;
+
+-- name: ListAgentTokens :many
+SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at FROM agent_tokens k
+JOIN projects p ON p.id = k.project_id
+WHERE k.project_id = $1 AND p.owner_id = $2
+ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC;
+
+-- name: RevokeAgentToken :execrows
+UPDATE agent_tokens k SET revoked_at = COALESCE(k.revoked_at, now())
+FROM projects p
+WHERE k.project_id = p.id AND k.id = sqlc.arg(id) AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id);
+
+-- A revoked token's claims expire now, so the reaper hands their tasks back.
+-- name: ExpireTokenClaims :exec
+UPDATE task_claims SET lease_until = now() WHERE token_id = $1;
+
+-- ---------- agent side (token) ----------
+
+-- name: AgentTokenByHash :one
+UPDATE agent_tokens SET last_used_at = now()
+WHERE hash = $1 AND revoked_at IS NULL
+RETURNING id, project_id, name;
+
+-- First 'active' column: where a claimed task goes.
+-- name: FirstActiveStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'active' ORDER BY position LIMIT 1;
+
+-- Next 'active' column after the given one: where a completed task goes
+-- (In progress → Review). No row = it stays where it is.
+-- name: NextActiveStatus :one
+SELECT n.id FROM board_statuses n
+JOIN board_statuses c ON c.id = sqlc.arg(status_id) AND c.project_id = n.project_id
+WHERE n.category = 'active' AND n.position > c.position
+ORDER BY n.position LIMIT 1;
+
+-- name: CreateClaim :one
+INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, lease_until)
+VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => sqlc.arg(lease_secs)::float8))
+RETURNING lease_until;
+
+-- The holder's claim on a task, if it still holds it.
+-- name: GetClaim :one
+SELECT * FROM task_claims WHERE task_id = $1 AND token_id = $2;
+
+-- name: RenewClaim :one
+UPDATE task_claims SET lease_until = now() + make_interval(secs => sqlc.arg(lease_secs)::float8)
+WHERE task_id = sqlc.arg(task_id) AND token_id = sqlc.arg(token_id) AND lease_until >= now()
+RETURNING lease_until;
+
+-- name: DeleteClaim :exec
+DELETE FROM task_claims WHERE task_id = $1;
+
+-- Expired claims, oldest first; the reaper locks each project in turn.
+-- name: ExpiredClaims :many
+SELECT * FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100;
+
+-- Re-checked under the project lock: renewed meanwhile → no row.
+-- name: ExpiredClaim :one
+SELECT * FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE;
+
+-- name: ClaimTask :one
+SELECT t.id, t.number, t.title, t.description, t.priority, t.due_at, t.status_id,
+       COALESCE((SELECT ir.full_name FROM task_github l
+        JOIN project_repos pr ON pr.project_id = l.project_id AND pr.github_repo_id = l.github_repo_id
+        JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+        WHERE l.task_id = t.id), '')::text AS issue_repo,
+       COALESCE((SELECT l.issue_number FROM task_github l WHERE l.task_id = t.id), 0)::int AS issue_number
+FROM tasks t WHERE t.id = $1;
+
+-- name: ClaimBlockers :many
+SELECT b.number, b.title FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id
+WHERE d.task_id = $1 ORDER BY b.number;
+
+-- name: ProjectRepoNames :many
+SELECT ir.full_name FROM project_repos pr
+JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+WHERE pr.project_id = $1 ORDER BY ir.full_name;
+
+-- name: SetTaskNotActionable :exec
+UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1;
+
+-- name: AddAgentEvent :exec
+INSERT INTO agent_events (project_id, task_id, token_id, kind, detail) VALUES ($1, $2, $3, $4, $5);
+
+-- ---------- owner views ----------
+
+-- name: ListClaims :many
+SELECT c.task_id, c.lease_until, k.name AS agent FROM task_claims c
+JOIN agent_tokens k ON k.id = c.token_id
+WHERE c.project_id = $1;
+
+-- name: ListTaskAgentEvents :many
+SELECT e.kind, e.detail, e.created_at, COALESCE(k.name, '')::text AS agent FROM agent_events e
+LEFT JOIN agent_tokens k ON k.id = e.token_id
+WHERE e.task_id = $1 ORDER BY e.created_at DESC LIMIT 10;
+
+-- name: ProjectKeyByID :one
+SELECT key FROM projects WHERE id = $1;

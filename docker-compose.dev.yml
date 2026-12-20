@@ -95,6 +95,7 @@ services:
       target: dev
     environment:
       PORT: 8080
+      AGENT_PORT: 8082 # token-only agent API (agent-queue.md)
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       AMQP_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
@@ -150,7 +151,16 @@ services:
       - "traefik.http.middlewares.factory-auth.forwardauth.address=http://auth-gateway:8080/auth/verify"
       - "traefik.http.middlewares.factory-auth.forwardauth.authResponseHeaders=X-User-Id"
       - "traefik.http.middlewares.factory-auth.forwardauth.addAuthCookiesToResponse=sid"
+      - "traefik.http.routers.factory.service=factory"
       - "traefik.http.services.factory.loadbalancer.server.port=8080"
+      # agents (docs/architecture/agent-queue.md): bearer token, no session,
+      # so no forwardAuth; a separate port that serves only /agent/*.
+      # Longer rule → wins over the factory router above.
+      - "traefik.http.routers.factory-agent.rule=Host(`${DOMAIN}`) && PathPrefix(`/api/factory/agent/`)"
+      - "traefik.http.routers.factory-agent.entrypoints=websecure"
+      - "traefik.http.routers.factory-agent.middlewares=factory-strip"
+      - "traefik.http.routers.factory-agent.service=factory-agent"
+      - "traefik.http.services.factory-agent.loadbalancer.server.port=8082"
     depends_on:
       factory-migrate: { condition: service_completed_successfully }
       auth-gateway: { condition: service_started }

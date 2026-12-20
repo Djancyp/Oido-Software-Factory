@@ -122,6 +122,26 @@ func (e TaskPriority) Valid() bool {
 	return false
 }
 
+type AgentEvent struct {
+	ID        int64              `json:"id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	TokenID   pgtype.UUID        `json:"token_id"`
+	Kind      string             `json:"kind"`
+	Detail    json.RawMessage    `json:"detail"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type AgentToken struct {
+	ID         pgtype.UUID        `json:"id"`
+	ProjectID  pgtype.UUID        `json:"project_id"`
+	Name       string             `json:"name"`
+	Hash       []byte             `json:"hash"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
+	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+}
+
 type BoardStatus struct {
 	ID         pgtype.UUID    `json:"id"`
 	ProjectID  pgtype.UUID    `json:"project_id"`
@@ -221,6 +241,16 @@ type Task struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 	Actionable  pgtype.Bool        `json:"actionable"`
+}
+
+type TaskClaim struct {
+	TaskID     pgtype.UUID        `json:"task_id"`
+	ProjectID  pgtype.UUID        `json:"project_id"`
+	TokenID    pgtype.UUID        `json:"token_id"`
+	StatusID   pgtype.UUID        `json:"status_id"`
+	FromStatus pgtype.UUID        `json:"from_status"`
+	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+	ClaimedAt  pgtype.Timestamptz `json:"claimed_at"`
 }
 
 type TaskDependency struct {

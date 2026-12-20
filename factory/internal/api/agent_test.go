@@ -1,0 +1,239 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
+)
+
+// Agent queue against the real dev Postgres:
+// DATABASE_URL=... go test ./internal/api -run TestAgentFlow
+func TestAgentFlow(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var alice, bob string
+	for _, u := range []*string{&alice, &bob} {
+		pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(u)
+		defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", *u)
+	}
+	srv := &Server{Q: store.New(pool), DB: pool}
+	owner, agentAPI := srv.Routes(), srv.AgentRoutes()
+	do := func(user, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-User-Id", user)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		owner.ServeHTTP(rec, req)
+		return rec
+	}
+	ag := func(token, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		agentAPI.ServeHTTP(rec, req)
+		return rec
+	}
+	must := func(rec *httptest.ResponseRecorder, code int, what string, out ...any) {
+		t.Helper()
+		if rec.Code != code {
+			t.Fatalf("%s: got %d %q, want %d", what, rec.Code, rec.Body.String(), code)
+		}
+		if len(out) > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), out[0]); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+	}
+	type task struct {
+		ID, Title  string
+		Number     int
+		StatusID   string `json:"status_id"`
+		Actionable *bool
+	}
+
+	var proj struct{ ID string }
+	must(do(alice, "POST", "/projects", `{"name":"Agents"}`), 201, "project", &proj)
+	P := "/projects/" + proj.ID
+	var b struct {
+		Statuses []struct{ ID, Name string }
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
+	inProgress, review := b.Statuses[1].ID, b.Statuses[2].ID
+	var ready struct{ ID string }
+	must(do(alice, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`), 201, "ready col", &ready)
+	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"agent_ready":true}`), 200, "flag ready")
+
+	// --- tokens: owner-only, shown once, hash never listed
+	var tok, tok2 struct{ ID, Token string }
+	must(do(alice, "POST", P+"/agent-tokens", `{"name":" "}`), 400, "blank token name")
+	must(do(bob, "POST", P+"/agent-tokens", `{"name":"x"}`), 404, "token in foreign project")
+	must(do(alice, "POST", P+"/agent-tokens", `{"name":"claude-1"}`), 201, "token", &tok)
+	must(do(alice, "POST", P+"/agent-tokens", `{"name":"claude-2"}`), 201, "token 2", &tok2)
+	if !strings.HasPrefix(tok.Token, "osf_") {
+		t.Fatalf("token: %q", tok.Token)
+	}
+	list := do(alice, "GET", P+"/agent-tokens", "")
+	must(list, 200, "list tokens")
+	if strings.Contains(list.Body.String(), tok.Token) || strings.Contains(list.Body.String(), "hash") {
+		t.Fatal("token list leaks the secret")
+	}
+	must(do(bob, "GET", P+"/agent-tokens", ""), 404, "bob lists tokens")
+	must(do(bob, "DELETE", P+"/agent-tokens/"+tok.ID, ""), 404, "bob revokes")
+
+	// --- agent surface: token required, owner routes unreachable
+	must(ag("", "POST", "/agent/claim", ""), 401, "no token")
+	must(ag("osf_nope", "POST", "/agent/claim", ""), 401, "bad token")
+	must(ag(tok.Token, "GET", P+"/board", ""), 404, "owner route on agent mux")
+	req := httptest.NewRequest("POST", "/agent/claim", nil)
+	req.Header.Set("X-User-Id", alice) // a session header means nothing here
+	rec := httptest.NewRecorder()
+	agentAPI.ServeHTTP(rec, req)
+	must(rec, 401, "X-User-Id on agent mux")
+	must(ag(tok.Token, "POST", "/agent/claim", ""), 204, "nothing ready yet")
+
+	// --- 10 ready tasks; 10 agents claim at once → 10 distinct tasks in rank order
+	ids := make([]string, 10)
+	for i := range ids {
+		var x task
+		must(do(alice, "POST", P+"/tasks", fmt.Sprintf(`{"title":"t%d","status_id":"%s","priority":"normal"}`, i, ready.ID)), 201, "task", &x)
+		must(do(alice, "PATCH", P+"/tasks/"+x.ID, `{"actionable":true}`), 200, "actionable")
+		ids[i] = x.ID
+	}
+	type claimResp struct {
+		Task struct {
+			ID, Key, Source string
+		}
+		LeaseUntil string `json:"lease_until"`
+	}
+	got := make([]claimResp, 10)
+	var wg sync.WaitGroup
+	for i := range got {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := ag(tok.Token, "POST", "/agent/claim", "")
+			if r.Code != 200 {
+				t.Errorf("claim %d: %d %s", i, r.Code, r.Body.String())
+				return
+			}
+			json.Unmarshal(r.Body.Bytes(), &got[i])
+		}()
+	}
+	wg.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
+	seen := map[string]bool{}
+	for _, c := range got {
+		if seen[c.Task.ID] || c.LeaseUntil == "" || c.Task.Source != "board" {
+			t.Fatalf("claims: %+v", got)
+		}
+		seen[c.Task.ID] = true
+	}
+	rows, _ := pool.Query(ctx, "SELECT task_id::text FROM agent_events WHERE project_id = $1 AND kind = 'claim' ORDER BY id", proj.ID)
+	var order []string
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		order = append(order, id)
+	}
+	if !slices.Equal(order, ids) {
+		t.Fatalf("claim order %v, want board order %v", order, ids)
+	}
+	must(ag(tok.Token, "POST", "/agent/claim", ""), 204, "queue empty")
+	var cur task
+	must(do(alice, "GET", P+"/tasks/1", ""), 200, "claimed task", &cur)
+	if cur.StatusID != inProgress {
+		t.Fatalf("claimed task not in progress: %+v", cur)
+	}
+	var bc struct {
+		Claims map[string]struct{ Agent string }
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board claims", &bc)
+	if len(bc.Claims) != 10 || bc.Claims[ids[0]].Agent != "claude-1" {
+		t.Fatalf("board claims: %+v", bc.Claims)
+	}
+
+	// --- heartbeat: holder only
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 200, "heartbeat")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 410, "other agent's heartbeat")
+
+	// --- complete → next active column (Review); validation first
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":""}`), 400, "empty summary")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x","pr_url":"http://evil"}`), 400, "non-https pr")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x"}`), 410, "complete someone else's")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"Fixed it","branch":"osf-1","pr_url":"https://github.com/o/r/pull/1"}`), 204, "complete")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 410, "heartbeat after complete")
+	var withEvents struct {
+		StatusID string `json:"status_id"`
+		Events   []struct {
+			Kind, Agent string
+			Detail      map[string]any
+		} `json:"agent_events"`
+	}
+	must(do(alice, "GET", P+"/tasks/1", ""), 200, "completed task", &withEvents)
+	if withEvents.StatusID != review || len(withEvents.Events) != 2 || withEvents.Events[0].Kind != "complete" ||
+		withEvents.Events[0].Detail["pr_url"] != "https://github.com/o/r/pull/1" || withEvents.Events[0].Agent != "claude-1" {
+		t.Fatalf("after complete: %+v", withEvents)
+	}
+
+	// --- release → back to Ready, marked not actionable, held
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"meh"}`), 400, "bad reason")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"needs_info","note":"Which page?"}`), 204, "release")
+	must(do(alice, "GET", P+"/tasks/2", ""), 200, "released task", &cur)
+	if cur.StatusID != ready.ID || cur.Actionable == nil || *cur.Actionable {
+		t.Fatalf("after release: %+v", cur)
+	}
+	must(ag(tok.Token, "POST", "/agent/claim", ""), 204, "released task not handed out again")
+
+	// --- a person moves a claimed task → claim dropped
+	must(do(alice, "POST", P+"/tasks/"+ids[2]+"/move", `{"status_id":"`+ready.ID+`"}`), 200, "person moves claimed task")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[2]+"/heartbeat", ""), 410, "heartbeat after move")
+	must(ag(tok.Token, "POST", "/agent/claim", ""), 200, "moved-back task is claimable again")
+
+	// --- expiry: lease ran out → reaper hands it back
+	pool.Exec(ctx, "UPDATE task_claims SET lease_until = now() - interval '1 minute' WHERE task_id = $1", ids[3])
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[3]+"/heartbeat", ""), 410, "heartbeat after expiry")
+	if err := srv.ReapOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	must(do(alice, "GET", P+"/tasks/4", ""), 200, "expired task", &cur)
+	if cur.StatusID != ready.ID {
+		t.Fatalf("expired task not handed back: %+v", cur)
+	}
+
+	// --- revoke: token dead, its claims handed back by the reaper
+	must(do(alice, "DELETE", P+"/agent-tokens/"+tok.ID, ""), 204, "revoke")
+	must(do(alice, "DELETE", P+"/agent-tokens/"+tok.ID, ""), 204, "revoke again")
+	must(ag(tok.Token, "POST", "/agent/claim", ""), 401, "revoked token")
+	if err := srv.ReapOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	pool.QueryRow(ctx, "SELECT count(*) FROM task_claims WHERE project_id = $1", proj.ID).Scan(&left)
+	if left != 0 {
+		t.Fatalf("%d claims left after revoke", left)
+	}
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "second agent picks up handed-back work")
+	must(do(alice, "DELETE", P, ""), 204, "delete project cascades")
+}

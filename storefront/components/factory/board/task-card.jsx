@@ -47,7 +47,7 @@ export function TaskKey({ projectKey, number }) {
 }
 
 // Presentational card; SortableTaskCard adds drag behaviour, DragOverlay uses it bare.
-export function TaskCard({ task, github, suggestions, blocked, queue, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -131,6 +131,15 @@ export function TaskCard({ task, github, suggestions, blocked, queue, projectKey
             <span>
               {suggestions}
               <span className="sr-only"> triage suggestion{suggestions === 1 ? "" : "s"} to review</span>
+            </span>
+          </span>
+        )}
+        {claim && (
+          <span className="inline-flex items-center gap-1 font-medium text-primary">
+            <BotIcon className="size-3" aria-hidden />
+            <span>
+              <span className="sr-only">Being worked on by agent </span>
+              {claim.agent}
             </span>
           </span>
         )}

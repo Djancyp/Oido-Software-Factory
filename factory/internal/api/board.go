@@ -108,6 +108,14 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
+	claimRows, err := s.Q.ListClaims(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	claims := map[string]any{} // task id → {agent, lease_until}
+	for _, c := range claimRows {
+		claims[c.TaskID.String()] = map[string]any{"agent": c.Agent, "lease_until": c.LeaseUntil}
+	}
 	ready := map[string]any{} // task id → {rank, reasons}, tasks in agent_ready columns only
 	for _, e := range queue.Rank(facts, today()) {
 		ready[e.ID.String()] = map[string]any{"rank": e.Rank, "reasons": e.Reasons}
@@ -124,6 +132,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"github":   github, // task id → issue link
 		"deps":     orEmpty(deps),
 		"ready":    ready,
+		"claims":   claims,
 		"triage":   map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})
 }
@@ -457,9 +466,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 
 type taskJSON struct {
 	store.Task
-	TagIDs     []pgtype.UUID `json:"tag_ids"`
-	GitHub     *linkJSON     `json:"github,omitempty"`      // only in GET responses
-	BlockerIDs []pgtype.UUID `json:"blocker_ids,omitempty"` // only in GET responses
+	TagIDs     []pgtype.UUID                  `json:"tag_ids"`
+	GitHub     *linkJSON                      `json:"github,omitempty"`       // only in GET responses
+	BlockerIDs []pgtype.UUID                  `json:"blocker_ids,omitempty"`  // only in GET responses
+	Agent      []store.ListTaskAgentEventsRow `json:"agent_events,omitempty"` // only in GET responses, newest first
 }
 
 // getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
@@ -492,7 +502,11 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers)})
+	events, err := s.Q.ListTaskAgentEvents(ctx, t.ID)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events})
 }
 
 // updateTask: partial; absent fields kept, null clears.

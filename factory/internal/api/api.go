@@ -44,6 +44,7 @@ func (s *Server) Routes() http.Handler {
 	s.boardRoutes(mux)
 	s.syncRoutes(mux)
 	s.triageRoutes(mux)
+	s.agentOwnerRoutes(mux)
 	// forwardAuth always checks with GET, so cross-origin writes are
 	// rejected here, not by the gateway.
 	return http.NewCrossOriginProtection().Handler(mux)

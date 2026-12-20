@@ -60,8 +60,10 @@ func run() error {
 		go tri.Run(ctx)
 	}
 
+	apiSrv := &api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri}
+	go apiSrv.ReapClaims(ctx)
 	mux := http.NewServeMux()
-	mux.Handle("/", (&api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri}).Routes())
+	mux.Handle("/", apiSrv.Routes())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := pool.Ping(r.Context()); err != nil {
 			http.Error(w, "db down", http.StatusServiceUnavailable)
@@ -71,11 +73,19 @@ func run() error {
 	})
 
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	// Agents (bearer tokens) on their own listener: only /agent/* is served
+	// there, so a token or a spoofed X-User-Id can't reach owner routes.
+	agentAddr := ":" + envOr("AGENT_PORT", "8082")
+	agentSrv := &http.Server{Addr: agentAddr, Handler: apiSrv.AgentRoutes(), ReadHeaderTimeout: 5 * time.Second}
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() {
 		slog.Info("factory listening", "addr", addr)
 		errCh <- srv.ListenAndServe()
+	}()
+	go func() {
+		slog.Info("agent API listening", "addr", agentAddr)
+		errCh <- agentSrv.ListenAndServe()
 	}()
 
 	select {
@@ -89,7 +99,7 @@ func run() error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	return errors.Join(srv.Shutdown(shutdownCtx), agentSrv.Shutdown(shutdownCtx))
 }
 
 func envOr(key, def string) string {

@@ -251,6 +251,8 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
           </FieldDescription>
         </Field>
 
+        {task.agent_events?.length > 0 && <AgentActivity events={task.agent_events} />}
+
         <DependencySection
           task={task}
           projectKey={projectKey}
@@ -419,6 +421,46 @@ function TagPicker({ tags, selected, onToggle, onCreate }) {
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+const AGENT_EVENT = {
+  claim: "took the task",
+  complete: "finished",
+  release: "handed it back",
+  expire: "stopped responding; task handed back",
+};
+const RELEASE_REASON = { needs_info: "needs more information", blocked: "blocked", failed: "couldn't finish" };
+
+// What agents did with this task, newest first (claims, hand-backs, results).
+function AgentActivity({ events }) {
+  return (
+    <Field>
+      <FieldLabel id="agent-activity-label">Agent activity</FieldLabel>
+      <ul className="flex flex-col gap-2 text-sm" aria-labelledby="agent-activity-label">
+        {events.map((e, i) => (
+          <li key={i} className="flex flex-col gap-0.5">
+            <span>
+              <span className="font-medium">{e.agent || "A revoked agent"}</span> {AGENT_EVENT[e.kind] ?? e.kind}
+              {e.kind === "release" && e.detail?.reason && `: ${RELEASE_REASON[e.detail.reason] ?? e.detail.reason}`}
+              <span className="text-muted-foreground">
+                {" "}
+                · {new Date(e.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+              </span>
+            </span>
+            {(e.detail?.summary || e.detail?.note) && (
+              <span className="whitespace-pre-wrap text-muted-foreground">{e.detail.summary || e.detail.note}</span>
+            )}
+            {e.detail?.pr_url && (
+              <a href={e.detail.pr_url} target="_blank" rel="noreferrer noopener" className="w-fit text-primary underline-offset-4 hover:underline">
+                {e.detail.pr_url}
+              </a>
+            )}
+            {e.detail?.branch && <span className="font-mono text-xs text-muted-foreground">{e.detail.branch}</span>}
+          </li>
+        ))}
+      </ul>
+    </Field>
   );
 }
 

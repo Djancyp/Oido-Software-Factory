@@ -7,9 +7,466 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const addAgentEvent = `-- name: AddAgentEvent :exec
+INSERT INTO agent_events (project_id, task_id, token_id, kind, detail) VALUES ($1, $2, $3, $4, $5)
+`
+
+type AddAgentEventParams struct {
+	ProjectID pgtype.UUID     `json:"project_id"`
+	TaskID    pgtype.UUID     `json:"task_id"`
+	TokenID   pgtype.UUID     `json:"token_id"`
+	Kind      string          `json:"kind"`
+	Detail    json.RawMessage `json:"detail"`
+}
+
+func (q *Queries) AddAgentEvent(ctx context.Context, arg AddAgentEventParams) error {
+	_, err := q.db.Exec(ctx, addAgentEvent,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.TokenID,
+		arg.Kind,
+		arg.Detail,
+	)
+	return err
+}
+
+const agentTokenByHash = `-- name: AgentTokenByHash :one
+
+UPDATE agent_tokens SET last_used_at = now()
+WHERE hash = $1 AND revoked_at IS NULL
+RETURNING id, project_id, name
+`
+
+type AgentTokenByHashRow struct {
+	ID        pgtype.UUID `json:"id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+	Name      string      `json:"name"`
+}
+
+// ---------- agent side (token) ----------
+func (q *Queries) AgentTokenByHash(ctx context.Context, hash []byte) (AgentTokenByHashRow, error) {
+	row := q.db.QueryRow(ctx, agentTokenByHash, hash)
+	var i AgentTokenByHashRow
+	err := row.Scan(&i.ID, &i.ProjectID, &i.Name)
+	return i, err
+}
+
+const claimBlockers = `-- name: ClaimBlockers :many
+SELECT b.number, b.title FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id
+WHERE d.task_id = $1 ORDER BY b.number
+`
+
+type ClaimBlockersRow struct {
+	Number int32  `json:"number"`
+	Title  string `json:"title"`
+}
+
+func (q *Queries) ClaimBlockers(ctx context.Context, taskID pgtype.UUID) ([]ClaimBlockersRow, error) {
+	rows, err := q.db.Query(ctx, claimBlockers, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClaimBlockersRow
+	for rows.Next() {
+		var i ClaimBlockersRow
+		if err := rows.Scan(&i.Number, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimTask = `-- name: ClaimTask :one
+SELECT t.id, t.number, t.title, t.description, t.priority, t.due_at, t.status_id,
+       COALESCE((SELECT ir.full_name FROM task_github l
+        JOIN project_repos pr ON pr.project_id = l.project_id AND pr.github_repo_id = l.github_repo_id
+        JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+        WHERE l.task_id = t.id), '')::text AS issue_repo,
+       COALESCE((SELECT l.issue_number FROM task_github l WHERE l.task_id = t.id), 0)::int AS issue_number
+FROM tasks t WHERE t.id = $1
+`
+
+type ClaimTaskRow struct {
+	ID          pgtype.UUID  `json:"id"`
+	Number      int32        `json:"number"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"`
+	Priority    TaskPriority `json:"priority"`
+	DueAt       pgtype.Date  `json:"due_at"`
+	StatusID    pgtype.UUID  `json:"status_id"`
+	IssueRepo   string       `json:"issue_repo"`
+	IssueNumber int32        `json:"issue_number"`
+}
+
+func (q *Queries) ClaimTask(ctx context.Context, id pgtype.UUID) (ClaimTaskRow, error) {
+	row := q.db.QueryRow(ctx, claimTask, id)
+	var i ClaimTaskRow
+	err := row.Scan(
+		&i.ID,
+		&i.Number,
+		&i.Title,
+		&i.Description,
+		&i.Priority,
+		&i.DueAt,
+		&i.StatusID,
+		&i.IssueRepo,
+		&i.IssueNumber,
+	)
+	return i, err
+}
+
+const createAgentToken = `-- name: CreateAgentToken :one
+
+INSERT INTO agent_tokens (project_id, name, hash)
+SELECT p.id, $1, $2 FROM projects p
+WHERE p.id = $3 AND p.owner_id = $4
+RETURNING id, name, created_at
+`
+
+type CreateAgentTokenParams struct {
+	Name      string      `json:"name"`
+	Hash      []byte      `json:"hash"`
+	ProjectID pgtype.UUID `json:"project_id"`
+	OwnerID   pgtype.UUID `json:"owner_id"`
+}
+
+type CreateAgentTokenRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	Name      string             `json:"name"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// ---------- tokens (owner, session) ----------
+func (q *Queries) CreateAgentToken(ctx context.Context, arg CreateAgentTokenParams) (CreateAgentTokenRow, error) {
+	row := q.db.QueryRow(ctx, createAgentToken,
+		arg.Name,
+		arg.Hash,
+		arg.ProjectID,
+		arg.OwnerID,
+	)
+	var i CreateAgentTokenRow
+	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	return i, err
+}
+
+const createClaim = `-- name: CreateClaim :one
+INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, lease_until)
+VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6::float8))
+RETURNING lease_until
+`
+
+type CreateClaimParams struct {
+	TaskID     pgtype.UUID `json:"task_id"`
+	ProjectID  pgtype.UUID `json:"project_id"`
+	TokenID    pgtype.UUID `json:"token_id"`
+	StatusID   pgtype.UUID `json:"status_id"`
+	FromStatus pgtype.UUID `json:"from_status"`
+	LeaseSecs  float64     `json:"lease_secs"`
+}
+
+func (q *Queries) CreateClaim(ctx context.Context, arg CreateClaimParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, createClaim,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.TokenID,
+		arg.StatusID,
+		arg.FromStatus,
+		arg.LeaseSecs,
+	)
+	var lease_until pgtype.Timestamptz
+	err := row.Scan(&lease_until)
+	return lease_until, err
+}
+
+const deleteClaim = `-- name: DeleteClaim :exec
+DELETE FROM task_claims WHERE task_id = $1
+`
+
+func (q *Queries) DeleteClaim(ctx context.Context, taskID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteClaim, taskID)
+	return err
+}
+
+const expireTokenClaims = `-- name: ExpireTokenClaims :exec
+UPDATE task_claims SET lease_until = now() WHERE token_id = $1
+`
+
+// A revoked token's claims expire now, so the reaper hands their tasks back.
+func (q *Queries) ExpireTokenClaims(ctx context.Context, tokenID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, expireTokenClaims, tokenID)
+	return err
+}
+
+const expiredClaim = `-- name: ExpiredClaim :one
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE
+`
+
+// Re-checked under the project lock: renewed meanwhile → no row.
+func (q *Queries) ExpiredClaim(ctx context.Context, taskID pgtype.UUID) (TaskClaim, error) {
+	row := q.db.QueryRow(ctx, expiredClaim, taskID)
+	var i TaskClaim
+	err := row.Scan(
+		&i.TaskID,
+		&i.ProjectID,
+		&i.TokenID,
+		&i.StatusID,
+		&i.FromStatus,
+		&i.LeaseUntil,
+		&i.ClaimedAt,
+	)
+	return i, err
+}
+
+const expiredClaims = `-- name: ExpiredClaims :many
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100
+`
+
+// Expired claims, oldest first; the reaper locks each project in turn.
+func (q *Queries) ExpiredClaims(ctx context.Context) ([]TaskClaim, error) {
+	rows, err := q.db.Query(ctx, expiredClaims)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskClaim
+	for rows.Next() {
+		var i TaskClaim
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.ProjectID,
+			&i.TokenID,
+			&i.StatusID,
+			&i.FromStatus,
+			&i.LeaseUntil,
+			&i.ClaimedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const firstActiveStatus = `-- name: FirstActiveStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'active' ORDER BY position LIMIT 1
+`
+
+// First 'active' column: where a claimed task goes.
+func (q *Queries) FirstActiveStatus(ctx context.Context, projectID pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, firstActiveStatus, projectID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const getClaim = `-- name: GetClaim :one
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at FROM task_claims WHERE task_id = $1 AND token_id = $2
+`
+
+type GetClaimParams struct {
+	TaskID  pgtype.UUID `json:"task_id"`
+	TokenID pgtype.UUID `json:"token_id"`
+}
+
+// The holder's claim on a task, if it still holds it.
+func (q *Queries) GetClaim(ctx context.Context, arg GetClaimParams) (TaskClaim, error) {
+	row := q.db.QueryRow(ctx, getClaim, arg.TaskID, arg.TokenID)
+	var i TaskClaim
+	err := row.Scan(
+		&i.TaskID,
+		&i.ProjectID,
+		&i.TokenID,
+		&i.StatusID,
+		&i.FromStatus,
+		&i.LeaseUntil,
+		&i.ClaimedAt,
+	)
+	return i, err
+}
+
+const listAgentTokens = `-- name: ListAgentTokens :many
+SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at FROM agent_tokens k
+JOIN projects p ON p.id = k.project_id
+WHERE k.project_id = $1 AND p.owner_id = $2
+ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC
+`
+
+type ListAgentTokensParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	OwnerID   pgtype.UUID `json:"owner_id"`
+}
+
+type ListAgentTokensRow struct {
+	ID         pgtype.UUID        `json:"id"`
+	Name       string             `json:"name"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
+	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+}
+
+func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams) ([]ListAgentTokensRow, error) {
+	rows, err := q.db.Query(ctx, listAgentTokens, arg.ProjectID, arg.OwnerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAgentTokensRow
+	for rows.Next() {
+		var i ListAgentTokensRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClaims = `-- name: ListClaims :many
+
+SELECT c.task_id, c.lease_until, k.name AS agent FROM task_claims c
+JOIN agent_tokens k ON k.id = c.token_id
+WHERE c.project_id = $1
+`
+
+type ListClaimsRow struct {
+	TaskID     pgtype.UUID        `json:"task_id"`
+	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+	Agent      string             `json:"agent"`
+}
+
+// ---------- owner views ----------
+func (q *Queries) ListClaims(ctx context.Context, projectID pgtype.UUID) ([]ListClaimsRow, error) {
+	rows, err := q.db.Query(ctx, listClaims, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListClaimsRow
+	for rows.Next() {
+		var i ListClaimsRow
+		if err := rows.Scan(&i.TaskID, &i.LeaseUntil, &i.Agent); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTaskAgentEvents = `-- name: ListTaskAgentEvents :many
+SELECT e.kind, e.detail, e.created_at, COALESCE(k.name, '')::text AS agent FROM agent_events e
+LEFT JOIN agent_tokens k ON k.id = e.token_id
+WHERE e.task_id = $1 ORDER BY e.created_at DESC LIMIT 10
+`
+
+type ListTaskAgentEventsRow struct {
+	Kind      string             `json:"kind"`
+	Detail    json.RawMessage    `json:"detail"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Agent     string             `json:"agent"`
+}
+
+func (q *Queries) ListTaskAgentEvents(ctx context.Context, taskID pgtype.UUID) ([]ListTaskAgentEventsRow, error) {
+	rows, err := q.db.Query(ctx, listTaskAgentEvents, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTaskAgentEventsRow
+	for rows.Next() {
+		var i ListTaskAgentEventsRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.Detail,
+			&i.CreatedAt,
+			&i.Agent,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nextActiveStatus = `-- name: NextActiveStatus :one
+SELECT n.id FROM board_statuses n
+JOIN board_statuses c ON c.id = $1 AND c.project_id = n.project_id
+WHERE n.category = 'active' AND n.position > c.position
+ORDER BY n.position LIMIT 1
+`
+
+// Next 'active' column after the given one: where a completed task goes
+// (In progress → Review). No row = it stays where it is.
+func (q *Queries) NextActiveStatus(ctx context.Context, statusID pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, nextActiveStatus, statusID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const projectKeyByID = `-- name: ProjectKeyByID :one
+SELECT key FROM projects WHERE id = $1
+`
+
+func (q *Queries) ProjectKeyByID(ctx context.Context, id pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, projectKeyByID, id)
+	var key string
+	err := row.Scan(&key)
+	return key, err
+}
+
+const projectRepoNames = `-- name: ProjectRepoNames :many
+SELECT ir.full_name FROM project_repos pr
+JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+WHERE pr.project_id = $1 ORDER BY ir.full_name
+`
+
+func (q *Queries) ProjectRepoNames(ctx context.Context, projectID pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, projectRepoNames, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var full_name string
+		if err := rows.Scan(&full_name); err != nil {
+			return nil, err
+		}
+		items = append(items, full_name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const queueFacts = `-- name: QueueFacts :many
 
@@ -31,6 +488,7 @@ FROM tasks t
 JOIN board_statuses s ON s.id = t.status_id
 LEFT JOIN LATERAL (SELECT suggested FROM triage_runs WHERE task_id = t.id ORDER BY created_at DESC LIMIT 1) r ON true
 WHERE t.project_id = $1 AND s.agent_ready AND t.archived_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id)
 `
 
 type QueueFactsRow struct {
@@ -82,4 +540,52 @@ func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]Queu
 		return nil, err
 	}
 	return items, nil
+}
+
+const renewClaim = `-- name: RenewClaim :one
+UPDATE task_claims SET lease_until = now() + make_interval(secs => $1::float8)
+WHERE task_id = $2 AND token_id = $3 AND lease_until >= now()
+RETURNING lease_until
+`
+
+type RenewClaimParams struct {
+	LeaseSecs float64     `json:"lease_secs"`
+	TaskID    pgtype.UUID `json:"task_id"`
+	TokenID   pgtype.UUID `json:"token_id"`
+}
+
+func (q *Queries) RenewClaim(ctx context.Context, arg RenewClaimParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, renewClaim, arg.LeaseSecs, arg.TaskID, arg.TokenID)
+	var lease_until pgtype.Timestamptz
+	err := row.Scan(&lease_until)
+	return lease_until, err
+}
+
+const revokeAgentToken = `-- name: RevokeAgentToken :execrows
+UPDATE agent_tokens k SET revoked_at = COALESCE(k.revoked_at, now())
+FROM projects p
+WHERE k.project_id = p.id AND k.id = $1 AND p.id = $2 AND p.owner_id = $3
+`
+
+type RevokeAgentTokenParams struct {
+	ID        pgtype.UUID `json:"id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+	OwnerID   pgtype.UUID `json:"owner_id"`
+}
+
+func (q *Queries) RevokeAgentToken(ctx context.Context, arg RevokeAgentTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeAgentToken, arg.ID, arg.ProjectID, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setTaskNotActionable = `-- name: SetTaskNotActionable :exec
+UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1
+`
+
+func (q *Queries) SetTaskNotActionable(ctx context.Context, id pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, setTaskNotActionable, id)
+	return err
 }

@@ -223,6 +223,7 @@ export function Board({ board, openTask, syncedRepos = [] }) {
     suggestions: board.triage?.tasks?.[t.id],
     blocked: deps[t.id]?.open ?? 0,
     queue: board.ready?.[t.id],
+    claim: board.claims?.[t.id],
     projectKey: view.project.key,
     tags,
     statuses: view.statuses,
