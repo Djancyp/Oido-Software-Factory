@@ -125,7 +125,7 @@ export function dependencyIndex(deps, tasks) {
   return idx;
 }
 
-// ---- agent queue (board.ready = {task id: {rank, reasons}}, agent_ready columns only)
+// ---- agent queue (board.ready = {task id: {role, rank, reasons}}, agent columns only)
 
 export const HOLD_REASONS = {
   blocked: "blocked",

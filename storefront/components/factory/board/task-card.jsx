@@ -164,7 +164,8 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
           <span className="inline-flex items-center gap-1 font-medium text-primary">
             <BotIcon className="size-3" aria-hidden />
             <span>
-              <span className="sr-only">Agent queue position </span>#{queue.rank}
+              <span className="sr-only">{queue.role === "refine" ? "Refine" : "Agent"} queue position </span>
+              {queue.role === "refine" ? "Refine " : ""}#{queue.rank}
             </span>
           </span>
         )}

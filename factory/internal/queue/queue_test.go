@@ -15,7 +15,7 @@ func TestRank(t *testing.T) {
 	yes := pgtype.Bool{Bool: true, Valid: true}
 	day := func(d int) pgtype.Date { return pgtype.Date{Time: today.AddDate(0, 0, d), Valid: true} }
 	f := func(title string, p store.TaskPriority, pos string, mod func(*store.QueueFactsRow)) store.QueueFactsRow {
-		r := store.QueueFactsRow{Title: title, Priority: p, Actionable: yes, StatusPosition: "a1", Position: pos}
+		r := store.QueueFactsRow{Title: title, Priority: p, Actionable: yes, StatusPosition: "a1", Position: pos, Role: store.AgentRoleCode}
 		if mod != nil {
 			mod(&r)
 		}
@@ -62,5 +62,24 @@ func TestRank(t *testing.T) {
 	}
 	if r := got[6].Reasons; !slices.Equal(r, []string{Blocked}) {
 		t.Errorf("blocked reasons: %v", r)
+	}
+}
+
+// Refine columns: only open suggestions hold a task back, and ranks count
+// separately from code columns.
+func TestRankRefine(t *testing.T) {
+	refine := func(title, pos string, sugg int32) store.QueueFactsRow {
+		return store.QueueFactsRow{Title: title, Priority: store.TaskPriorityNone, Role: store.AgentRoleRefine,
+			StatusPosition: "a0", Position: pos, OpenSuggestions: sugg, OpenBlockers: 1}
+	}
+	code := store.QueueFactsRow{Title: "code", Priority: store.TaskPriorityHigh, Role: store.AgentRoleCode,
+		Actionable: pgtype.Bool{Bool: true, Valid: true}, StatusPosition: "a1", Position: "a1"}
+	got := Rank([]store.QueueFactsRow{refine("vague", "a1", 0), refine("sugg", "a2", 1), code, refine("vague2", "a3", 0)}, time.Now())
+	ranks := map[string]int{}
+	for _, e := range got {
+		ranks[e.Title] = e.Rank
+	}
+	if ranks["vague"] != 1 || ranks["vague2"] != 2 || ranks["code"] != 1 || ranks["sugg"] != 0 {
+		t.Fatalf("ranks: %v", ranks)
 	}
 }

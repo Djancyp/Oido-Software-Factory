@@ -81,7 +81,7 @@ func TestAgentFlow(t *testing.T) {
 	inProgress, review := b.Statuses[1].ID, b.Statuses[2].ID
 	var ready struct{ ID string }
 	must(do(alice, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`), 201, "ready col", &ready)
-	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"agent_ready":true}`), 200, "flag ready")
+	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"agent_role":"code"}`), 200, "flag ready")
 
 	// --- tokens: owner-only, shown once, hash never listed
 	var tok, tok2 struct{ ID, Token string }
@@ -265,5 +265,48 @@ func TestAgentFlow(t *testing.T) {
 	pool.Exec(ctx, `INSERT INTO agent_events (project_id, task_id, token_id, kind, detail)
 		SELECT $1, $2, $3, 'file', '{}' FROM generate_series(1, $4)`, proj.ID, filed.ID, tok2.ID, maxFiledPerDay-1)
 	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"one too many"}`), 429, "daily cap")
+
+	// --- refine role: vague ticket → refiner → code column, actionable, spec in the code claim
+	must(ag(tok2.Token, "POST", "/agent/claim?role=review", ""), 400, "bad role")
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 204, "no refine column yet")
+	var refineCol struct{ ID string }
+	must(do(alice, "POST", P+"/statuses", `{"name":"Refine","category":"todo"}`), 201, "refine col", &refineCol)
+	must(do(alice, "PATCH", P+"/statuses/"+refineCol.ID, `{"agent_role":"refine"}`), 200, "flag refine")
+	var vague, vague2 task
+	must(do(alice, "POST", P+"/tasks", `{"title":"Slow","status_id":"`+refineCol.ID+`"}`), 201, "vague", &vague)
+	must(do(alice, "POST", P+"/tasks", `{"title":"Ugly","status_id":"`+refineCol.ID+`"}`), 201, "vague2", &vague2)
+	var rc claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 200, "refine claim", &rc)
+	if rc.Task.ID != vague.ID {
+		t.Fatalf("refine claim got %s, want the unprioritised, unjudged %s", rc.Task.ID, vague.ID)
+	}
+	must(do(alice, "GET", P+"/tasks/"+rc.Task.Key, ""), 200, "refining task", &cur)
+	if cur.StatusID != refineCol.ID {
+		t.Fatal("a refine claim moved the task")
+	}
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"Spec: cache the board query. Done when p95 < 200ms."}`), 204, "refine done")
+	must(do(alice, "GET", P+"/tasks/"+rc.Task.Key, ""), 200, "refined task", &cur)
+	if cur.StatusID != ready.ID || cur.Actionable == nil || !*cur.Actionable {
+		t.Fatalf("refined task: %+v, want actionable in the code column", cur)
+	}
+	// released by a refiner → parked in the first plain todo column, not re-handed out
+	var rc2 claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 200, "refine claim 2", &rc2)
+	must(ag(tok2.Token, "POST", "/agent/claims/"+vague2.ID+"/release", `{"reason":"needs_info","note":"which page?"}`), 204, "refine release")
+	must(do(alice, "GET", P+"/tasks/"+rc2.Task.Key, ""), 200, "released refine", &cur)
+	if cur.StatusID != b.Statuses[0].ID {
+		t.Fatalf("refine release went to %s, want the plain To do column", cur.StatusID)
+	}
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 204, "refine queue empty")
+	// a code claim needs a priority; then it carries the refinement
+	must(do(alice, "PATCH", P+"/tasks/"+vague.ID, `{"priority":"urgent"}`), 200, "prioritise")
+	var cc struct {
+		claimResp
+		Role, Refinement string
+	}
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "code claim", &cc)
+	if cc.Task.ID != vague.ID || cc.Role != "code" || !strings.HasPrefix(cc.Refinement, "Spec: cache") {
+		t.Fatalf("code claim: %+v", cc)
+	}
 	must(do(alice, "DELETE", P, ""), 204, "delete project cascades")
 }

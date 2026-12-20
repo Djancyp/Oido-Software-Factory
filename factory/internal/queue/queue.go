@@ -29,9 +29,17 @@ type Entry struct {
 	Reasons []string `json:"reasons"`
 }
 
-// Gate lists why t can't be handed out; empty = ready.
+// Gate lists why t can't be handed out; empty = ready. Refine columns feed
+// refining agents, which make a ticket actionable and find its blockers, so
+// they only wait for a person to review triage's suggestions.
 func Gate(t store.QueueFactsRow) []string {
 	r := []string{}
+	if t.Role == store.AgentRoleRefine {
+		if t.OpenSuggestions > 0 {
+			r = append(r, Suggestions)
+		}
+		return r
+	}
 	if t.OpenBlockers > 0 {
 		r = append(r, Blocked)
 	}
@@ -51,7 +59,7 @@ func Gate(t store.QueueFactsRow) []string {
 }
 
 // Rank returns ready tasks first, best first, then held-back ones by board
-// order. Order: priority, due within DueSoon (earliest first), how many open
+// order. Ranks count per role: each role has its own rank 1. Order: priority, due within DueSoon (earliest first), how many open
 // tasks it unblocks, column position, card position. Card position last
 // means dragging a card up is the human override.
 func Rank(facts []store.QueueFactsRow, today time.Time) []Entry {
@@ -92,11 +100,12 @@ func Rank(facts []store.QueueFactsRow, today time.Time) []Entry {
 		}
 		return strings.Compare(a.Position, b.Position)
 	})
+	next := map[store.AgentRole]int{}
 	for i := range out {
-		if len(out[i].Reasons) > 0 {
-			break
+		if len(out[i].Reasons) == 0 {
+			next[out[i].Role]++
+			out[i].Rank = next[out[i].Role]
 		}
-		out[i].Rank = i + 1
 	}
 	return out
 }

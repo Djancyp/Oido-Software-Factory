@@ -176,8 +176,8 @@ func (q *Queries) CreateAgentToken(ctx context.Context, arg CreateAgentTokenPara
 }
 
 const createClaim = `-- name: CreateClaim :one
-INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, lease_until)
-VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6::float8))
+INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, role, lease_until)
+VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7::float8))
 RETURNING lease_until
 `
 
@@ -187,6 +187,7 @@ type CreateClaimParams struct {
 	TokenID    pgtype.UUID `json:"token_id"`
 	StatusID   pgtype.UUID `json:"status_id"`
 	FromStatus pgtype.UUID `json:"from_status"`
+	Role       AgentRole   `json:"role"`
 	LeaseSecs  float64     `json:"lease_secs"`
 }
 
@@ -197,6 +198,7 @@ func (q *Queries) CreateClaim(ctx context.Context, arg CreateClaimParams) (pgtyp
 		arg.TokenID,
 		arg.StatusID,
 		arg.FromStatus,
+		arg.Role,
 		arg.LeaseSecs,
 	)
 	var lease_until pgtype.Timestamptz
@@ -224,7 +226,7 @@ func (q *Queries) ExpireTokenClaims(ctx context.Context, tokenID pgtype.UUID) er
 }
 
 const expiredClaim = `-- name: ExpiredClaim :one
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE
 `
 
 // Re-checked under the project lock: renewed meanwhile → no row.
@@ -239,12 +241,13 @@ func (q *Queries) ExpiredClaim(ctx context.Context, taskID pgtype.UUID) (TaskCla
 		&i.FromStatus,
 		&i.LeaseUntil,
 		&i.ClaimedAt,
+		&i.Role,
 	)
 	return i, err
 }
 
 const expiredClaims = `-- name: ExpiredClaims :many
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100
 `
 
 // Expired claims, oldest first; the reaper locks each project in turn.
@@ -265,6 +268,7 @@ func (q *Queries) ExpiredClaims(ctx context.Context) ([]TaskClaim, error) {
 			&i.FromStatus,
 			&i.LeaseUntil,
 			&i.ClaimedAt,
+			&i.Role,
 		); err != nil {
 			return nil, err
 		}
@@ -288,8 +292,37 @@ func (q *Queries) FirstActiveStatus(ctx context.Context, projectID pgtype.UUID) 
 	return id, err
 }
 
+const firstPlainTodoStatus = `-- name: FirstPlainTodoStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'todo' AND agent_role IS NULL ORDER BY position LIMIT 1
+`
+
+// First todo column no agent takes from: where a refiner hands a task back.
+func (q *Queries) FirstPlainTodoStatus(ctx context.Context, projectID pgtype.UUID) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, firstPlainTodoStatus, projectID)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const firstRoleStatus = `-- name: FirstRoleStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND agent_role = $2 ORDER BY position LIMIT 1
+`
+
+type FirstRoleStatusParams struct {
+	ProjectID pgtype.UUID   `json:"project_id"`
+	AgentRole NullAgentRole `json:"agent_role"`
+}
+
+// First column feeding coding agents: where a refined task goes.
+func (q *Queries) FirstRoleStatus(ctx context.Context, arg FirstRoleStatusParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, firstRoleStatus, arg.ProjectID, arg.AgentRole)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getClaim = `-- name: GetClaim :one
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at FROM task_claims WHERE task_id = $1 AND token_id = $2
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role FROM task_claims WHERE task_id = $1 AND token_id = $2
 `
 
 type GetClaimParams struct {
@@ -309,8 +342,25 @@ func (q *Queries) GetClaim(ctx context.Context, arg GetClaimParams) (TaskClaim, 
 		&i.FromStatus,
 		&i.LeaseUntil,
 		&i.ClaimedAt,
+		&i.Role,
 	)
 	return i, err
+}
+
+const latestRefinement = `-- name: LatestRefinement :one
+SELECT COALESCE((SELECT detail->>'summary' FROM agent_events
+  WHERE task_id = $1 AND kind = 'complete' AND detail->>'role' = 'refine'
+  ORDER BY created_at DESC LIMIT 1), '')::text AS summary
+`
+
+// The latest refinement handed back for a task (” = never refined). Kept
+// in agent_events, not the description: a description edit on a linked task
+// would rewrite the GitHub issue.
+func (q *Queries) LatestRefinement(ctx context.Context, taskID pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, latestRefinement, taskID)
+	var summary string
+	err := row.Scan(&summary)
+	return summary, err
 }
 
 const listAgentTokens = `-- name: ListAgentTokens :many
@@ -371,7 +421,7 @@ func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams
 
 const listClaims = `-- name: ListClaims :many
 
-SELECT c.task_id, c.lease_until, k.name AS agent, u.name AS user_name FROM task_claims c
+SELECT c.task_id, c.lease_until, c.role, k.name AS agent, u.name AS user_name FROM task_claims c
 JOIN agent_tokens k ON k.id = c.token_id
 JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1
@@ -380,6 +430,7 @@ WHERE c.project_id = $1
 type ListClaimsRow struct {
 	TaskID     pgtype.UUID        `json:"task_id"`
 	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+	Role       AgentRole          `json:"role"`
 	Agent      string             `json:"agent"`
 	UserName   string             `json:"user_name"`
 }
@@ -397,6 +448,7 @@ func (q *Queries) ListClaims(ctx context.Context, projectID pgtype.UUID) ([]List
 		if err := rows.Scan(
 			&i.TaskID,
 			&i.LeaseUntil,
+			&i.Role,
 			&i.Agent,
 			&i.UserName,
 		); err != nil {
@@ -524,7 +576,7 @@ WITH RECURSIVE down AS (
     UNION
     SELECT down.root, d.task_id FROM down JOIN task_dependencies d ON d.blocker_id = down.task_id
 )
-SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable,
+SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role::agent_role AS role,
        s.position AS status_position, t.position,
        (SELECT count(*) FROM task_dependencies d
           JOIN tasks b ON b.id = d.blocker_id
@@ -536,7 +588,7 @@ SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable,
 FROM tasks t
 JOIN board_statuses s ON s.id = t.status_id
 LEFT JOIN LATERAL (SELECT suggested FROM triage_runs WHERE task_id = t.id ORDER BY created_at DESC LIMIT 1) r ON true
-WHERE t.project_id = $1 AND s.agent_ready AND t.archived_at IS NULL
+WHERE t.project_id = $1 AND s.agent_role IS NOT NULL AND t.archived_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id)
 `
 
@@ -547,6 +599,7 @@ type QueueFactsRow struct {
 	Priority        TaskPriority `json:"priority"`
 	DueAt           pgtype.Date  `json:"due_at"`
 	Actionable      pgtype.Bool  `json:"actionable"`
+	Role            AgentRole    `json:"role"`
 	StatusPosition  string       `json:"status_position"`
 	Position        string       `json:"position"`
 	OpenBlockers    int32        `json:"open_blockers"`
@@ -557,7 +610,7 @@ type QueueFactsRow struct {
 // Agent work queue (docs/architecture/agent-queue.md). Facts only; the gate
 // and rank live in internal/queue (one place, table-tested). Callers do the
 // owner check (session) or token check (agents) first.
-// Every open task in an agent_ready column, with what the gate needs.
+// Every open task in a column with an agent role, with what the gate needs.
 // unblocks: open tasks that (transitively) wait on this one.
 func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]QueueFactsRow, error) {
 	rows, err := q.db.Query(ctx, queueFacts, projectID)
@@ -575,6 +628,7 @@ func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]Queu
 			&i.Priority,
 			&i.DueAt,
 			&i.Actionable,
+			&i.Role,
 			&i.StatusPosition,
 			&i.Position,
 			&i.OpenBlockers,

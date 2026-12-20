@@ -12,6 +12,57 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AgentRole string
+
+const (
+	AgentRoleRefine AgentRole = "refine"
+	AgentRoleCode   AgentRole = "code"
+)
+
+func (e *AgentRole) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AgentRole(s)
+	case string:
+		*e = AgentRole(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AgentRole: %T", src)
+	}
+	return nil
+}
+
+type NullAgentRole struct {
+	AgentRole AgentRole `json:"agent_role"`
+	Valid     bool      `json:"valid"` // Valid is true if AgentRole is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAgentRole) Scan(value interface{}) error {
+	if value == nil {
+		ns.AgentRole, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AgentRole.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAgentRole) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AgentRole), nil
+}
+
+func (e AgentRole) Valid() bool {
+	switch e {
+	case AgentRoleRefine,
+		AgentRoleCode:
+		return true
+	}
+	return false
+}
+
 type StatusCategory string
 
 const (
@@ -152,7 +203,7 @@ type BoardStatus struct {
 	WipLimit   pgtype.Int4    `json:"wip_limit"`
 	Position   string         `json:"position"`
 	TriageHint pgtype.Text    `json:"triage_hint"`
-	AgentReady bool           `json:"agent_ready"`
+	AgentRole  NullAgentRole  `json:"agent_role"`
 }
 
 type GithubInstallation struct {
@@ -258,6 +309,7 @@ type TaskClaim struct {
 	FromStatus pgtype.UUID        `json:"from_status"`
 	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
 	ClaimedAt  pgtype.Timestamptz `json:"claimed_at"`
+	Role       AgentRole          `json:"role"`
 }
 
 type TaskDependency struct {

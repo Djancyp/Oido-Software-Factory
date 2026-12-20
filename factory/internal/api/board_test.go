@@ -302,12 +302,13 @@ func TestBoardFlow(t *testing.T) {
 	must(do(alice, "DELETE", D(t1, t2), ""), 204, "remove blocker")
 	must(do(alice, "DELETE", D(t1, t2), ""), 404, "remove blocker again")
 
-	// --- ready gate: agent_ready only on todo columns; ranks + reasons
-	must(do(alice, "PATCH", P+"/statuses/"+done.ID, `{"agent_ready":true}`), 400, "agent_ready on done column")
-	must(do(alice, "POST", P+"/statuses", `{"name":"R","agent_ready":true}`), 400, "agent_ready on create")
+	// --- ready gate: agent_role only on todo columns; ranks + reasons
+	must(do(alice, "PATCH", P+"/statuses/"+todo.ID, `{"agent_role":"review"}`), 400, "bad agent_role")
+	must(do(alice, "PATCH", P+"/statuses/"+done.ID, `{"agent_role":"code"}`), 400, "agent_role on done column")
+	must(do(alice, "POST", P+"/statuses", `{"name":"R","agent_role":"code"}`), 400, "agent_role on create")
 	var ready status
 	must(do(alice, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`), 201, "ready column", &ready)
-	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"agent_ready":true}`), 200, "flag ready")
+	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"agent_role":"code"}`), 200, "flag ready")
 	var ra, rb task
 	must(do(alice, "POST", P+"/tasks", `{"title":"ra","status_id":"`+ready.ID+`","priority":"normal"}`), 201, "ra", &ra)
 	must(do(alice, "POST", P+"/tasks", `{"title":"rb","status_id":"`+ready.ID+`","priority":"urgent"}`), 201, "rb", &rb)

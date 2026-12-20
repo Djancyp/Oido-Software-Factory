@@ -1,6 +1,6 @@
 # Ticket Pipeline: Triage → Refine → Rank → Code → Quality — Design
 
-Status: **Accepted** (2026-12-20). Built: step 1 (project members).
+Status: **Accepted** (2026-12-20). Built: steps 1–2 (project members, agent roles).
 Builds on board.md, github-issues.md, triage.md and agent-queue.md.
 
 Goal: one place where a team's tickets, the agents working them and the developers driving those
@@ -72,8 +72,9 @@ result:
 }
 ```
 
-- `spec` and `acceptance` are appended to the description under a `## Refined` heading. The original
-  text is kept, so a GitHub-linked issue isn't rewritten.
+- `spec` and `acceptance` are stored with the hand-back (step 2 keeps it as the complete summary in
+  `agent_events`) and sent with the code claim. The description is never rewritten, so a GitHub-linked
+  issue isn't either.
 - `touches` is a list of path prefixes. It drives the overlap check (stage 3) and the blast radius.
 - `split` files child tasks through the existing `POST /agent/tasks`, each blocked-by nothing and
   blocking the parent.
@@ -222,8 +223,21 @@ person. A team needs:
    - Board claims carry the developer's name; the token list shows whose each token is.
    - Settings page: Members section; owner-only sections hidden for members.
    - Test: `TestMembersFlow`.
-2. **Roles:** `agent_role` on columns, `roles` on tokens, `role` on claim. Refine column seeded on new
-   projects; triage moves work items there.
+2. ✅ **Roles** (migration 000014). As built:
+   - `board_statuses.agent_role` (`refine | code | null`, todo columns only) replaces `agent_ready`;
+     flagged columns became `code`. `task_claims.role` records what a claim was for.
+   - `POST /agent/claim?role=refine|code` (default `code`). Ranks count per role (`queue.Rank`).
+   - Refine gate: only open triage suggestions hold a task back; no priority or actionable needed,
+     because producing them is the refiner's job. Code gate unchanged.
+   - A refine claim doesn't move the task (reading isn't work in progress). Complete sets
+     `actionable = true` and moves it to the first `code` column; the summary is the spec, kept in
+     `agent_events` and sent as `refinement` with the later code claim. Release parks it in the first
+     todo column with no role, so it isn't handed straight back.
+   - Getting tickets into Refine: give the Refine column a triage hint and triage sorts work items
+     there. No seeded Refine column; one click in column settings.
+   - Not built: roles on tokens. Any member's token claims either role; the CLI picks. Add
+     `agent_tokens.roles` if a team wants refine-only machines.
+   - Tests: `TestRankRefine`, refine block in `TestAgentFlow`.
 3. **Refine hand-back:** `blast_radius`, `touches`, `refined_at` on tasks; `POST
    /agent/claims/{tid}/refine` with the JSON above; policy gate + protected paths; Approve column.
 4. **`osf` CLI + MCP server:** login, next, heartbeat, done, release; refine and code prompts.

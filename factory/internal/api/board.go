@@ -115,7 +115,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	}
 	claims := map[string]any{} // task id → {agent, user, lease_until}
 	for _, c := range claimRows {
-		claims[c.TaskID.String()] = map[string]any{"agent": c.Agent, "user": c.UserName, "lease_until": c.LeaseUntil}
+		claims[c.TaskID.String()] = map[string]any{"agent": c.Agent, "user": c.UserName, "role": c.Role, "lease_until": c.LeaseUntil}
 	}
 	prRows, err := s.Q.ListProjectPRs(ctx, id)
 	if s.boardErr(w, r, err, "") {
@@ -125,9 +125,9 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	for _, p := range prRows {
 		prs[p.TaskID.String()] = append(prs[p.TaskID.String()], p)
 	}
-	ready := map[string]any{} // task id → {rank, reasons}, tasks in agent_ready columns only
+	ready := map[string]any{} // task id → {role, rank, reasons}, tasks in agent columns only
 	for _, e := range queue.Rank(facts, today()) {
-		ready[e.ID.String()] = map[string]any{"rank": e.Rank, "reasons": e.Reasons}
+		ready[e.ID.String()] = map[string]any{"role": e.Role, "rank": e.Rank, "reasons": e.Reasons}
 	}
 	if len(tasks) > MaxBoardTasks {
 		http.Error(w, "board too large: archive or delete tasks", http.StatusConflict)
@@ -155,7 +155,7 @@ type statusBody struct {
 	Category   opt[store.StatusCategory] `json:"category"`
 	WipLimit   opt[int32]                `json:"wip_limit"`
 	TriageHint opt[string]               `json:"triage_hint"` // PATCH only; "" / null clears
-	AgentReady opt[bool]                 `json:"agent_ready"` // agents take tasks from here; todo columns only
+	AgentRole  opt[store.AgentRole]      `json:"agent_role"`  // refine | code | null; todo columns only
 }
 
 // apply merges b onto st and validates the result.
@@ -172,10 +172,13 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 	if b.WipLimit.set {
 		st.WipLimit = int4(b.WipLimit)
 	}
-	if b.AgentReady.set {
-		st.AgentReady = b.AgentReady.or(false)
+	if b.AgentRole.set {
+		st.AgentRole = store.NullAgentRole{}
+		if v := b.AgentRole.or(""); v != "" {
+			st.AgentRole = store.NullAgentRole{AgentRole: v, Valid: true}
+		}
 	} else if b.Category.set && st.Category != store.StatusCategoryTodo {
-		st.AgentReady = false // a column that stops being "not started" stops feeding agents
+		st.AgentRole = store.NullAgentRole{} // a column that stops being "not started" stops feeding agents
 	}
 	switch {
 	case !runeLen(st.Name, 1, 50):
@@ -186,8 +189,10 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 		return "category must be todo, active or done"
 	case st.WipLimit.Valid && st.WipLimit.Int32 <= 0:
 		return "wip_limit must be positive or null"
-	case st.AgentReady && st.Category != store.StatusCategoryTodo:
-		return "agent_ready needs a not-started (todo) column"
+	case st.AgentRole.Valid && !st.AgentRole.AgentRole.Valid():
+		return "agent_role must be refine, code or null"
+	case st.AgentRole.Valid && st.Category != store.StatusCategoryTodo:
+		return "agent_role needs a not-started (todo) column"
 	}
 	return ""
 }
@@ -201,8 +206,8 @@ func (s *Server) createStatus(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	if b.TriageHint.set || b.AgentReady.set {
-		http.Error(w, "set triage_hint and agent_ready with PATCH", http.StatusBadRequest)
+	if b.TriageHint.set || b.AgentRole.set {
+		http.Error(w, "set triage_hint and agent_role with PATCH", http.StatusBadRequest)
 		return
 	}
 	st := store.BoardStatus{}
@@ -264,7 +269,7 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		st, err = q.UpdateStatus(r.Context(), store.UpdateStatusParams{
-			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, AgentReady: st.AgentReady,
+			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, AgentRole: st.AgentRole,
 		})
 		if err == nil && st.Category != oldCategory {
 			err = q.SyncCompleted(r.Context(), store.SyncCompletedParams{Category: st.Category, StatusID: sid})
@@ -743,8 +748,8 @@ func (s *Server) removeBlocker(w http.ResponseWriter, r *http.Request) {
 	s.writeRows(w, r, n, err)
 }
 
-// getReady: tasks in agent_ready columns, ready ones ranked first (rank 1 =
-// what an agent gets next), then held-back ones with their reasons.
+// getReady: tasks in agent columns, ready ones ranked first (rank 1 per role
+// = what an agent of that role gets next), then held-back ones with their reasons.
 func (s *Server) getReady(w http.ResponseWriter, r *http.Request) {
 	pid, ok := pathUUID(w, r)
 	if !ok {

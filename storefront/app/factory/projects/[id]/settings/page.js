@@ -129,10 +129,11 @@ export default async function SettingsPage({ params }) {
           <AccordionTrigger className="text-lg font-semibold">Agents</AccordionTrigger>
           <AccordionContent className="flex flex-col gap-4 pt-2 pb-6">
             <p className="text-sm text-muted-foreground">
-              Coding agents take the next ready task from columns marked for agents (column settings on the board). A
-              task is ready when it&apos;s unblocked, has a priority, is marked actionable and has no open triage
-              suggestions. Claimed tasks move to the first in-progress column; finished ones move to the next one (for
-              example Review), never straight to Done.
+              Agents run on each member&apos;s own computer and take tasks from columns marked for agents (column
+              settings on the board). A refining agent takes tasks from a Refine column, writes the spec and moves them
+              to the first coding column. A coding agent takes the next ready task: unblocked, with a priority, marked
+              actionable and with no open triage suggestions. Claimed tasks move to the first in-progress column;
+              finished ones move to the next one (for example Review), never straight to Done.
             </p>
             <AgentTokens projectId={id} tokens={tokens.status === 200 ? tokens.data : []} isOwner={isOwner} />
           </AccordionContent>

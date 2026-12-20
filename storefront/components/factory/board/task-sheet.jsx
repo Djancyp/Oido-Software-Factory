@@ -247,7 +247,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
             {!queue
               ? "Agents only take tasks from a column marked for agents."
               : queue.rank
-                ? `Agent queue position #${queue.rank}.`
+                ? `${queue.role === "refine" ? "Refine" : "Agent"} queue position #${queue.rank}.`
                 : `Agents skip it: ${holdText(queue.reasons)}.`}
           </FieldDescription>
         </Field>

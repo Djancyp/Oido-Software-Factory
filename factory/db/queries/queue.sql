@@ -2,7 +2,7 @@
 -- and rank live in internal/queue (one place, table-tested). Callers do the
 -- owner check (session) or token check (agents) first.
 
--- Every open task in an agent_ready column, with what the gate needs.
+-- Every open task in a column with an agent role, with what the gate needs.
 -- unblocks: open tasks that (transitively) wait on this one.
 -- name: QueueFacts :many
 WITH RECURSIVE down AS (
@@ -10,7 +10,7 @@ WITH RECURSIVE down AS (
     UNION
     SELECT down.root, d.task_id FROM down JOIN task_dependencies d ON d.blocker_id = down.task_id
 )
-SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable,
+SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role::agent_role AS role,
        s.position AS status_position, t.position,
        (SELECT count(*) FROM task_dependencies d
           JOIN tasks b ON b.id = d.blocker_id
@@ -22,7 +22,7 @@ SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable,
 FROM tasks t
 JOIN board_statuses s ON s.id = t.status_id
 LEFT JOIN LATERAL (SELECT suggested FROM triage_runs WHERE task_id = t.id ORDER BY created_at DESC LIMIT 1) r ON true
-WHERE t.project_id = $1 AND s.agent_ready AND t.archived_at IS NULL
+WHERE t.project_id = $1 AND s.agent_role IS NOT NULL AND t.archived_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id);
 
 -- ---------- tokens (owner, session) ----------
@@ -81,9 +81,17 @@ JOIN board_statuses c ON c.id = sqlc.arg(status_id) AND c.project_id = n.project
 WHERE n.category = 'active' AND n.position > c.position
 ORDER BY n.position LIMIT 1;
 
+-- First column feeding coding agents: where a refined task goes.
+-- name: FirstRoleStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND agent_role = $2 ORDER BY position LIMIT 1;
+
+-- First todo column no agent takes from: where a refiner hands a task back.
+-- name: FirstPlainTodoStatus :one
+SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'todo' AND agent_role IS NULL ORDER BY position LIMIT 1;
+
 -- name: CreateClaim :one
-INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, lease_until)
-VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => sqlc.arg(lease_secs)::float8))
+INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, role, lease_until)
+VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => sqlc.arg(lease_secs)::float8))
 RETURNING lease_until;
 
 -- The holder's claim on a task, if it still holds it.
@@ -119,6 +127,14 @@ FROM tasks t WHERE t.id = $1;
 SELECT b.number, b.title FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id
 WHERE d.task_id = $1 ORDER BY b.number;
 
+-- The latest refinement handed back for a task ('' = never refined). Kept
+-- in agent_events, not the description: a description edit on a linked task
+-- would rewrite the GitHub issue.
+-- name: LatestRefinement :one
+SELECT COALESCE((SELECT detail->>'summary' FROM agent_events
+  WHERE task_id = $1 AND kind = 'complete' AND detail->>'role' = 'refine'
+  ORDER BY created_at DESC LIMIT 1), '')::text AS summary;
+
 -- name: ProjectRepoNames :many
 SELECT ir.full_name FROM project_repos pr
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
@@ -133,7 +149,7 @@ INSERT INTO agent_events (project_id, task_id, token_id, kind, detail) VALUES ($
 -- ---------- owner views ----------
 
 -- name: ListClaims :many
-SELECT c.task_id, c.lease_until, k.name AS agent, u.name AS user_name FROM task_claims c
+SELECT c.task_id, c.lease_until, c.role, k.name AS agent, u.name AS user_name FROM task_claims c
 JOIN agent_tokens k ON k.id = c.token_id
 JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1;

@@ -112,7 +112,7 @@ export async function deleteTag(projectId, tagId) {
 // patch: any of name, color, category, wip_limit (null clears the limit).
 export async function updateStatus(projectId, statusId, patch) {
   const body = Object.fromEntries(
-    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_ready"].includes(k)),
+    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_role"].includes(k)),
   );
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", body);
 }
