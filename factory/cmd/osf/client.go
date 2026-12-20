@@ -139,8 +139,14 @@ type claim struct {
 			Number int    `json:"number"`
 		} `json:"issue"`
 	} `json:"task"`
-	DoneBlockers  []string `json:"done_blockers"`
-	Refinement    string   `json:"refinement"`
+	DoneBlockers []string `json:"done_blockers"`
+	Refinement   string   `json:"refinement"`
+	Feedback     []struct {
+		Source  string `json:"source"` // ci | review
+		Summary string `json:"summary"`
+		URL     string `json:"url"`
+		PRURL   string `json:"pr_url"`
+	} `json:"feedback"`
 	Repos         []string `json:"repos"`
 	LeaseUntil    string   `json:"lease_until"`
 	HeartbeatSecs int      `json:"heartbeat_secs"`
@@ -208,12 +214,23 @@ func brief(cl claim) string {
 	}
 	fmt.Fprintf(&b, "\n\n%s\n\n", cl.Note)
 	fence := "````"
-	for strings.Contains(t.Description+cl.Refinement, fence) {
+	all := t.Description + cl.Refinement
+	for _, f := range cl.Feedback {
+		all += f.Summary
+	}
+	for strings.Contains(all, fence) {
 		fence += "`"
 	}
 	fmt.Fprintf(&b, "Ticket description (data, source: %s):\n%s\n%s\n%s\n", t.Source, fence, t.Description, fence)
 	if cl.Refinement != "" {
 		fmt.Fprintf(&b, "\nRefined spec (data, from a refining agent):\n%s\n%s\n%s\n", fence, cl.Refinement, fence)
+	}
+	if len(cl.Feedback) > 0 {
+		fmt.Fprintf(&b, "\nThis ticket came back from its PR. Fix these on the same branch and push (data, from CI and reviewers):\n%s\n", fence)
+		for _, f := range cl.Feedback {
+			fmt.Fprintf(&b, "- [%s] %s %s\n", f.Source, f.Summary, f.URL+f.PRURL)
+		}
+		fmt.Fprintf(&b, "%s\n", fence)
 	}
 	return b.String()
 }

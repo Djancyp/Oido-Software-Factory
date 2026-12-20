@@ -7,9 +7,36 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const addFeedback = `-- name: AddFeedback :exec
+INSERT INTO agent_events (project_id, task_id, kind, detail) VALUES ($1, $2, 'feedback', $3)
+`
+
+type AddFeedbackParams struct {
+	ProjectID pgtype.UUID     `json:"project_id"`
+	TaskID    pgtype.UUID     `json:"task_id"`
+	Detail    json.RawMessage `json:"detail"`
+}
+
+func (q *Queries) AddFeedback(ctx context.Context, arg AddFeedbackParams) error {
+	_, err := q.db.Exec(ctx, addFeedback, arg.ProjectID, arg.TaskID, arg.Detail)
+	return err
+}
+
+const countFeedback = `-- name: CountFeedback :one
+SELECT count(*) FROM agent_events WHERE task_id = $1 AND kind = 'feedback'
+`
+
+func (q *Queries) CountFeedback(ctx context.Context, taskID pgtype.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countFeedback, taskID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
 
 const deleteDependency = `-- name: DeleteDependency :exec
 DELETE FROM task_dependencies WHERE task_id = $1 AND blocker_id = $2
@@ -52,18 +79,26 @@ func (q *Queries) GithubBlockers(ctx context.Context, taskID pgtype.UUID) ([]pgt
 }
 
 const listProjectPRs = `-- name: ListProjectPRs :many
-SELECT task_id, number, title, url, state FROM task_pull_requests
-WHERE project_id = $1 ORDER BY task_id, number
+SELECT tp.task_id, tp.number, tp.title, tp.url, tp.state, COALESCE(tp.review_state, '')::text AS review_state,
+       COALESCE((SELECT CASE WHEN bool_or(c.conclusion IN ('failure', 'timed_out', 'action_required', 'startup_failure')) THEN 'failure'
+                             WHEN bool_or(c.conclusion IS NULL) THEN 'pending' ELSE 'success' END
+                 FROM pr_checks c WHERE c.github_repo_id = tp.github_repo_id AND c.pr_number = tp.number), '')::text AS checks
+FROM task_pull_requests tp
+WHERE tp.project_id = $1 ORDER BY tp.task_id, tp.number
 `
 
 type ListProjectPRsRow struct {
-	TaskID pgtype.UUID `json:"task_id"`
-	Number int32       `json:"number"`
-	Title  string      `json:"title"`
-	Url    string      `json:"url"`
-	State  string      `json:"state"`
+	TaskID      pgtype.UUID `json:"task_id"`
+	Number      int32       `json:"number"`
+	Title       string      `json:"title"`
+	Url         string      `json:"url"`
+	State       string      `json:"state"`
+	ReviewState string      `json:"review_state"`
+	Checks      string      `json:"checks"`
 }
 
+// checks: failure if any app failed, pending if any is running, success if
+// all passed, ” if no CI reported.
 func (q *Queries) ListProjectPRs(ctx context.Context, projectID pgtype.UUID) ([]ListProjectPRsRow, error) {
 	rows, err := q.db.Query(ctx, listProjectPRs, projectID)
 	if err != nil {
@@ -79,6 +114,8 @@ func (q *Queries) ListProjectPRs(ctx context.Context, projectID pgtype.UUID) ([]
 			&i.Title,
 			&i.Url,
 			&i.State,
+			&i.ReviewState,
+			&i.Checks,
 		); err != nil {
 			return nil, err
 		}
@@ -122,6 +159,21 @@ func (q *Queries) ProjectsWithRepo(ctx context.Context, githubRepoID int64) ([]P
 	return items, nil
 }
 
+const setPRReview = `-- name: SetPRReview :exec
+UPDATE task_pull_requests SET review_state = $3 WHERE github_repo_id = $1 AND number = $2
+`
+
+type SetPRReviewParams struct {
+	GithubRepoID int64       `json:"github_repo_id"`
+	Number       int32       `json:"number"`
+	ReviewState  pgtype.Text `json:"review_state"`
+}
+
+func (q *Queries) SetPRReview(ctx context.Context, arg SetPRReviewParams) error {
+	_, err := q.db.Exec(ctx, setPRReview, arg.GithubRepoID, arg.Number, arg.ReviewState)
+	return err
+}
+
 const taskForPR = `-- name: TaskForPR :one
 SELECT t.id, s.category FROM tasks t JOIN board_statuses s ON s.id = t.status_id
 WHERE t.project_id = $1 AND t.number = $2
@@ -142,6 +194,90 @@ func (q *Queries) TaskForPR(ctx context.Context, arg TaskForPRParams) (TaskForPR
 	var i TaskForPRRow
 	err := row.Scan(&i.ID, &i.Category)
 	return i, err
+}
+
+const tasksForPR = `-- name: TasksForPR :many
+SELECT tp.task_id, tp.project_id, tp.url, s.category,
+       EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = tp.task_id) AS claimed
+FROM task_pull_requests tp
+JOIN tasks t ON t.id = tp.task_id
+JOIN board_statuses s ON s.id = t.status_id
+WHERE tp.github_repo_id = $1 AND tp.number = $2
+`
+
+type TasksForPRParams struct {
+	GithubRepoID int64 `json:"github_repo_id"`
+	Number       int32 `json:"number"`
+}
+
+type TasksForPRRow struct {
+	TaskID    pgtype.UUID    `json:"task_id"`
+	ProjectID pgtype.UUID    `json:"project_id"`
+	Url       string         `json:"url"`
+	Category  StatusCategory `json:"category"`
+	Claimed   bool           `json:"claimed"`
+}
+
+// Tasks a PR is linked to, with what feedback routing needs.
+func (q *Queries) TasksForPR(ctx context.Context, arg TasksForPRParams) ([]TasksForPRRow, error) {
+	rows, err := q.db.Query(ctx, tasksForPR, arg.GithubRepoID, arg.Number)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TasksForPRRow
+	for rows.Next() {
+		var i TasksForPRRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.ProjectID,
+			&i.Url,
+			&i.Category,
+			&i.Claimed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const upsertPRCheck = `-- name: UpsertPRCheck :execrows
+
+INSERT INTO pr_checks (github_repo_id, pr_number, app, head_sha, conclusion, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (github_repo_id, pr_number, app) DO UPDATE
+SET head_sha = EXCLUDED.head_sha, conclusion = EXCLUDED.conclusion, updated_at = EXCLUDED.updated_at
+WHERE pr_checks.updated_at <= EXCLUDED.updated_at
+`
+
+type UpsertPRCheckParams struct {
+	GithubRepoID int64              `json:"github_repo_id"`
+	PrNumber     int32              `json:"pr_number"`
+	App          string             `json:"app"`
+	HeadSha      string             `json:"head_sha"`
+	Conclusion   pgtype.Text        `json:"conclusion"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+// ---------- quality feedback (pipeline.md step 6) ----------
+// Upsert unless the stored row is newer (out-of-order delivery).
+func (q *Queries) UpsertPRCheck(ctx context.Context, arg UpsertPRCheckParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertPRCheck,
+		arg.GithubRepoID,
+		arg.PrNumber,
+		arg.App,
+		arg.HeadSha,
+		arg.Conclusion,
+		arg.UpdatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertTaskPR = `-- name: UpsertTaskPR :exec

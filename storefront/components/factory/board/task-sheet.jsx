@@ -301,7 +301,9 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
                   <a href={p.url} target="_blank" rel="noreferrer noopener" className="text-primary underline-offset-4 hover:underline">
                     #{p.number} {p.title}
                   </a>{" "}
-                  <span className="text-muted-foreground">({p.state})</span>
+                  <span className="text-muted-foreground">
+                    ({[p.state, p.checks && `checks ${p.checks}`, p.review_state && p.review_state.replace("_", " ")].filter(Boolean).join(", ")})
+                  </span>
                 </li>
               ))}
             </ul>
@@ -488,6 +490,7 @@ const AGENT_EVENT = {
   release: "handed it back",
   expire: "stopped responding; task handed back",
   file: "filed this task as a follow-up",
+  feedback: "sent it back to coding agents",
 };
 const RELEASE_REASON = { needs_info: "needs more information", blocked: "blocked", failed: "couldn't finish" };
 
@@ -500,7 +503,10 @@ function AgentActivity({ events }) {
         {events.map((e, i) => (
           <li key={i} className="flex flex-col gap-0.5">
             <span>
-              <span className="font-medium">{e.agent || "A revoked agent"}</span> {AGENT_EVENT[e.kind] ?? e.kind}
+              <span className="font-medium">
+                {e.kind === "feedback" ? (e.detail?.source === "review" ? "Review" : "CI") : e.agent || "A revoked agent"}
+              </span>{" "}
+              {AGENT_EVENT[e.kind] ?? e.kind}
               {e.kind === "release" && e.detail?.reason && `: ${RELEASE_REASON[e.detail.reason] ?? e.detail.reason}`}
               <span className="text-muted-foreground">
                 {" "}

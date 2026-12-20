@@ -1,6 +1,6 @@
 # Ticket Pipeline: Triage → Refine → Rank → Code → Quality — Design
 
-Status: **Accepted** (2026-12-20). Built: steps 1–5 (members, agent roles, refine hand-back and policy gate, `osf` CLI + MCP, rank + overlap).
+Status: **Accepted** (2026-12-20). Built: steps 1–6 (members, agent roles, refine hand-back and policy gate, `osf` CLI + MCP, rank + overlap, quality feedback).
 Builds on board.md, github-issues.md, triage.md and agent-queue.md.
 
 Goal: one place where a team's tickets, the agents working them and the developers driving those
@@ -282,4 +282,22 @@ person. A team needs:
    - Unrefined tasks (`touches` empty) never overlap: unknown scope isn't treated as everything.
    - Prefix overlap reuses the protected-path rule (`queue.Overlaps`).
    - Tests: `TestRankOverlap`, overlap block in `TestAgentFlow`.
-6. **Quality:** check-run and review webhooks, per-PR summary on the card, failures back to the coder.
+6. ✅ **Quality feedback** (migration 000016). As built:
+   - Gateway forwards `check_suite` and `pull_request_review`; factory binds both. The factory runs no
+     checks: whatever CI the repo has reports through check suites (GitHub Actions and other apps).
+   - `pr_checks`: latest suite per app per PR, older events dropped. Board PR badge shows ✓ / ✗ / …
+     and "changes requested"; the panel lists checks and review state per PR.
+   - A failed suite (`failure`, `timed_out`, `action_required`, `startup_failure`) or a "changes
+     requested" review records a `feedback` event on every open task the PR names and moves it to
+     the first code column. Claimed tasks are only recorded (the agent is on it). Done tasks are left alone.
+   - The next code claim carries `feedback` (everything since the last claim); the `osf` brief tells
+     the agent to fix it on the same branch. The agent's PR is reused, so the loop is push → CI → done.
+   - Round cap: the 4th feedback parks the task in the first plain todo column, not actionable, for a
+     person (`MaxFeedbackRounds = 3`).
+   - Approvals are recorded (badge) and do nothing else: a person merges (ADR-P05).
+   - Static vs dynamic checks are whatever the repo's CI runs; no split in the factory yet. Add a
+     check-run level view when someone needs to see which job failed without opening GitHub.
+   - Tests: `TestQuality` (pending → success → failure + stale event, review while claimed, approval,
+     round cap, done untouched), brief feedback in `TestBriefFencesTicket`.
+   - **User on GitHub:** App settings → subscribe to **Check suite** and **Pull request review**, and
+     give the App **Checks: Read** permission; installation owners accept it.

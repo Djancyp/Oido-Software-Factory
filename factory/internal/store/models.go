@@ -294,6 +294,15 @@ type InstallationRepo struct {
 	Languages       json.RawMessage `json:"languages"`
 }
 
+type PrCheck struct {
+	GithubRepoID int64              `json:"github_repo_id"`
+	PrNumber     int32              `json:"pr_number"`
+	App          string             `json:"app"`
+	HeadSha      string             `json:"head_sha"`
+	Conclusion   pgtype.Text        `json:"conclusion"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Project struct {
 	ID             pgtype.UUID        `json:"id"`
 	OwnerID        pgtype.UUID        `json:"owner_id"`
@@ -400,6 +409,7 @@ type TaskPullRequest struct {
 	Url          string             `json:"url"`
 	State        string             `json:"state"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	ReviewState  pgtype.Text        `json:"review_state"`
 }
 
 type TaskTag struct {

@@ -141,6 +141,14 @@ SELECT COALESCE((SELECT detail->>'summary' FROM agent_events
   WHERE task_id = $1 AND kind = 'complete' AND detail->>'role' = 'refine'
   ORDER BY created_at DESC LIMIT 1), '')::text AS summary;
 
+-- CI failures and review requests since the task was last claimed: what
+-- the next coding agent must fix.
+-- name: PendingFeedback :many
+SELECT e.detail FROM agent_events e
+WHERE e.task_id = $1 AND e.kind = 'feedback'
+  AND e.created_at > COALESCE((SELECT max(created_at) FROM agent_events WHERE task_id = $1 AND kind = 'claim'), '-infinity')
+ORDER BY e.created_at;
+
 -- name: ProjectRepoNames :many
 SELECT ir.full_name FROM project_repos pr
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id

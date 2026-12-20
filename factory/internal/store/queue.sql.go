@@ -557,6 +557,35 @@ func (q *Queries) NextActiveStatus(ctx context.Context, statusID pgtype.UUID) (p
 	return id, err
 }
 
+const pendingFeedback = `-- name: PendingFeedback :many
+SELECT e.detail FROM agent_events e
+WHERE e.task_id = $1 AND e.kind = 'feedback'
+  AND e.created_at > COALESCE((SELECT max(created_at) FROM agent_events WHERE task_id = $1 AND kind = 'claim'), '-infinity')
+ORDER BY e.created_at
+`
+
+// CI failures and review requests since the task was last claimed: what
+// the next coding agent must fix.
+func (q *Queries) PendingFeedback(ctx context.Context, taskID pgtype.UUID) ([]json.RawMessage, error) {
+	rows, err := q.db.Query(ctx, pendingFeedback, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []json.RawMessage
+	for rows.Next() {
+		var detail json.RawMessage
+		if err := rows.Scan(&detail); err != nil {
+			return nil, err
+		}
+		items = append(items, detail)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const projectKeyByID = `-- name: ProjectKeyByID :one
 SELECT key FROM projects WHERE id = $1
 `

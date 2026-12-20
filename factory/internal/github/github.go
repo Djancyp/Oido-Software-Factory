@@ -153,6 +153,32 @@ type PullRequest struct {
 	} `json:"head"`
 }
 
+// CheckSuite is the part of a check_suite webhook the quality stage uses.
+// PullRequests lists PRs in the same repo whose head is this suite's SHA.
+type CheckSuite struct {
+	HeadSHA    string    `json:"head_sha"`
+	Status     string    `json:"status"`     // queued | in_progress | completed
+	Conclusion *string   `json:"conclusion"` // success | failure | … ; null until completed
+	UpdatedAt  time.Time `json:"updated_at"`
+	App        struct {
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+	} `json:"app"`
+	PullRequests []struct {
+		Number int `json:"number"`
+	} `json:"pull_requests"`
+}
+
+// Review is the part of a pull_request_review webhook the quality stage uses.
+type Review struct {
+	State   string  `json:"state"` // approved | changes_requested | commented
+	Body    *string `json:"body"`
+	HTMLURL string  `json:"html_url"`
+	User    struct {
+		Login string `json:"login"`
+	} `json:"user"`
+}
+
 // IssuePatch: nil fields are not sent. Labels replaces the whole set.
 type IssuePatch struct {
 	Title  *string   `json:"title,omitempty"`

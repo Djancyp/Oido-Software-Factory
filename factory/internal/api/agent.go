@@ -237,6 +237,10 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		feedback, err := q.PendingFeedback(ctx, t.ID) // read before this claim's event is written
+		if err != nil {
+			return err
+		}
 		ct := claimTaskJSON{ID: t.ID, Key: fmt.Sprintf("%s-%d", p, t.Number), Title: t.Title, Description: t.Description,
 			Priority: t.Priority, DueAt: t.DueAt, Source: "board"}
 		if t.IssueRepo != "" {
@@ -249,8 +253,9 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		out = map[string]any{
 			"role":           role,
 			"task":           ct,
-			"done_blockers":  done,       // finished work this task builds on
-			"refinement":     refinement, // the last refining agent's spec, "" if none
+			"done_blockers":  done,              // finished work this task builds on
+			"refinement":     refinement,        // the last refining agent's spec, "" if none
+			"feedback":       orEmpty(feedback), // CI failures / review requests to fix since the last claim
 			"repos":          orEmpty(repos),
 			"lease_until":    lease,
 			"heartbeat_secs": int(LeaseDuration.Seconds() / 3),
