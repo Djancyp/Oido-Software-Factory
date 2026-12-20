@@ -136,6 +136,12 @@ export default async function SettingsPage({ params }) {
               actionable and with no open triage suggestions. Claimed tasks move to the first in-progress column;
               finished ones move to the next one (for example Review), never straight to Done.
             </p>
+            <p className="text-sm text-muted-foreground">
+              To run one: build <code className="font-mono">osf</code> (<code className="font-mono">make -C factory osf</code>),
+              then <code className="font-mono">osf login --url https://&lt;domain&gt;/api/factory --token &lt;token&gt;</code> and,
+              in your checkout, <code className="font-mono">claude mcp add osf -- osf mcp</code>. Or drive it by hand with{" "}
+              <code className="font-mono">osf next</code>.
+            </p>
             <AgentTokens projectId={id} tokens={tokens.status === 200 ? tokens.data : []} isOwner={isOwner} />
             {isOwner && <ProtectedPaths projectId={id} paths={project.protected_paths ?? []} />}
           </AccordionContent>

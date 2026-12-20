@@ -1,6 +1,6 @@
 # Ticket Pipeline: Triage → Refine → Rank → Code → Quality — Design
 
-Status: **Accepted** (2026-12-20). Built: steps 1–3 (project members, agent roles, refine hand-back and policy gate).
+Status: **Accepted** (2026-12-20). Built: steps 1–4 (project members, agent roles, refine hand-back and policy gate, `osf` CLI + MCP).
 Builds on board.md, github-issues.md, triage.md and agent-queue.md.
 
 Goal: one place where a team's tickets, the agents working them and the developers driving those
@@ -256,6 +256,23 @@ person. A team needs:
    - Not built: re-refine when the description changes after refining; the coder's real touched
      paths shown against the prediction.
    - Tests: `TestNeedsApproval`, `TestRankApprovalAndBlast`, policy block in `TestAgentFlow`.
-4. **`osf` CLI + MCP server:** login, next, heartbeat, done, release; refine and code prompts.
+4. ✅ **`osf` CLI + MCP server** (`factory/cmd/osf`, `make osf` → `factory/bin/osf`). As built:
+   - Go, stdlib only, one static binary. MCP is a small hand-rolled stdio JSON-RPC server (initialize,
+     ping, tools/list, tools/call); swap in an SDK if resources or prompts are ever needed.
+   - Login is `osf login --url https://<domain>/api/factory --token osf_…` with a token from project
+     settings; saved 0600 in the user config dir, `OSF_URL`/`OSF_TOKEN` override. No browser login:
+     the gateway has no device flow, and the token UI already exists.
+   - CLI: `next [--role code|refine]` writes `.osf/task.json` + `.osf/task.md` (self-ignored) and, for
+     code, switches to the claim's branch from HEAD (refuses a dirty tree); `heartbeat`; `done
+     --summary` pushes, opens the PR with `gh` (title starts with the key, so it links) and completes;
+     `done --refine file.json`; `release`; `file`.
+   - MCP tools: `claim_next`, `current_task`, `complete`, `release`, `file_task`. The server holds one
+     claim and heartbeats it itself; a 410 clears it and the next call says why. Git stays with the
+     agent in MCP mode.
+   - The brief fences ticket text, description and refinement as data (fence grows past any fence
+     inside), with the source.
+   - Claude Code: `claude mcp add osf -- osf mcp`, run inside the repo.
+   - Tests: `TestBriefFencesTicket`, `TestMCPFlow` (real agent API: claim, double claim, follow-up,
+     complete → Review). Smoke-tested live through Traefik: `next` → branch + brief → `release`.
 5. **Rank + overlap:** blast radius tiebreaker, `touches` overlap filter on claim.
 6. **Quality:** check-run and review webhooks, per-PR summary on the card, failures back to the coder.

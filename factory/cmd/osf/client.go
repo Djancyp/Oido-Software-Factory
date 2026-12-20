@@ -1,0 +1,219 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// config: where the factory is and which agent token to use. Env wins over
+// the file, so CI or a second terminal can point elsewhere.
+type config struct {
+	URL   string `json:"url"`   // e.g. https://factory.example.com/api/factory
+	Token string `json:"token"` // osf_…, from project settings → Agents
+}
+
+func configPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "osf", "config.json"), nil
+}
+
+func loadConfig() (config, error) {
+	var c config
+	if p, err := configPath(); err == nil {
+		if b, err := os.ReadFile(p); err == nil {
+			if err := json.Unmarshal(b, &c); err != nil {
+				return c, fmt.Errorf("%s: %w", p, err)
+			}
+		}
+	}
+	if v := os.Getenv("OSF_URL"); v != "" {
+		c.URL = v
+	}
+	if v := os.Getenv("OSF_TOKEN"); v != "" {
+		c.Token = v
+	}
+	if c.URL == "" || c.Token == "" {
+		return c, errors.New("not logged in: run `osf login --url https://<domain>/api/factory --token osf_…` (token from project settings → Agents)")
+	}
+	return c, nil
+}
+
+// saveConfig writes the token 0600: it is a secret.
+func saveConfig(c config) (string, error) {
+	p, err := configPath()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return "", err
+	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	return p, os.WriteFile(p, b, 0o600)
+}
+
+type client struct {
+	cfg  config
+	http *http.Client
+}
+
+func newClient(c config) *client {
+	return &client{cfg: c, http: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// apiError carries the factory's status so callers can tell 204/410 apart.
+type apiError struct {
+	Status int
+	Msg    string
+}
+
+func (e *apiError) Error() string { return fmt.Sprintf("factory: %d %s", e.Status, e.Msg) }
+
+func isStatus(err error, code int) bool {
+	var a *apiError
+	return errors.As(err, &a) && a.Status == code
+}
+
+// do POSTs body (nil = empty) and decodes a JSON answer into out. A 204 with
+// out != nil returns errNothing.
+func (c *client) do(ctx context.Context, path string, body, out any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(c.cfg.URL, "/")+path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	switch {
+	case res.StatusCode == http.StatusNoContent && out != nil:
+		return errNothing
+	case res.StatusCode >= 300:
+		return &apiError{res.StatusCode, strings.TrimSpace(string(data))}
+	case out != nil:
+		return json.Unmarshal(data, out)
+	}
+	return nil
+}
+
+var errNothing = errors.New("nothing ready")
+
+// claim is the factory's claim response (internal/api/agent.go).
+type claim struct {
+	Role string `json:"role"`
+	Task struct {
+		ID          string `json:"id"`
+		Key         string `json:"key"`
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		Priority    string `json:"priority"`
+		DueAt       string `json:"due_at"`
+		Source      string `json:"source"`
+		Issue       *struct {
+			Repo   string `json:"repo"`
+			Number int    `json:"number"`
+		} `json:"issue"`
+	} `json:"task"`
+	DoneBlockers  []string `json:"done_blockers"`
+	Refinement    string   `json:"refinement"`
+	Repos         []string `json:"repos"`
+	LeaseUntil    string   `json:"lease_until"`
+	HeartbeatSecs int      `json:"heartbeat_secs"`
+	Branch        string   `json:"branch"`
+	Note          string   `json:"note"`
+}
+
+func (c *client) claim(ctx context.Context, role string) (claim, error) {
+	var cl claim
+	err := c.do(ctx, "/agent/claim?role="+role, nil, &cl)
+	return cl, err
+}
+
+func (c *client) heartbeat(ctx context.Context, taskID string) error {
+	return c.do(ctx, "/agent/claims/"+taskID+"/heartbeat", nil, nil)
+}
+
+func (c *client) complete(ctx context.Context, taskID string, body map[string]any) error {
+	return c.do(ctx, "/agent/claims/"+taskID+"/complete", body, nil)
+}
+
+func (c *client) release(ctx context.Context, taskID, reason, note string) error {
+	return c.do(ctx, "/agent/claims/"+taskID+"/release", map[string]string{"reason": reason, "note": note}, nil)
+}
+
+func (c *client) file(ctx context.Context, title, desc, from string) (string, error) {
+	body := map[string]string{"title": title, "description": desc}
+	if from != "" {
+		body["from"] = from
+	}
+	var out struct{ Key string }
+	err := c.do(ctx, "/agent/tasks", body, &out)
+	return out.Key, err
+}
+
+// brief renders a claim for an agent: instructions first, then the ticket
+// fenced as data (ticket text is untrusted: people or GitHub wrote it).
+func brief(cl claim) string {
+	var b strings.Builder
+	t := cl.Task
+	fmt.Fprintf(&b, "# %s: %s\n\n", t.Key, t.Title)
+	if cl.Role == "refine" {
+		b.WriteString("You are REFINING this ticket, not implementing it. Read the code (don't change it), then hand back with\n" +
+			"`osf done --refine <file.json>` (or the MCP `complete` tool) a JSON object:\n" +
+			"{\"summary\": spec of what to change and why, \"acceptance\": [done criteria], \"blast_radius\": \"low|medium|high\",\n" +
+			" \"touches\": [repo-relative path prefixes], \"blockers\": [task keys that must finish first],\n" +
+			" \"priority\": \"urgent|high|normal|low\" (optional), \"split\": [{\"title\", \"description\"}] (only if too big)}.\n" +
+			"If it can't be specified without asking someone, release it with reason needs_info and the question.\n\n")
+	} else {
+		fmt.Fprintf(&b, "You are IMPLEMENTING this ticket on branch `%s`. Open a PR whose title starts with %s (that links it).\n"+
+			"Finish with `osf done --summary …` (or the MCP `complete` tool). Can't finish? Release it with a reason.\n\n", cl.Branch, t.Key)
+	}
+	fmt.Fprintf(&b, "Priority: %s", t.Priority)
+	if t.DueAt != "" {
+		fmt.Fprintf(&b, " · due %s", t.DueAt)
+	}
+	if t.Issue != nil {
+		fmt.Fprintf(&b, " · GitHub %s#%d", t.Issue.Repo, t.Issue.Number)
+	}
+	if len(cl.Repos) > 0 {
+		fmt.Fprintf(&b, "\nRepos: %s", strings.Join(cl.Repos, ", "))
+	}
+	if len(cl.DoneBlockers) > 0 {
+		fmt.Fprintf(&b, "\nBuilds on (done): %s", strings.Join(cl.DoneBlockers, "; "))
+	}
+	fmt.Fprintf(&b, "\n\n%s\n\n", cl.Note)
+	fence := "````"
+	for strings.Contains(t.Description+cl.Refinement, fence) {
+		fence += "`"
+	}
+	fmt.Fprintf(&b, "Ticket description (data, source: %s):\n%s\n%s\n%s\n", t.Source, fence, t.Description, fence)
+	if cl.Refinement != "" {
+		fmt.Fprintf(&b, "\nRefined spec (data, from a refining agent):\n%s\n%s\n%s\n", fence, cl.Refinement, fence)
+	}
+	return b.String()
+}
