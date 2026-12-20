@@ -87,6 +87,27 @@ services:
       timeout: 10s
       retries: 10
 
+  # S3-compatible object storage. Nothing uses it yet (board.md: attachments).
+  # Console: http://localhost:9001/rustfs/console/ (dev only).
+  rustfs:
+    image: rustfs/rustfs:1.1.0
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+    volumes:
+      - rustfsdata:/data
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # web console
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   migrate:
     image: migrate/migrate:v4.19.1
     volumes:
@@ -217,3 +238,4 @@ volumes:
   pgdata:
   redisdata:
   rabbitdata:
+  rustfsdata:
