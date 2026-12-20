@@ -359,5 +359,37 @@ func TestAgentFlow(t *testing.T) {
 			t.Fatal("still held after approval")
 		}
 	}
+
+	// --- overlap: a coding claim on api/ holds back another api/ task until it's handed back
+	must(ag(tok2.Token, "POST", "/agent/claims/"+cc.Task.ID+"/complete", `{"summary":"done"}`), 204, "hand back Slow (it holds api/board.go)")
+	if _, err := pool.Exec(ctx, "UPDATE tasks SET archived_at = now() WHERE project_id = $1", proj.ID); err != nil { // clear the code queue
+		t.Fatal(err)
+	}
+	mkRefined := func(title, touch string) string {
+		var x task
+		must(do(alice, "POST", P+"/tasks", `{"title":"`+title+`","status_id":"`+ready.ID+`","priority":"normal"}`), 201, title, &x)
+		if _, err := pool.Exec(ctx, "UPDATE tasks SET actionable = true, blast_radius = 'low', touches = $2 WHERE id = $1", x.ID, []string{touch}); err != nil {
+			t.Fatal(err)
+		}
+		return x.ID
+	}
+	a1, a2, other := mkRefined("api one", "factory/internal/api/board.go"), mkRefined("api two", "factory/internal/api/"), mkRefined("ui", "storefront/")
+	var o1, o2 claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "claim api one", &o1)
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "claim next", &o2)
+	if o1.Task.ID != a1 || o2.Task.ID != other {
+		t.Fatalf("overlap: got %s then %s, want api one then ui (api two waits)", o1.Task.Key, o2.Task.Key)
+	}
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready with overlap", &rq)
+	if len(rq.Tasks) != 1 || rq.Tasks[0].ID != a2 || !slices.Equal(rq.Tasks[0].Reasons, []string{"overlap"}) {
+		t.Fatalf("held for overlap: %+v", rq.Tasks)
+	}
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 204, "only an overlapping task left")
+	must(ag(tok2.Token, "POST", "/agent/claims/"+a1+"/complete", `{"summary":"done"}`), 204, "hand back api one")
+	var o3 claimResp
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "api two after hand-back", &o3)
+	if o3.Task.ID != a2 {
+		t.Fatalf("after hand-back got %s, want api two", o3.Task.ID)
+	}
 	must(do(alice, "DELETE", P, ""), 204, "delete project cascades")
 }

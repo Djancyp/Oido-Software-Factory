@@ -22,6 +22,7 @@ const (
 	NotActionable = "not_actionable"
 	Suggestions   = "suggestions" // open triage suggestions to review
 	Approval      = "approval"    // refined as risky: a person must approve
+	Overlap       = "overlap"     // touches paths a coding agent is changing now
 )
 
 // NeedsApproval is the policy gate after refining (pipeline.md): high blast
@@ -33,9 +34,14 @@ func NeedsApproval(blast store.BlastRadius, touches, protected []string) bool {
 	if blast == store.BlastRadiusHigh {
 		return true
 	}
-	for _, t := range touches {
-		for _, p := range protected {
-			if within(t, p) || within(p, t) {
+	return Overlaps(touches, protected)
+}
+
+// Overlaps: some path in a lies inside one in b, or the other way round.
+func Overlaps(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if within(x, y) || within(y, x) {
 				return true
 			}
 		}
@@ -55,10 +61,12 @@ type Entry struct {
 	Reasons []string `json:"reasons"`
 }
 
-// Gate lists why t can't be handed out; empty = ready. Refine columns feed
+// Gate lists why t can't be handed out; empty = ready. busy: paths coding
+// agents hold right now; a coding task touching them waits, so two
+// developers don't land in the same files (pipeline.md step 5). Refine columns feed
 // refining agents, which make a ticket actionable and find its blockers, so
 // they only wait for a person to review triage's suggestions.
-func Gate(t store.QueueFactsRow) []string {
+func Gate(t store.QueueFactsRow, busy []string) []string {
 	r := []string{}
 	if t.Role == store.AgentRoleRefine {
 		if t.OpenSuggestions > 0 {
@@ -84,6 +92,9 @@ func Gate(t store.QueueFactsRow) []string {
 	if t.AwaitingApproval {
 		r = append(r, Approval)
 	}
+	if Overlaps(t.Touches, busy) {
+		r = append(r, Overlap)
+	}
 	return r
 }
 
@@ -92,14 +103,14 @@ func Gate(t store.QueueFactsRow) []string {
 // due within DueSoon (earliest first), how many open tasks it unblocks, lower
 // blast radius (unrefined counts as medium), column position, card position.
 // Card position last means dragging a card up is the human override.
-func Rank(facts []store.QueueFactsRow, today time.Time) []Entry {
+func Rank(facts []store.QueueFactsRow, busy []string, today time.Time) []Entry {
 	soon := today.AddDate(0, 0, DueSoon)
 	due := func(t store.QueueFactsRow) (bool, time.Time) {
 		return t.DueAt.Valid && !t.DueAt.Time.After(soon), t.DueAt.Time
 	}
 	out := make([]Entry, len(facts))
 	for i, f := range facts {
-		out[i] = Entry{QueueFactsRow: f, Reasons: Gate(f)}
+		out[i] = Entry{QueueFactsRow: f, Reasons: Gate(f, busy)}
 	}
 	slices.SortStableFunc(out, func(a, b Entry) int {
 		if ra, rb := len(a.Reasons) == 0, len(b.Reasons) == 0; ra != rb {

@@ -11,7 +11,7 @@ WITH RECURSIVE down AS (
     SELECT down.root, d.task_id FROM down JOIN task_dependencies d ON d.blocker_id = down.task_id
 )
 SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role::agent_role AS role,
-       t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
+       t.blast_radius, t.touches, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        s.position AS status_position, t.position,
        (SELECT count(*) FROM task_dependencies d
           JOIN tasks b ON b.id = d.blocker_id
@@ -71,6 +71,11 @@ WHERE hash = $1 AND revoked_at IS NULL
 RETURNING id, project_id, name;
 
 -- First 'active' column: where a claimed task goes.
+-- Paths coding agents are changing right now (pipeline.md step 5).
+-- name: BusyTouches :many
+SELECT DISTINCT unnest(t.touches)::text AS path FROM task_claims c JOIN tasks t ON t.id = c.task_id
+WHERE c.project_id = $1 AND c.role = 'code';
+
 -- name: FirstActiveStatus :one
 SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'active' ORDER BY position LIMIT 1;
 

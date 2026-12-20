@@ -126,8 +126,12 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	for _, p := range prRows {
 		prs[p.TaskID.String()] = append(prs[p.TaskID.String()], p)
 	}
+	busy, err := s.Q.BusyTouches(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
 	ready := map[string]any{} // task id → {role, rank, reasons}, tasks in agent columns only
-	for _, e := range queue.Rank(facts, today()) {
+	for _, e := range queue.Rank(facts, busy, today()) {
 		ready[e.ID.String()] = map[string]any{"role": e.Role, "rank": e.Rank, "reasons": e.Reasons}
 	}
 	if len(tasks) > MaxBoardTasks {
@@ -793,7 +797,11 @@ func (s *Server) getReady(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": orEmpty(queue.Rank(facts, today()))})
+	busy, err := s.Q.BusyTouches(ctx, pid)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": orEmpty(queue.Rank(facts, busy, today()))})
 }
 
 // today in UTC, like due_at dates.

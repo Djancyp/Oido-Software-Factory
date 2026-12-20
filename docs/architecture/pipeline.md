@@ -1,6 +1,6 @@
 # Ticket Pipeline: Triage → Refine → Rank → Code → Quality — Design
 
-Status: **Accepted** (2026-12-20). Built: steps 1–4 (project members, agent roles, refine hand-back and policy gate, `osf` CLI + MCP).
+Status: **Accepted** (2026-12-20). Built: steps 1–5 (members, agent roles, refine hand-back and policy gate, `osf` CLI + MCP, rank + overlap).
 Builds on board.md, github-issues.md, triage.md and agent-queue.md.
 
 Goal: one place where a team's tickets, the agents working them and the developers driving those
@@ -274,5 +274,12 @@ person. A team needs:
    - Claude Code: `claude mcp add osf -- osf mcp`, run inside the repo.
    - Tests: `TestBriefFencesTicket`, `TestMCPFlow` (real agent API: claim, double claim, follow-up,
      complete → Review). Smoke-tested live through Traefik: `next` → branch + brief → `release`.
-5. **Rank + overlap:** blast radius tiebreaker, `touches` overlap filter on claim.
+5. ✅ **Rank + overlap.** Blast-radius tiebreaker shipped in step 3. Overlap:
+   - `queue.Gate` takes the paths held by current **coding** claims (`BusyTouches`, read under the
+     project lock) and holds a coding task whose `touches` overlap them, reason `overlap` ("changes
+     files another agent is working on"). Shown on the board and in `GET /ready` like any hold.
+   - Any holder counts, not just other developers: one developer's two agents collide the same way.
+   - Unrefined tasks (`touches` empty) never overlap: unknown scope isn't treated as everything.
+   - Prefix overlap reuses the protected-path rule (`queue.Overlaps`).
+   - Tests: `TestRankOverlap`, overlap block in `TestAgentFlow`.
 6. **Quality:** check-run and review webhooks, per-PR summary on the card, failures back to the coder.

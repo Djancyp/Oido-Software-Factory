@@ -57,6 +57,33 @@ func (q *Queries) AgentTokenByHash(ctx context.Context, hash []byte) (AgentToken
 	return i, err
 }
 
+const busyTouches = `-- name: BusyTouches :many
+SELECT DISTINCT unnest(t.touches)::text AS path FROM task_claims c JOIN tasks t ON t.id = c.task_id
+WHERE c.project_id = $1 AND c.role = 'code'
+`
+
+// First 'active' column: where a claimed task goes.
+// Paths coding agents are changing right now (pipeline.md step 5).
+func (q *Queries) BusyTouches(ctx context.Context, projectID pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, busyTouches, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		items = append(items, path)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimBlockers = `-- name: ClaimBlockers :many
 SELECT b.number, b.title FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id
 WHERE d.task_id = $1 ORDER BY b.number
@@ -299,7 +326,6 @@ const firstActiveStatus = `-- name: FirstActiveStatus :one
 SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'active' ORDER BY position LIMIT 1
 `
 
-// First 'active' column: where a claimed task goes.
 func (q *Queries) FirstActiveStatus(ctx context.Context, projectID pgtype.UUID) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, firstActiveStatus, projectID)
 	var id pgtype.UUID
@@ -605,7 +631,7 @@ WITH RECURSIVE down AS (
     SELECT down.root, d.task_id FROM down JOIN task_dependencies d ON d.blocker_id = down.task_id
 )
 SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role::agent_role AS role,
-       t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
+       t.blast_radius, t.touches, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        s.position AS status_position, t.position,
        (SELECT count(*) FROM task_dependencies d
           JOIN tasks b ON b.id = d.blocker_id
@@ -630,6 +656,7 @@ type QueueFactsRow struct {
 	Actionable       pgtype.Bool     `json:"actionable"`
 	Role             AgentRole       `json:"role"`
 	BlastRadius      NullBlastRadius `json:"blast_radius"`
+	Touches          []string        `json:"touches"`
 	AwaitingApproval bool            `json:"awaiting_approval"`
 	StatusPosition   string          `json:"status_position"`
 	Position         string          `json:"position"`
@@ -661,6 +688,7 @@ func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]Queu
 			&i.Actionable,
 			&i.Role,
 			&i.BlastRadius,
+			&i.Touches,
 			&i.AwaitingApproval,
 			&i.StatusPosition,
 			&i.Position,

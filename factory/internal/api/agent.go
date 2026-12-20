@@ -189,7 +189,11 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		ranked := queue.Rank(facts, today())
+		busy, err := q.BusyTouches(ctx, ag.ProjectID) // read under the project lock: no two claims race into one area
+		if err != nil {
+			return err
+		}
+		ranked := queue.Rank(facts, busy, today())
 		i := slices.IndexFunc(ranked, func(e queue.Entry) bool { return e.Role == role && e.Rank == 1 })
 		if i < 0 {
 			return nil

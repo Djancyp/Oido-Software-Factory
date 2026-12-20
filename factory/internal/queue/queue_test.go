@@ -34,7 +34,7 @@ func TestRank(t *testing.T) {
 			r.Actionable = pgtype.Bool{Valid: true}
 			r.OpenSuggestions = 1
 		}),
-	}, today)
+	}, nil, today)
 
 	var titles []string
 	for _, e := range got {
@@ -74,7 +74,7 @@ func TestRankRefine(t *testing.T) {
 	}
 	code := store.QueueFactsRow{Title: "code", Priority: store.TaskPriorityHigh, Role: store.AgentRoleCode,
 		Actionable: pgtype.Bool{Bool: true, Valid: true}, StatusPosition: "a1", Position: "a1"}
-	got := Rank([]store.QueueFactsRow{refine("vague", "a1", 0), refine("sugg", "a2", 1), code, refine("vague2", "a3", 0)}, time.Now())
+	got := Rank([]store.QueueFactsRow{refine("vague", "a1", 0), refine("sugg", "a2", 1), code, refine("vague2", "a3", 0)}, nil, time.Now())
 	ranks := map[string]int{}
 	for _, e := range got {
 		ranks[e.Title] = e.Rank
@@ -112,8 +112,21 @@ func TestRankApprovalAndBlast(t *testing.T) {
 		return store.QueueFactsRow{Title: title, Priority: store.TaskPriorityHigh, Actionable: yes, Role: store.AgentRoleCode,
 			StatusPosition: "a1", Position: "a" + title, BlastRadius: store.NullBlastRadius{BlastRadius: b, Valid: true}, AwaitingApproval: awaiting}
 	}
-	got := Rank([]store.QueueFactsRow{row("1", store.BlastRadiusMedium, false), row("2", store.BlastRadiusLow, false), row("3", store.BlastRadiusHigh, true)}, time.Now())
+	got := Rank([]store.QueueFactsRow{row("1", store.BlastRadiusMedium, false), row("2", store.BlastRadiusLow, false), row("3", store.BlastRadiusHigh, true)}, nil, time.Now())
 	if got[0].Title != "2" || got[1].Title != "1" || got[2].Rank != 0 || !slices.Equal(got[2].Reasons, []string{Approval}) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestRankOverlap(t *testing.T) {
+	yes := pgtype.Bool{Bool: true, Valid: true}
+	row := func(title string, touches ...string) store.QueueFactsRow {
+		return store.QueueFactsRow{Title: title, Priority: store.TaskPriorityHigh, Actionable: yes, Role: store.AgentRoleCode,
+			StatusPosition: "a1", Position: "a" + title, Touches: touches}
+	}
+	got := Rank([]store.QueueFactsRow{row("1", "factory/internal/api/board.go"), row("2", "storefront/"), row("3")},
+		[]string{"factory/internal/api/"}, time.Now())
+	if got[0].Title != "2" || got[1].Title != "3" || got[2].Rank != 0 || !slices.Equal(got[2].Reasons, []string{Overlap}) {
 		t.Fatalf("got %+v", got)
 	}
 }

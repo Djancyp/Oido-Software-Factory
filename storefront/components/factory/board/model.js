@@ -134,6 +134,7 @@ export const HOLD_REASONS = {
   not_actionable: "not actionable",
   suggestions: "triage suggestions to review",
   approval: "needs approval",
+  overlap: "changes files another agent is working on",
 };
 
 export const holdText = (reasons) => (reasons ?? []).map((r) => HOLD_REASONS[r] ?? r).join(", ");
