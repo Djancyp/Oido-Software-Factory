@@ -1,0 +1,83 @@
+export const metadata = { title: "Operations" };
+
+# Operations
+
+<p className="lead">Keeping a factory healthy: health checks, migrations, queues, retention, backups and secret rotation.</p>
+
+## Health
+
+| Check | How |
+|---|---|
+| Gateway | `GET /healthz` on the gateway (pings the database) |
+| Factory | `GET /healthz` on the factory (pings the database) |
+| Postgres, Redis, RabbitMQ | Compose healthchecks (`pg_isready`, `redis-cli ping`, `rabbitmq-diagnostics ping`) |
+| Webhook delivery | GitHub App page → Advanced → Recent deliveries |
+| Routing | Traefik dashboard (dev: `http://localhost:8090`) |
+
+## Migrations
+
+Two migration sets share one database:
+
+- `auth-gateway/db/migrations`, version table `schema_migrations`, run by the `migrate` service.
+- `factory/db/migrations`, version table `factory_schema_migrations`, run by `factory-migrate` **after** the gateway's (factory tables reference `users` and installations).
+
+Both run on every `up`. To roll back one step: `make -C factory migrate-down` (or `-C auth-gateway`). Some down migrations are lossy (e.g. folding agent events into the audit trail); read them before running in production.
+
+## Message queues
+
+GitHub webhooks travel gateway → RabbitMQ → factory:
+
+| Name | Kind | Purpose |
+|---|---|---|
+| `github` | topic exchange | All forwarded events, routing key `<event>.<action>` (`issues.opened`) |
+| `factory.github` | queue | Factory's consumer: issues, labels, pull requests, check suites, reviews |
+| `factory.github.retry` | queue | Failed messages wait 30 s, then go back |
+| `factory.github.parked` | queue | Messages that failed 10 times. Inspect in the management UI |
+
+The gateway answers GitHub only after RabbitMQ confirms the message. If RabbitMQ is down, GitHub gets a 503 and the 6-hourly reconcile repairs the gap. A growing `factory.github` means the factory is down or slow; messages wait safely.
+
+## Background workers (inside the factory)
+
+| Worker | Interval | Does |
+|---|---|---|
+| Triage worker | polls every 2 s | Runs queued triage jobs, with backoff; gives up after 8 attempts |
+| Outbox pusher | continuous | Pushes board edits to GitHub; backoff up to 1 h, honours GitHub's Retry-After |
+| Reconcile | every 6 h | Re-reads issues changed since the last sync |
+| Reaper | every 30 s | Expires agent leases; creates audit partitions 2 months ahead; drops old ones |
+
+## Audit retention
+
+`audit_events` is partitioned by month. The reaper keeps this month plus two ahead, and drops partitions that ended more than `AUDIT_RETENTION_MONTHS` ago (default 13; `0` keeps everything). A default partition catches anything outside the range. Each drop is logged.
+
+Dropping a partition is instant: no long DELETE, no vacuum storm.
+
+## Backups
+
+- **Postgres** holds everything that matters: users, projects, boards, links, triage runs, audit. Back it up (`pg_dump` or continuous archiving).
+- **Redis** holds sessions only. Losing it signs everyone out; nothing else is lost. Enable AOF to survive restarts.
+- **RabbitMQ** holds in-flight webhook events. Losing them is repaired by reconcile.
+- **Secrets**: back up `triage.key` with care. Without it, stored TypeSafe keys can't be decrypted (owners would have to paste them again).
+
+## Rotating secrets
+
+| Secret | How | Effect |
+|---|---|---|
+| GitHub App private key | Generate new on GitHub, replace `github-app.pem`, restart gateway, delete old key | None for users |
+| GitHub client secret | Generate new, update `.env`, restart gateway | New logins use it |
+| Webhook secret | Change on GitHub and in `.env` together, restart gateway | Deliveries in between fail; reconcile repairs |
+| `internal.token` | Replace file, restart gateway and factory together | Pushes pause briefly |
+| `triage.key` | Replace file, restart factory | Every project must re-enter its TypeSafe key |
+| Agent tokens | Revoke in Project Settings → Agents; mint new | That machine's claims expire |
+| A user's sessions | Sign out | Immediate |
+
+## Scaling notes
+
+Designed headroom, and what to change when you pass it:
+
+| Limit | Today | Next step |
+|---|---|---|
+| Board writes per project | Serialised by a project row lock | Per-column locks |
+| Live updates | Postgres LISTEN/NOTIFY per replica | RabbitMQ fanout for wake-ups |
+| Audit volume | Postgres, monthly partitions | Stream out by cursor to an analytics store, keep Postgres as record |
+| Flow metrics | Computed on request | Daily rollup table |
+| Rate limiting | In-memory per Traefik instance | Redis-backed when running several Traefik replicas |

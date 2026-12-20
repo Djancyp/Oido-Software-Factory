@@ -1,0 +1,49 @@
+/* Prose for MDX docs pages. Theme tokens only, so light/dark follow the app. */
+.docs-prose {
+  line-height: 1.7;
+  color: var(--foreground);
+}
+.docs-prose > * + * { margin-top: 1rem; }
+.docs-prose h1 { font-size: 2.25rem; line-height: 1.2; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 0.5rem; }
+.docs-prose h2 { font-size: 1.5rem; font-weight: 600; letter-spacing: -0.01em; margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.docs-prose h3 { font-size: 1.15rem; font-weight: 600; margin-top: 2rem; }
+.docs-prose h2, .docs-prose h3 { scroll-margin-top: 5rem; }
+.docs-prose p, .docs-prose li { color: color-mix(in oklab, var(--foreground) 88%, transparent); }
+.docs-prose a { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in oklab, currentColor 40%, transparent); }
+.docs-prose a:hover { text-decoration-color: currentColor; }
+.docs-prose ul { list-style: disc; padding-left: 1.5rem; }
+.docs-prose ol { list-style: decimal; padding-left: 1.5rem; }
+.docs-prose li + li { margin-top: 0.35rem; }
+.docs-prose li > ul, .docs-prose li > ol { margin-top: 0.35rem; }
+.docs-prose strong { font-weight: 600; color: var(--foreground); }
+.docs-prose :not(pre) > code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.875em;
+  padding: 0.1em 0.35em;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+}
+.docs-prose pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  line-height: 1.6;
+  padding: 1rem 1.25rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--muted);
+  overflow-x: auto;
+}
+.docs-prose blockquote {
+  border-left: 3px solid var(--border);
+  padding: 0.25rem 0 0.25rem 1rem;
+  color: var(--muted-foreground);
+}
+.docs-prose hr { border-color: var(--border); margin: 2.5rem 0; }
+.docs-table { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.docs-prose table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.docs-prose th { text-align: left; font-weight: 600; background: var(--muted); }
+.docs-prose th, .docs-prose td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+.docs-prose tr:last-child td { border-bottom: 0; }
+.docs-prose .lead { font-size: 1.15rem; color: var(--muted-foreground); }
+.docs-pager:hover { background: var(--muted); }
+.docs-pager:focus-visible { outline: 3px solid color-mix(in oklab, var(--ring) 50%, transparent); }

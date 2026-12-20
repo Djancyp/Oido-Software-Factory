@@ -1,0 +1,72 @@
+export const metadata = { title: "GitHub App setup" };
+
+# GitHub App setup
+
+<p className="lead">One GitHub App does both jobs: sign-in, and access to exactly the repositories each user grants.</p>
+
+Why an App and not an OAuth App: an OAuth App with the `repo` scope can read and write **every** repo a user can reach, forever. An App gets per-repo consent, minimal permissions, 1-hour tokens and webhooks, and is accepted by organisations that block OAuth Apps.
+
+## Create it
+
+On GitHub: **Settings → Developer settings → GitHub Apps → New GitHub App** (or under an organisation's settings). Replace `<domain>` with your `DOMAIN`.
+
+### General
+
+| Field | Value |
+|---|---|
+| Homepage URL | `https://<domain>` |
+| Callback URL | `https://<domain>/api/auth/github/callback` |
+| Expire user authorization tokens | **On** |
+| Request user authorization (OAuth) during installation | **Off** (that flow skips the login's `state` check, so it's rejected) |
+| Setup URL | `https://<domain>/api/github/setup` |
+| Redirect on update | **On** |
+| Webhook | **Active** |
+| Webhook URL | `https://<domain>/api/github/webhook` (in dev the gateway keeps this pointed at the tunnel) |
+| Webhook secret | `openssl rand -hex 32`; the same value goes in `GITHUB_WEBHOOK_SECRET` |
+
+### Permissions
+
+| Scope | Permission | Used for |
+|---|---|---|
+| Repository: Metadata | Read | Required by GitHub |
+| Repository: Contents | Read & write | Repo access |
+| Repository: Issues | Read & write | Issue sync |
+| Repository: Pull requests | Read & write | Linking PRs to tasks |
+| Repository: Checks | Read | Quality stage |
+| Account: Email addresses | Read | Your email on your profile |
+
+### Subscribe to events
+
+Installation target, Issues, Label, Pull request, Check suite, Pull request review. (Installation and Installation repositories events are always sent to Apps.)
+
+### Where can it be installed
+
+*Only on this account* for a private factory; *Any account* to let others install it.
+
+## Collect the credentials
+
+| From the App page | Into |
+|---|---|
+| App ID | `GITHUB_APP_ID` |
+| The App's URL name (`github.com/apps/<slug>`) | `GITHUB_APP_SLUG` |
+| Client ID | `GITHUB_CLIENT_ID` |
+| Generate a client secret | `GITHUB_CLIENT_SECRET` |
+| Generate a private key (`.pem` download) | `secrets/github-app.pem` |
+| The webhook secret you chose | `GITHUB_WEBHOOK_SECRET` |
+
+Restart the gateway after changing them.
+
+## Changing permissions later
+
+When you add a permission or event (e.g. Checks for the quality stage), every installation owner must **accept the new permissions** on GitHub (they get an email and a banner). Until then, calls needing the new permission fail; repos show the error on the project overview, e.g. "Accept the new Issues permission on GitHub".
+
+## How the factory uses the App
+
+- **Sign-in** uses the App's user authorization (OAuth web flow with state and PKCE). The user token is used once, during login, to list which installations the user can use, then discarded. No user tokens are stored.
+- **Repo work** (issue sync, PR links) uses 1-hour installation tokens minted from the private key. Only the gateway holds the key; the factory asks the gateway for a token scoped to one repo over an internal port.
+- Issue edits from the board appear as `<app-slug>[bot]` on GitHub.
+- Agents don't use the App at all: they push with the developer's own credentials.
+
+## Key hygiene
+
+The private key can mint write tokens for every installation. Treat a leak as an incident: generate a new key on the App page, delete the old one, replace `secrets/github-app.pem`, restart the gateway.

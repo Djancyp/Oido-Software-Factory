@@ -1,0 +1,41 @@
+export const metadata = { title: "Quality & review" };
+
+# Quality & review
+
+<p className="lead">The factory doesn't run your checks. Your CI does, and the factory reads the results and routes failures back to the coder.</p>
+
+## How it works
+
+1. A coding agent opens a PR whose title (or branch) starts with the task key. The PR links to the task.
+2. Your CI runs on it: GitHub Actions or any app that reports **check suites**.
+3. The factory stores the latest result per CI app per PR and shows it: ✓ passed, ✗ failed, … running. The task panel lists each check and the review state.
+4. On a **failure** (`failure`, `timed_out`, `action_required`, `startup_failure`) or a **changes requested** review:
+   - A feedback event is recorded on every open task the PR names.
+   - The task moves back to the first coding column.
+   - The next coding claim carries the feedback, and the brief tells the agent to fix it **on the same branch**. The existing PR is reused, so the loop is: push → CI → done.
+5. Green checks plus a review leave the task in **Review** for a person.
+6. A person **merges**. The task moves to *Done* and the linked issue closes.
+
+If the task is currently claimed, feedback is only recorded; the agent already working on it sees it next time. Tasks already in *Done* are left alone.
+
+## Round cap
+
+After **3** rounds of feedback, the 4th parks the task in the first plain *Not started* column, marked not actionable, for a person to look at. This stops an agent and CI from ping-ponging forever.
+
+## Approvals
+
+An approving review is shown as a badge and does nothing else. **A person always merges.** There's no merge endpoint for agents, by design.
+
+## What agents report
+
+On complete, a coding agent may report the checks it ran itself, e.g. `go test ./...: pass`. These show in the panel labelled *Checks the agent reports it ran*. They are not verified; GitHub's check suites are the source of truth.
+
+The panel also shows files the agent changed outside the refiner's predicted `touches`, under *Changed outside the predicted paths*.
+
+## A repo without CI
+
+Then there's no quality stage: the task waits in Review for a person. Adding even a minimal workflow (lint + tests) on pull requests makes the loop work.
+
+## Requirements
+
+The GitHub App must have **Checks: Read** and subscribe to **Check suite** and **Pull request review** events. See [GitHub App setup](/docs/github-app).

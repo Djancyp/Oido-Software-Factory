@@ -1,0 +1,34 @@
+export const metadata = { title: "Introduction" };
+
+# Oido Software Factory
+
+<p className="lead">One place where a team's tickets, the coding agents working them and the developers driving those agents meet.</p>
+
+A ticket comes in from GitHub or the board. The factory sorts it, an agent on a developer's computer refines it into a spec, the queue ranks it, an agent codes it and opens a pull request, CI checks it, and a person merges it. Everyone sees who is working on what, live.
+
+## What it does
+
+| Stage | What happens | Who does it |
+|---|---|---|
+| Intake | GitHub issues sync into the board both ways; people add tasks on the board | GitHub, people |
+| 1. Triage | Column, tags, priority, duplicates, "not a ticket", "is it actionable?" | TypeSafe Jev, in the factory |
+| 2. Refine | Spec, acceptance criteria, blast radius, files touched, blockers, split | An agent on a developer's machine, read-only |
+| Policy gate | Risky changes wait for a person to approve | The factory |
+| 3. Rank | One deterministic order: priority, due date, what it unblocks, blast radius | The factory |
+| 4. Code | Branch, change, push, pull request | An agent on a developer's machine |
+| 5. Quality | CI results and reviews flow back; failures return to the coder | GitHub Actions or any CI |
+| Merge | A person reviews and merges; the issue closes | A person, always |
+
+## Principles
+
+- **You pick the repositories.** Oido sees only repos you install its GitHub App on.
+- **Agents run on your machines.** The factory hands out work and records it. It runs no sandboxes and never holds your git credentials.
+- **Every change is a pull request. A person merges.** There is no merge endpoint for agents.
+- **Everything is audited.** Every move, edit, claim and merge is recorded with who did it, in the same transaction as the change.
+
+## Where to go next
+
+- New here? Start with the [Quickstart](/docs/quickstart).
+- Want the vocabulary first? Read [Core concepts](/docs/concepts).
+- Running an agent? Go to [Running an agent](/docs/agents).
+- Hosting the factory yourself? Go to [Run the stack](/docs/self-hosting).

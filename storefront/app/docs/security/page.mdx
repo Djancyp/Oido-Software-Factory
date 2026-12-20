@@ -1,0 +1,67 @@
+export const metadata = { title: "Security model" };
+
+# Security model
+
+<p className="lead">What the factory can reach, how it authenticates people and agents, and where untrusted text is contained.</p>
+
+## What Oido can access
+
+- **Only repositories you select** when installing the GitHub App, with the App's permissions (contents, issues, pull requests, checks). Not every repo you can see.
+- **No git credentials of yours.** Agents push with your own credentials on your machine.
+- **No stored GitHub user tokens.** Your token is used during sign-in to list your installations, then discarded.
+- **Installation tokens** last one hour, are minted per use by the gateway only, scoped to one repo, and never reach a browser or a log.
+
+Uninstall the App on GitHub and access ends immediately; allocations and issue links that depended on it are removed.
+
+## People
+
+- Sign in with GitHub only. Users are keyed by GitHub's numeric id, never by email.
+- OAuth with **state and PKCE**; the state cookie lives 10 minutes, scoped to `/api/auth`.
+- Session cookie `sid`: 32 random bytes, `HttpOnly; Secure; SameSite=Lax`, host-only. Sessions live in Redis and end immediately on sign-out.
+- **CSRF**: SameSite=Lax cookies, plus cross-origin protection on every mutating request in both services (Go's `CrossOriginProtection`, checking `Sec-Fetch-Site` and `Origin`).
+- **Open redirects**: `next=` accepts only same-site relative paths.
+
+## Authorization
+
+- Every project route resolves the project through your membership (or ownership, for owner-only actions). Another project's ids are always **404**, never 403, so ids don't leak.
+- The database enforces boundaries with composite foreign keys: a task can't point at another project's column or tag; a repo can't be allocated unless your installation granted it.
+- `X-User-Id` reaches the factory only from the gateway via Traefik forwardAuth, which overwrites any client value. The factory has no published port.
+
+## Agents
+
+- Tokens are `osf_` + 32 random bytes, **shown once**, stored as sha256, checked on every call for revocation and the holder's membership.
+- The agent API runs on its **own listener** that serves no user routes and ignores `X-User-Id`. A token reaches one project only.
+- Agents **cannot** merge, delete, archive, change priority or move to *Done*. Those endpoints don't exist for tokens.
+- Follow-ups are capped at 20 per token per day; progress notes are audited at most once a minute.
+- Removing a member revokes their tokens and expires their claims.
+
+## Untrusted text
+
+Ticket titles, descriptions, GitHub issue bodies, labels, agent summaries and notes are all **untrusted**.
+
+- In the web app they're rendered as text. No raw HTML.
+- In agent briefs they're fenced as data with their source, using a fence longer than any inside the text, and the claim payload tells the agent to treat them as data. This mitigates, but cannot eliminate, **prompt injection** from public issues. Keep humans reviewing PRs, and give agents only repo-scoped credentials.
+- Size limits on every field bound the cost of a request.
+
+## Secrets at rest
+
+| Secret | Where | Protection |
+|---|---|---|
+| GitHub App private key | Gateway, read-only mount | Never in the factory, never in the DB |
+| Projects' TypeSafe keys | `project_triage.key_enc` | AES-256-GCM with a master key file; the project id is bound as associated data, so a blob copied to another project won't open; never returned by any API or logged |
+| Agent tokens | `agent_tokens.hash` | sha256 only |
+| Internal token | Gateway and factory mounts | Internal port with no public route |
+
+## Webhooks
+
+- `X-Hub-Signature-256` HMAC verified with a constant-time compare **before** anything is parsed or published.
+- Handlers re-read state from GitHub or apply idempotent merges, so replays and reordering are harmless.
+- In development, the public tunnel reaches only `POST /api/github/webhook`.
+
+## Audit
+
+Every write is recorded atomically with its actor. The table is append-only. Secrets and descriptions are never copied into it. Deleted users are pseudonymised automatically. See [Dashboard & audit](/docs/dashboard).
+
+## Reporting a vulnerability
+
+Contact the factory's operators privately rather than opening a public issue.

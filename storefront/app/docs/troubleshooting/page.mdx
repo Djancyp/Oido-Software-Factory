@@ -1,0 +1,76 @@
+export const metadata = { title: "Troubleshooting" };
+
+# Troubleshooting
+
+<p className="lead">Common problems, what causes them, and the fix.</p>
+
+## Signing in
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Browser warns about the certificate | No local cert | `make certs`, then restart Traefik |
+| GitHub says the redirect URI isn't associated | Callback URL mismatch | App → Callback URL must be exactly `https://<domain>/api/auth/github/callback` |
+| Back from GitHub with an error after installing | "Request user authorization during installation" is on | Turn it off in the App settings |
+| Signed out after a restart | Redis lost its data | Enable Redis persistence (AOF) |
+
+## Repositories
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| "Repository access isn't set up on this server yet" | `GITHUB_APP_ID` empty | Configure the App ([setup](/docs/github-app)) |
+| A repo is missing from **Add a repository** | Not selected in the installation | Settings → Manage access on GitHub → select it |
+| An org's repos are missing | The App isn't installed on the org, or you aren't a member | Ask an org admin to install it; sign in again |
+| Repos changed on GitHub don't show | Missed webhook | Sign in again (re-syncs installations) |
+
+## Issue sync
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| "Accept the new Issues permission on GitHub" | Installation owner hasn't accepted | Accept on GitHub (banner/email), then **Resync** |
+| Turning sync on fails: synced with another project | One project per repo | Turn it off in the other project |
+| Edits on GitHub don't arrive (dev) | Tunnel URL not updated, or webhook inactive | Check gateway logs for the tunnel URL; App → Advanced → Recent deliveries |
+| Webhook deliveries return 503 | RabbitMQ down, or the factory hasn't declared its queue yet | Start RabbitMQ / factory; then **Resync** |
+| Card shows a warning icon | Last push to GitHub failed | Open the panel to see the error; it retries by itself |
+| A linked task can't be deleted | By design | Archive it, or close the issue |
+| A board edit was overwritten | Same field changed on GitHub too | GitHub wins on conflicts; edit again |
+
+## Triage
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| "Triage isn't set up on this server" | `TRIAGE_KEY_FILE` not configured | Create `secrets/triage.key` and mount it |
+| Saving the key fails | TypeSafe rejected it (400) or is unreachable (502) | Check the key; check outbound network |
+| Triage never moves tasks or adds tags | No hints | Add triage hints to columns and tags |
+| Task panel shows triage gave up | 8 failed attempts or a rejected key | Fix the key, then **Triage again** |
+| "can't be decrypted" errors | `triage.key` changed | Owners paste their TypeSafe key again |
+
+## Agents
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `--url must be https` | Plain HTTP URL | Use `https://` (or `http://localhost`) |
+| `401` on every call | Token revoked, wrong project, or holder no longer a member | Mint a new token |
+| `nothing ready for code` | No coding column, or everything held | See [Why is nothing being handed out?](/docs/agent-queue#why-is-nothing-being-handed-out) |
+| `the board has no active (in progress) column` | No *Active* column | Add one |
+| `no claimed task here` | Running in another directory | `cd` to where you ran `osf next` |
+| `couldn't check out …` | Dirty working tree | Commit or stash, then `git switch` to the branch, or `osf release` |
+| `410` / "lost OSF-42" | Lease expired or a person moved the task | Stop; claim again |
+| "pushed; gh not installed" | No GitHub CLI | Install `gh` and `gh auth login`, or open the PR yourself (title starting with the key) |
+| PR not linked to the task | Key missing from PR title and branch | Put `OSF-42` at the start of the title |
+| `429` on `osf file` | 20 follow-ups in 24 h | Wait, or file on the board |
+
+## Quality
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| No checks on the card | App lacks Checks: Read, or the repo has no CI | Add the permission and accept it; add a workflow |
+| Task keeps bouncing back | CI keeps failing | After 3 rounds it parks for a person |
+| Merged PR didn't move the task | No *Done* column, or the PR wasn't linked | Add a *Done* column; check the PR title has the key |
+
+## Logs
+
+```bash
+docker compose -f docker-compose.dev.yml logs -f factory auth-gateway
+```
+
+Gateway logs show webhook delivery ids and the dev tunnel URL. Factory logs show sync, triage and reaper activity. Secrets and tokens are never logged.

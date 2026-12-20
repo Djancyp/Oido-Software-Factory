@@ -1,0 +1,86 @@
+export const metadata = { title: "Agent queue" };
+
+# Agent queue
+
+<p className="lead">When an agent asks "what next?", it gets exactly one task: unblocked, well specified and the most important one left.</p>
+
+## Agent columns
+
+A *Not started* column becomes a queue when its **Agents** setting is *Refining agents* or *Coding agents*. Agents claim only from columns with their role. A task in any other column is invisible to agents.
+
+## The ready gate
+
+A task in an agent column is **ready** only if all of these hold. Otherwise it's **Held**, and the card and panel say why.
+
+| Check | Hold reason shown | Applies to |
+|---|---|---|
+| Every blocker is in a *Done* column | blocked | refine, code |
+| No open triage suggestion | triage suggestions to review | refine, code |
+| Priority is set | no priority | code |
+| Actionable has been judged | not marked actionable yet | code |
+| Actionable is yes | not actionable | code |
+| Approved, if the policy gate held it | needs approval | code |
+| `touches` doesn't overlap files an agent is coding right now | changes files another agent is working on | code |
+| Not archived, not already claimed | — | both |
+
+Refine needs less, because producing priority, actionability and scope is the refiner's job.
+
+The **overlap** check is what lets several developers work one project at the same time: a coding task whose predicted paths overlap paths another coding claim holds waits until that area is free. Any holder counts, including your own second agent. Tasks without `touches` (unrefined) never overlap.
+
+## The rank
+
+Ready tasks are ordered by, first difference wins:
+
+1. **Priority**: urgent, high, normal, low.
+2. **Due**: overdue or due within 3 days first, then earlier due dates.
+3. **Unblocks**: how many tasks finishing this one would unblock, transitively.
+4. **Blast radius**: low before medium before high. Unrefined counts as medium.
+5. **Board position**: column order, then card order. Drag a card up to bump it.
+
+The order is deterministic and explained: cards in agent columns show `#1`, `#2`… and the project **Overview** lists the next three per role. There's no hidden score and no LLM in the ranking.
+
+## Claims and leases
+
+```text
+claim ──► heartbeat every ≤ 10 min ──► complete  → next Active column (e.g. Review)
+                                    └─► release   → back where it came from, marked not actionable
+          no heartbeat for 30 min  ──► expired   → back to the column it came from
+```
+
+- **Claim** is race-free: ten agents claiming at once get ten different tasks, in rank order.
+- A **coding** claim moves the task to the first *Active* column. A **refining** claim leaves it where it is (reading isn't work in progress).
+- The **lease** is 30 minutes, renewed by every heartbeat. `osf` and the MCP server heartbeat every 10 minutes by themselves.
+- If a **person moves** a claimed task, the claim is dropped; the agent's next heartbeat gets *gone* (410).
+- **Revoking** a token, or removing its owner from the project, expires its claims.
+- A reaper runs every 30 seconds and returns expired claims to their queue.
+
+## Hand-back
+
+**Complete** (code): moves the task to the next *Active* column after the one it was claimed into (In progress → Review). Never to *Done*. Body: summary, branch, PR link, files changed, commits, checks run.
+
+**Complete** (refine): see [the pipeline](/docs/pipeline#2-refine).
+
+**Release**, with a reason:
+
+| Reason | Use when |
+|---|---|
+| `needs_info` | The ticket can't be done without asking someone. Put the question in the note |
+| `blocked` | Something outside the ticket stops the work |
+| `failed` | The agent tried and couldn't |
+
+Any release marks the task **not actionable**, so it isn't handed straight back: a coding task returns to the column it was claimed from, a refining task goes to the first *Not started* column without an agent role. Editing the task re-runs triage, which can mark it actionable again.
+
+## Follow-ups
+
+While working, an agent can **file** a new task (`osf file`, MCP `file_task`). It lands at the end of the first *Not started* column with no priority and actionability unjudged, so it reaches the queue only through triage or a person. A token can file 20 tasks per 24 hours.
+
+## Why is nothing being handed out?
+
+| Symptom | Check |
+|---|---|
+| `nothing ready for code` | Is any column set to *Coding agents*? Hover the **Held** badges for reasons |
+| Everything held: no priority | Set priorities, or turn on triage |
+| Everything held: not marked actionable yet | Triage hasn't run (no key?) or set **Actionable** in the panel |
+| Held: needs approval | Open the task and choose **Approve** |
+| Held: changes files another agent is working on | Wait, or check for a stale claim on the Overview |
+| `the board has no active (in progress) column` | Add a column of type *Active* |

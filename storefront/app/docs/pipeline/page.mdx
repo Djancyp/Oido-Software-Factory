@@ -1,0 +1,103 @@
+export const metadata = { title: "The pipeline" };
+
+# The pipeline
+
+<p className="lead">How a ticket travels from intake to a merged pull request, and who acts at each step.</p>
+
+```text
+Intake        GitHub issue or board task
+  │
+1 Triage      Jev sorts it ── junk / duplicate → archived, vague → Needs info
+  │
+  ▼  Refine column (Refining agents)
+2 Refine      agent on a dev machine, read-only → spec, blast radius, touches
+  │
+  ├─ policy gate: high blast radius or protected path → held until a person Approves
+  ▼  Ready column (Coding agents)
+3 Rank        priority → due → unblocks → blast radius → position
+  │
+4 Code        agent on a dev machine → branch → PR "OSF-42 …"
+  │
+5 Quality     CI + review ── fail / changes requested → back to Ready with feedback
+  │
+Review        a person merges → Done, issue closed
+```
+
+## Board setup for the pipeline
+
+| Column | Type | Agents | Triage hint |
+|---|---|---|---|
+| Inbox / To do | Not started | No agents | optional |
+| Needs info | Not started | No agents | "Too vague to start: needs a person to add detail" |
+| **Refine** | Not started | **Refining agents** | "A clear piece of work that still needs a spec" |
+| **Ready** | Not started | **Coding agents** | — |
+| In progress | Active | — | — |
+| Review | Active | — | — |
+| Done | Done | — | — |
+
+You can name these anything. What matters is the **type** and the **Agents** setting. A claimed coding task moves to the first *Active* column; a completed one moves to the next *Active* column after it (In progress → Review). Without an *Active* column, claims fail with "the board has no active (in progress) column".
+
+## 1. Triage
+
+Sorts every new ticket (see [Ticket triage](/docs/triage)). With a hint on the Refine column, work items land there automatically. Junk and duplicates are archived; vague tickets go to Needs info.
+
+## 2. Refine
+
+A developer's agent claims with `role=refine`. It reads the repo (it must not change code) and hands back:
+
+```json
+{
+  "summary": "What to change and why (Markdown). This is the spec.",
+  "acceptance": ["Search returns 429 after 30 requests/min per IP", "Limit is configurable"],
+  "blast_radius": "medium",
+  "touches": ["api/search/", "config/limits.go"],
+  "blockers": ["OSF-9"],
+  "priority": "high",
+  "split": [{ "title": "Document the limit", "description": "…" }]
+}
+```
+
+| Field | Effect |
+|---|---|
+| `summary` + `acceptance` | Become the spec sent to the coding agent ("Done when: …"). The description is never rewritten |
+| `blast_radius` | `low`, `medium` or `high`. Required. Feeds the gate and rank |
+| `touches` | Path prefixes. Feeds the protected-path gate and the overlap check |
+| `blockers` | Task keys that must finish first. Added as dependencies |
+| `priority` | Fills a blank priority only |
+| `split` | Child tasks filed like follow-ups, each blocking the parent |
+
+The task is marked actionable and moves to the first coding column. If the agent releases it instead, it goes to the first *Not started* column without an agent role, so it isn't handed straight back.
+
+**Editing a refined task** (title or description) before a coder claims it clears the refinement and sends it back to the Refine column. That works for edits on GitHub too.
+
+## Policy gate
+
+After refining, the factory decides whether a person must approve:
+
+| Condition | Result |
+|---|---|
+| `blast_radius` is `high` | Held: **needs approval** |
+| A `touches` path overlaps a **protected path** | Held: **needs approval** |
+| Otherwise | Ready as soon as it's unblocked and prioritised |
+
+Protected paths are set by the owner in **Project Settings → Protected paths**, one prefix per line, e.g. `db/migrations/`, `auth/`, `.github/workflows/`. Prefixes match at path boundaries: `auth/` covers `auth/login.go` but `auth` doesn't cover `author.go`.
+
+A held task stays in the coding column with a **Held** badge and an **Approve** button in its panel. Any member can approve. Re-refining resets approval.
+
+## 3. Rank
+
+See [Agent queue](/docs/agent-queue) for the full gate and order. In short: unblocked, prioritised, actionable, approved and non-overlapping tasks are ranked by priority, due date, how much they unblock, and lower blast radius first; board position breaks ties.
+
+## 4. Code
+
+A developer's agent claims with `role=code` and gets a brief: the ticket, the spec, finished blockers, any CI feedback, the repo and a suggested branch. It works on that branch on the developer's machine, pushes with the developer's own git credentials, and opens a PR whose title starts with the key. On complete it reports a summary, the files it changed, commits and the checks it ran.
+
+The task panel compares the files actually changed with the refiner's `touches` and lists anything **Changed outside the predicted paths**, so a wrong prediction is visible before review.
+
+## 5. Quality and review
+
+CI runs on the PR. Failures and "changes requested" reviews send the task back to the coding queue with the failure attached; green checks leave it in Review. A person merges. See [Quality & review](/docs/quality).
+
+## What agents can never do
+
+There are no agent endpoints for merging, moving to *Done*, deleting, archiving or changing priority. The factory hands out work; people decide what ships.

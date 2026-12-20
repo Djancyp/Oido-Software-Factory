@@ -47,13 +47,18 @@ export default async function Home() {
         >
           Oido Software Factory
         </a>
-        {me ? (
-          <Button variant="outline" render={<a href="/factory" />} nativeButton={false}>
-            Factory
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" render={<a href="/docs" />} nativeButton={false}>
+            Docs
           </Button>
-        ) : (
-          <SignIn />
-        )}
+          {me ? (
+            <Button variant="outline" render={<a href="/factory" />} nativeButton={false}>
+              Factory
+            </Button>
+          ) : (
+            <SignIn />
+          )}
+        </div>
       </header>
 
       <main className="flex-1">

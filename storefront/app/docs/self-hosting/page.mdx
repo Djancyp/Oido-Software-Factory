@@ -1,0 +1,107 @@
+export const metadata = { title: "Run the stack" };
+
+# Run the stack
+
+<p className="lead">Bring up the whole factory on your machine with Docker Compose: Traefik, Postgres, Redis, RabbitMQ, the gateway, the factory and the web app.</p>
+
+## Prerequisites
+
+- Docker with Compose v2
+- [mkcert](https://github.com/FiloSottile/mkcert) for a locally trusted HTTPS certificate
+- `openssl` for secrets
+- A GitHub account to create the GitHub App
+- Optional: a TypeSafe API key per project, for triage
+- Go 1.27+ only if you build `osf` locally
+
+## 1. Clone and configure
+
+```bash
+git clone <repo-url> oido && cd oido
+cp .env.example .env
+```
+
+Edit `.env`. At minimum, change every `changeme` password. `DOMAIN=oido.localhost` works with no `/etc/hosts` change, because `*.localhost` resolves to `127.0.0.1`. Every variable is described in [Configuration](/docs/configuration).
+
+## 2. Create the secrets
+
+```bash
+mkdir -p secrets
+umask 077
+openssl rand -hex 32 > secrets/internal.token   # gateway ⇄ factory internal API
+openssl rand -hex 32 > secrets/triage.key       # seals projects' TypeSafe keys
+# secrets/github-app.pem                         # the GitHub App private key (step 4)
+```
+
+`secrets/` and `.env` are git-ignored. Keep them out of images, logs and chat.
+
+## 3. Trust HTTPS locally
+
+```bash
+make certs
+```
+
+This installs mkcert's local CA and writes a certificate for `$DOMAIN` and `*.$DOMAIN` to `docker/traefik/certs/`. Without it, Traefik serves its self-signed default and browsers warn.
+
+## 4. Create the GitHub App
+
+Follow [GitHub App setup](/docs/github-app), then fill `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_APP_ID`, `GITHUB_APP_SLUG` and `GITHUB_WEBHOOK_SECRET` in `.env`, and save the private key as `secrets/github-app.pem`.
+
+Leaving `GITHUB_APP_ID` empty runs the factory in **login-only** mode: you can sign in and use boards, but can't add repos.
+
+## 5. Start
+
+```bash
+docker compose -f docker-compose.dev.yml up --build
+```
+
+Startup order is handled for you: Postgres, Redis and RabbitMQ become healthy, the gateway's migrations run, then the factory's, then the services start.
+
+| URL | What |
+|---|---|
+| `https://oido.localhost` | The web app |
+| `https://oido.localhost/docs` | These docs |
+| `https://oido.localhost/api` | Auth gateway |
+| `https://oido.localhost/api/factory` | Factory API |
+| `http://localhost:8090` | Traefik dashboard (dev only) |
+| `http://localhost:15672` | RabbitMQ management UI |
+
+Sign in, install the App on a test repo, and follow the [Quickstart](/docs/quickstart).
+
+## Webhooks in development
+
+GitHub can't reach `oido.localhost`. The dev stack includes a `tunnel` service (a Cloudflare quick tunnel, no account needed) that exposes **only** `POST /api/github/webhook`, through a separate Traefik entrypoint bound to `127.0.0.1:8089`. Everything else on the tunnel is a 404.
+
+The tunnel's hostname changes on every restart. The gateway watches it (`DEV_TUNNEL_METRICS_URL`) and updates the App's webhook URL on GitHub by itself, every 30 seconds. **Unset `DEV_TUNNEL_METRICS_URL` in production.**
+
+## Developing
+
+Services run with live reload (Go via `air`, Next.js via `next dev`); source directories are mounted.
+
+```bash
+# database
+make -C factory migrate-up            # apply pending factory migrations
+make -C factory migrate-new name=x    # new migration pair
+make -C factory sqlc                  # regenerate the typed queries
+make -C auth-gateway migrate-up       # same for the gateway
+
+# tests (need the dev Postgres and RabbitMQ running)
+docker compose -f docker-compose.dev.yml exec factory go test ./...
+docker compose -f docker-compose.dev.yml exec auth-gateway go test ./...
+node --test storefront/components/factory/**/*.test.mjs
+
+# the developer CLI
+make -C factory osf                   # → factory/bin/osf
+```
+
+## Production notes
+
+The compose file is a development stack. For production:
+
+- Build the `production` targets of each Dockerfile (the storefront uses Next's standalone output).
+- Use a real certificate (Traefik's ACME resolver) and a real `DOMAIN`. Set `PUBLIC_URL` accordingly.
+- Don't publish Postgres, Redis, RabbitMQ or Traefik's dashboard ports. Remove `--api.insecure`.
+- Remove the `tunnel` service and `DEV_TUNNEL_METRICS_URL`; point the App's webhook at `https://<domain>/api/github/webhook`.
+- Enable Redis persistence (AOF), or a restart signs everyone out.
+- Mount secrets read-only from your secret store, not from the repo directory.
+- Back up Postgres. It holds everything except sessions.
+- See [Operations](/docs/operations).
