@@ -2,13 +2,13 @@ import { Trash2Icon } from "lucide-react";
 import { notFound, redirect } from "next/navigation";
 
 import { deleteProject } from "@/app/factory/actions";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AgentTokens } from "@/components/factory/agent-tokens";
 import { ProjectMembers } from "@/components/factory/project-members";
 import { ProjectRepos } from "@/components/factory/project-repos";
 import { ProtectedPaths } from "@/components/factory/protected-paths";
 import { TriageHints, TriageKey } from "@/components/factory/triage-settings";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
-import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { factory, getInstallations, getMe } from "@/lib/auth";
 
@@ -152,13 +152,23 @@ export default async function SettingsPage({ params }) {
             <AccordionTrigger className="text-lg font-semibold text-destructive">Delete project</AccordionTrigger>
             <AccordionContent className="flex flex-col gap-4 pt-2 pb-6">
               <p className="text-sm text-muted-foreground">Removes the project, its board and its tasks.</p>
-              <form action={deleteProject}>
-                <input type="hidden" name="id" value={project.id} />
-                <Button type="submit" variant="destructive">
-                  <Trash2Icon data-icon="inline-start" />
-                  Delete project
-                </Button>
-              </form>
+              <div>
+                <ConfirmDialog
+                  trigger={
+                    <>
+                      <Trash2Icon data-icon="inline-start" />
+                      Delete project
+                    </>
+                  }
+                  title={`Delete “${project.name}”?`}
+                  description="Its board, tasks, members and agent tokens are deleted with it. Linked GitHub repositories and issues are not touched."
+                  confirmLabel="Delete project"
+                  confirmText={project.key}
+                  action={deleteProject}
+                >
+                  <input type="hidden" name="id" value={project.id} />
+                </ConfirmDialog>
+              </div>
             </AccordionContent>
           </AccordionItem>
         )}
