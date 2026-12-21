@@ -32,12 +32,18 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   `git add|commit|status|diff|log|show`; the daemon commits whatever is left. Refine is read-only. Both are denied `git push`, `gh` and
   `osf`. Project test and lint commands come from the repo's `.claude/settings.json` allow list
   (worktrees read the committed copy).
-- **Failure = release and move on.** The agent's `{"release": "needs_info|blocked|failed", "note"}`,
-  a non-zero exit, an unparsable answer, no commits, a push/PR error or a rejected hand-back each
-  release with that reason and note. A lost lease (410) stops the agent; nothing is released.
-  Ctrl-C releases every held ticket ("osf run was stopped").
-- **Guardrails.** `--timeout 45m` per ticket (agent killed, ticket released), `--max N` claims per
-  run, `--model-code` / `--model-refine`.
+- **Failure = release and move on.** A failed agent run (non-zero exit or unparsable answer) or a
+  rejected hand-back (`codeHandBack` or `complete` error) is retried in the same worktree up to
+  `--retries` times (default 1), keeping the claim and heartbeat. Each retry logs the attempt and
+  previous error and appends that failure to the prompt. After the last attempt, the ticket is
+  released as failed with that attempt's note. The agent's `{"release": "needs_info|blocked|failed",
+  "note"}`, a lost lease (410), Ctrl-C and an agent timeout are not retried: the explicit release
+  hands back with that reason and note, 410 stops the agent with nothing released, Ctrl-C releases
+  every held ticket ("osf run was stopped"), and a timeout releases at once (a retry would spend
+  another `--timeout`).
+- **Guardrails.** `--timeout 45m` per agent run (agent killed, ticket released), `--retries 1`
+  extra runs after a failed one before release, `--max N` claims per run, `--model-code` /
+  `--model-refine`.
 - **Idle.** Polls every `--poll 2m`; a finished slot claims again at once.
 - **Pause.** `osf pause` creates `.osf/paused` in the repo root, `osf resume` removes it. A file, not
   a signal: it survives daemon restarts, people can see it, and no PID is needed. While it exists the
@@ -64,4 +70,4 @@ Final answer, one JSON object:
 
 ## Not built
 
-Retry before release, webhook or email notifications, several repos per daemon. Add them when needed.
+Webhook or email notifications, several repos per daemon. Add them when needed.

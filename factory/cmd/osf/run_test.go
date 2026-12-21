@@ -27,14 +27,17 @@ func TestRunDaemon(t *testing.T) {
 	tmp := t.TempDir()
 	bin := filepath.Join(tmp, "bin")
 	os.Mkdir(bin, 0o755)
-	// fake claude: refine → a spec; OSF-3 → gives up; else commit a file
+	// fake claude: refine → a spec; OSF-3 → gives up; OSF-4 → always fails;
+	// OSF-1 fails its first run then commits a file and succeeds
 	os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
 p=$(cat)
 say() { printf '{"type":"result","is_error":false,"result":%s}\n' "$1"; }
 case "$p" in
 *"You are REFINING"*) say '"Here: {\"summary\":\"spec\",\"blast_radius\":\"low\"}"' ;;
 *OSF-3*) say '"{\"release\":\"needs_info\",\"note\":\"which page?\"}"' ;;
-*) echo x > work.txt && git add work.txt && git commit -qm "OSF-1 work" && echo y > left.txt && say '"{\"summary\":\"did it\",\"checks\":[\"go test: pass\"]}"' ;;
+*OSF-4*) echo "agent failed" >&2; exit 1 ;;
+*) if [ ! -e "$FAKE_CLAUDE_STATE" ]; then : > "$FAKE_CLAUDE_STATE"; echo "first attempt failed" >&2; exit 1; fi
+   echo x > work.txt && git add work.txt && git commit -qm "OSF-1 work" && echo y > left.txt && say '"{\"summary\":\"did it\",\"checks\":[\"go test: pass\"]}"' ;;
 esac
 `), 0o755)
 	os.WriteFile(filepath.Join(bin, "gh"), []byte(`#!/bin/sh
@@ -43,6 +46,7 @@ exit 1
 `), 0o755)
 	notified := fakeNotifySend(t, bin)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_CLAUDE_STATE", filepath.Join(tmp, "state"))
 
 	ctx := context.Background()
 	origin, repo := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "repo")
@@ -61,7 +65,7 @@ exit 1
 	t.Chdir(repo)
 
 	var mu sync.Mutex
-	queue := []string{"code:OSF-1", "refine:OSF-2", "code:OSF-3"}
+	queue := []string{"code:OSF-1", "refine:OSF-2", "code:OSF-3", "code:OSF-4"}
 	done := map[string]map[string]any{}
 	released := map[string]string{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +104,7 @@ exit 1
 	defer srv.Close()
 
 	c := newClient(config{URL: srv.URL, Token: "osf_x"})
-	o := runOpts{slots: 2, poll: time.Second, timeout: time.Minute, max: 3, model: map[string]string{}}
+	o := runOpts{slots: 2, poll: time.Second, timeout: time.Minute, retries: 1, max: 4, model: map[string]string{}}
 	if err := runDaemon(ctx, c, o); err != nil {
 		t.Fatal(err)
 	}
@@ -122,11 +126,28 @@ exit 1
 	if released["OSF-3"] != "needs_info: which page?" {
 		t.Fatalf("released: %v", released)
 	}
+	if _, ok := released["OSF-1"]; ok {
+		t.Fatalf("retried ticket was released: %v", released)
+	}
 	if _, err := os.Stat(".osf/wt/OSF-3"); err != nil {
 		t.Fatal("given-up worktree not kept")
 	}
-	if b, _ := os.ReadFile(".osf/logs/OSF-1.log"); !strings.Contains(string(b), `"type":"result"`) {
-		t.Fatalf("log: %s", b)
+	if r := released["OSF-4"]; r != "failed: agent: claude: exit status 1" {
+		t.Fatalf("bounded retry release: %q", r)
+	}
+	if _, err := os.Stat(".osf/wt/OSF-4"); err != nil {
+		t.Fatal("failed worktree not kept")
+	}
+	b, _ := os.ReadFile(".osf/logs/OSF-1.log")
+	if !strings.Contains(string(b), `"type":"result"`) ||
+		!strings.Contains(string(b), "retrying, attempt 2 of 2; previous error: agent: claude: exit status 1") {
+		t.Fatalf("retry log: %s", b)
+	}
+	if b, _ := os.ReadFile(".osf/logs/OSF-3.log"); strings.Contains(string(b), "retrying") {
+		t.Fatalf("explicit release retried: %s", b)
+	}
+	if b, _ := os.ReadFile(".osf/logs/OSF-4.log"); strings.Count(string(b), "retrying") != 1 {
+		t.Fatalf("bounded retries: %s", b)
 	}
 	got := notified()
 	slices.Sort(got)
@@ -134,6 +155,7 @@ exit 1
 		"--app-name=osf -- OSF-1 done https://github.com/a/b/pull/9",
 		"--app-name=osf -- OSF-2 done spec",
 		"--app-name=osf -- OSF-3 needs_info which page?",
+		"--app-name=osf -- OSF-4 failed agent: claude: exit status 1",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("notifications: %q", got)
 	}
