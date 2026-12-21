@@ -264,6 +264,32 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
   );
 }
 
+// Card without drag (grouped board): click, Enter or Space opens it.
+export function StaticTaskCard({ task, ...props }: CardProps & { task: Task }) {
+  return (
+    <li>
+      <TaskCard
+        task={task}
+        role="button"
+        tabIndex={0}
+        className="cursor-pointer"
+        onClick={(e) => {
+          // the actions menu's clicks bubble here too, from its trigger and through its portal
+          const target = e.target as Element;
+          if (e.currentTarget.contains(target) && !target.closest("button")) props.onOpen();
+        }}
+        onKeyDown={(e) => {
+          if ((e.key !== "Enter" && e.key !== " ") || e.target !== e.currentTarget) return;
+          e.preventDefault();
+          props.onOpen();
+        }}
+        aria-label={`${task.number ? `${props.projectKey}-${task.number}: ` : ""}${task.title}`}
+        {...props}
+      />
+    </li>
+  );
+}
+
 export function SortableTaskCard({ task, ...props }: CardProps & { task: Task }) {
   const pending = task.id.startsWith("tmp-");
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
