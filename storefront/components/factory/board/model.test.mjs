@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { afterIdOf, isOverdue, reduce, toView, unpredicted } from "./model.js";
+import { afterIdOf, isOverdue, reduce, toView, unpredicted } from "./model.ts";
 
 const board = {
   project: { key: "OSF" },
@@ -61,7 +61,7 @@ test("afterIdOf and isOverdue", () => {
   assert.equal(isOverdue({ due_at: null }, "2026-01-02"), false);
 });
 
-import { matches, parseFilters } from "./model.js";
+import { matches, parseFilters } from "./model.ts";
 
 test("filters", () => {
   const f = (qs) => parseFilters(new URLSearchParams(qs));
@@ -84,7 +84,7 @@ test("filters", () => {
 });
 
 test("dependencyIndex: open blockers, reverse edges, missing counts as open", async () => {
-  const { dependencyIndex } = await import("./model.js");
+  const { dependencyIndex } = await import("./model.ts");
   const idx = dependencyIndex(
     [
       { task_id: "a", blocker_id: "b" },

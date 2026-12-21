@@ -1,0 +1,59 @@
+// Factory response shapes, hand-mirrored from factory/internal/api (no spec
+// to generate from; see docs/architecture/storefront-typescript.md). Board
+// payload types live in components/factory/board/model.ts.
+
+// GET /projects (list) and GET /projects/{id} .project (store.Project).
+export type Project = {
+  id: string;
+  owner_id: string;
+  name: string;
+  key: string;
+  created_at: string;
+  updated_at: string;
+  next_task_number: number;
+  protected_paths: string[];
+};
+
+// GET /projects/{id} .repos (store.ListProjectReposRow).
+export type ProjectRepo = {
+  repo_id: number;
+  full_name: string;
+  private: boolean;
+  installation_id: number;
+  description: string | null;
+  stargazers_count: number;
+  forks_count: number;
+  language: string | null;
+  languages: Record<string, number> | null; // language → bytes
+  issues_sync: boolean;
+  issues_synced_at: string | null;
+  issues_sync_error: string | null;
+};
+
+// GET /projects/{id}/members (store.ListMembersRow).
+export type Member = {
+  id: string;
+  name: string;
+  avatar_url: string | null;
+  login: string;
+  added_at: string;
+  owner: boolean;
+};
+
+// GET /projects/{id}/agent-tokens (store.ListAgentTokensRow).
+export type AgentToken = {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  user_id: string;
+  user_name: string;
+  mine: boolean;
+};
+
+// GET /projects/{id}/triage.
+export type TriageSettings = { available: boolean; enabled: boolean; auto_apply: boolean };
+
+// What client components get back from a server action.
+export type ActionResult = { error?: string | null } | undefined;

@@ -10,7 +10,7 @@ const withMDX = createMDX({
 
 export default withMDX({
   output: "standalone",
-  pageExtensions: ["js", "jsx", "mdx"],
+  pageExtensions: ["ts", "tsx", "js", "jsx", "mdx"],
   // next dev blocks dev assets/HMR from non-localhost hosts; allow the Traefik domain
   allowedDevOrigins: process.env.DOMAIN ? [process.env.DOMAIN] : [],
 });
