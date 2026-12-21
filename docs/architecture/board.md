@@ -34,7 +34,9 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 - Comments (markdown) and an activity log (status changes, field edits).
 - List view (table grouped by status) — **Built** (2026-12-21, OSF-14): `?view=list`, read-only, same
   URL filters as the board; empty statuses keep their header, and counts read `n of total` while filtering.
-- Group-by on the board (status / priority / tag).
+- ✅ Group-by on the board: `?group=priority|tag` (status is the default, no param). Client-only, after
+  the filters. A task with several tags is in each of its tag groups. No drag, quick-add or column
+  controls while grouped; dropping into a priority or tag group has no defined meaning yet.
 - Link tasks to the project's GitHub repos: branch name / PR url on a task (`OSF-42` in a PR title
   later auto-links via webhook — the factory's own domain hook).
 - Bulk select → move / set priority / tag / archive.
@@ -280,4 +282,4 @@ CREATE TABLE task_tags (
    concurrent moves, status delete 409, seeded statuses on project create.
 3. ✅ Storefront `board/page.js` + `components/factory/board/`: columns, cards, quick add, dnd-kit (pointer, touch, keyboard incl. ←/→ across columns), optimistic actions, column add/rename/move/collapse/delete.
 4. ✅ Task detail sheet (`?task=KEY`, fields save on blur/change) + tags (create/attach/detach) + filters in URL (`q`, `priority`, `tag`, `due`; `archived=1` server-side) + column settings dialog (colour, category, WIP). Description is stored Markdown but shown as plain text until a renderer is chosen.
-5. Phase 2 items, one PR each.
+5. Phase 2 items, one PR each. Done: ✅ group-by (`?group=`).

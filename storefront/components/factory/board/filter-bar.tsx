@@ -17,9 +17,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 
-import { DUE_FILTERS, PRIORITY, hasFilters, type Filters, type Tag } from "./model";
-
-const PRIORITIES = { ...Object.fromEntries(Object.entries(PRIORITY).map(([k, v]) => [k, v.label])), none: "No priority" };
+import { DUE_FILTERS, PRIORITY_LABELS, hasFilters, type Filters, type Tag } from "./model";
 
 const toggle = (arr: string[], v: string, on: boolean) => (on ? [...arr, v] : arr.filter((x) => x !== v)).join(",") || null;
 
@@ -70,7 +68,7 @@ export function FilterBar({
         <DropdownMenuContent align="end" className="w-56">
           <DropdownMenuGroup>
             <DropdownMenuLabel>Priority</DropdownMenuLabel>
-            {Object.entries(PRIORITIES).map(([v, label]) => (
+            {Object.entries(PRIORITY_LABELS).map(([v, label]) => (
               <DropdownMenuCheckboxItem
                 key={v}
                 closeOnClick={false}

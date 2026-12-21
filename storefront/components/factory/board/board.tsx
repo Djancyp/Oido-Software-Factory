@@ -53,6 +53,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { cn } from "cn";
 
 import { FilterBar, type FilterPatch } from "./filter-bar";
@@ -61,10 +63,13 @@ import {
   afterIdOf,
   dependencyIndex,
   findColumn,
+  GROUP_BY,
   groupByStatus,
+  groupTasks,
   hasFilters,
   matches,
   parseFilters,
+  parseGroup,
   reduce,
   toView,
   type Action,
@@ -74,10 +79,14 @@ import {
   type SyncedRepo,
   type Status,
   type Task,
+  type TaskGroup,
 } from "./model";
 import { StatusDialog, type StatusPatch } from "./status-dialog";
-import { SortableTaskCard, TaskCard, type CardProps } from "./task-card";
+import { SortableTaskCard, StaticTaskCard, TaskCard, type CardProps } from "./task-card";
 import { TaskSheet } from "./task-sheet";
+
+// The scrolling row of columns.
+const LANES = "-mx-4 flex min-h-0 flex-1 items-start gap-3 overflow-x-auto px-4 pb-4 sm:-mx-6 sm:px-6";
 
 const COL = "col:"; // column sortable ids; task ids are bare uuids
 const colId = (sid: string) => COL + sid;
@@ -106,6 +115,7 @@ export function Board({
   const filters = parseFilters(params);
   const filtering = hasFilters(filters);
   const listView = params.get("view") === "list";
+  const groupBy = parseGroup(params);
   const [editing, setEditing] = useState<string | null>(null); // status id in the settings dialog
   const base = useMemo(() => toView(board), [board]);
   const [view, apply] = useOptimistic(base, reduce);
@@ -114,7 +124,8 @@ export function Board({
   const [notice, setNotice] = useState<string | null>(null);
   const triageOn = Boolean(board.triage?.enabled);
   const deps = useMemo(() => dependencyIndex(board.deps, board.tasks), [board.deps, board.tasks]);
-  const collapsed = useCollapsed(board.project.id);
+  const collapsed = useCollapsed(`board-collapsed:${board.project.id}`);
+  const collapsedGroups = useCollapsed(`board-group-collapsed:${board.project.id}`); // `${groupBy}:${group key}`
   useLiveBoard(board.project.id, router);
 
   const pid = board.project.id;
@@ -133,8 +144,13 @@ export function Board({
     [allColumns, params, drag?.activeId],
   );
   const counts = (sid: string) => allColumns[sid]?.length ?? 0;
+  // null = by status, the normal board. Groups hold the filtered tasks, in board order.
+  const groups = useMemo(
+    () => (groupBy === "status" ? null : groupTasks(view.statuses.flatMap((s) => columns[s.id] ?? []), groupBy, view.tags)),
+    [groupBy, view.statuses, view.tags, columns],
+  );
 
-  // URL state: ?task opens the sheet (server loads it); filters and view are client-only (replaceState).
+  // URL state: ?task opens the sheet (server loads it); filters, view and group are client-only (replaceState).
   // Event handlers only. Reads the live URL: the debounced search calls an older closure,
   // whose `params` would undo a view switch made in the meantime.
   const withParams = (patch: Record<string, string | null | undefined>) => {
@@ -147,6 +163,10 @@ export function Board({
   const closeTask = () => router.push(withParams({ task: null }), { scroll: false });
   const setFilter = (patch: FilterPatch) => window.history.replaceState(null, "", withParams(patch));
   const setListView = (on: boolean) => window.history.replaceState(null, "", withParams({ view: on ? "list" : null }));
+  const setGroup = (by: string) => {
+    setDrag(null); // a keyboard drag may still be on; grouping unmounts its DndContext
+    window.history.replaceState(null, "", withParams({ group: by === "status" ? null : by }));
+  };
   const setArchived = (on: boolean) => router.replace(withParams({ archived: on ? "1" : null }), { scroll: false });
   const tags = useMemo(() => Object.fromEntries(view.tags.map((t) => [t.id, t])), [view.tags]);
   const taskById = (id: UniqueIdentifier) => Object.values(columns).flat().find((t) => t.id === id);
@@ -293,7 +313,7 @@ export function Board({
               {notice}
             </p>
           )}
-          {triageOn && (
+          {triageOn && !groups && (
             <Button
               variant="outline"
               size="sm"
@@ -313,6 +333,20 @@ export function Board({
               List
             </Button>
           </div>
+          {!listView && (
+            <>
+              <Label htmlFor="board-group" className="font-normal text-muted-foreground">
+                Group by
+              </Label>
+              <NativeSelect id="board-group" value={groupBy} onChange={(e) => setGroup(e.target.value)}>
+                {Object.entries(GROUP_BY).map(([v, label]) => (
+                  <NativeSelectOption key={v} value={v}>
+                    {label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </>
+          )}
           <FilterBar
             filters={filters}
             tags={view.tags}
@@ -350,91 +384,105 @@ export function Board({
           deps={deps}
           onOpen={(t) => cardProps(t).onOpen()}
         />
-      ) : (
-      <DndContext
-        id="board-dnd" // stable ids for SSR hydration
-        sensors={sensors}
-        collisionDetection={collision}
-        onDragStart={onDragStart}
-        onDragOver={onDragOver}
-        onDragEnd={onDragEnd}
-        onDragCancel={() => setDrag(null)}
-        accessibility={{
-          announcements,
-          screenReaderInstructions: {
-            draggable:
-              "Press space to pick up, enter to open details. Use arrow keys to move, space or enter to drop, escape to cancel. The actions menu offers the same moves.",
-          },
-        }}
-      >
-        <div className="-mx-4 flex min-h-0 flex-1 items-start gap-3 overflow-x-auto px-4 pb-4 sm:-mx-6 sm:px-6">
-          <SortableContext items={view.statuses.map((s) => colId(s.id))} strategy={horizontalListSortingStrategy}>
-            {view.statuses.map((s, i) => (
-              <Column
-                key={s.id}
-                status={s}
-                tasks={columns[s.id] ?? []}
-                total={counts(s.id)}
-                onEdit={() => setEditing(s.id)}
-                collapsed={collapsed.has(s.id)}
-                onToggleCollapse={() => collapsed.toggle(s.id)}
-                isFirst={i === 0}
-                isLast={i === view.statuses.length - 1}
-                onMoveColumn={(dir: number) => {
-                  const ids = view.statuses.map((x) => x.id);
-                  const moved = arrayMove(ids, i, i + dir);
-                  const afterId = afterIdOf(moved, s.id);
-                  mutate({ type: "moveStatus", statusId: s.id, afterId }, () => moveStatus(pid, s.id, afterId));
-                }}
-                onRename={(name: string) =>
-                  mutate({ type: "renameStatus", statusId: s.id, name }, () => renameStatus(pid, s.id, name))
-                }
-                onTriage={
-                  triageOn && s.category !== "done"
-                    ? () => queueTriage(() => triageStatus(pid, s.id), `No open tasks in “${s.name}”.`)
-                    : null
-                }
-                onDelete={() =>
-                  (columns[s.id] ?? []).length > 0
-                    ? setError(`Move the tasks out of “${s.name}” before deleting it.`)
-                    : mutate({ type: "deleteStatus", statusId: s.id }, () => deleteStatus(pid, s.id))
-                }
-                onCreate={(title: string) =>
-                  mutate(
-                    {
-                      type: "create",
-                      // optimistic placeholder until refresh() brings the real row
-                      task: { id: tmpId(), status_id: s.id, title, priority: "none", tag_ids: [], number: 0 } as unknown as Task,
-                    },
-                    () => createTask(pid, s.id, title),
-                  )
-                }
-              >
-                {(columns[s.id] ?? []).map((t) => (
-                  <SortableTaskCard key={t.id} task={t} {...cardProps(t)} />
-                ))}
-              </Column>
-            ))}
-          </SortableContext>
-          <AddColumn
-            onAdd={(name: string) =>
-              mutate(
-                { type: "addStatus", status: { id: tmpId(), name, color: "#87909e", category: "active" } as Status },
-                () => createStatus(pid, name),
-              )
-            }
-          />
+      ) : groups ? (
+        <div className={LANES}>
+          {groups.map((g) => (
+            <GroupColumn
+              key={`${groupBy}:${g.key}`}
+              group={g}
+              collapsed={collapsedGroups.has(`${groupBy}:${g.key}`)}
+              onToggleCollapse={() => collapsedGroups.toggle(`${groupBy}:${g.key}`)}
+            >
+              {g.tasks.map((t) => (
+                <StaticTaskCard key={t.id} task={t} {...cardProps(t)} />
+              ))}
+            </GroupColumn>
+          ))}
         </div>
-
-        <DragOverlay>
-          {activeTask && <TaskCard task={activeTask} overlay {...cardProps(activeTask)} />}
-          {activeStatus && (
-            <div className="w-72 rounded-xl border bg-muted/80 p-3 text-sm font-medium shadow-lg">
-              {activeStatus.name}
-            </div>
-          )}
-        </DragOverlay>
-      </DndContext>
+      ) : (
+        <DndContext
+          id="board-dnd" // stable ids for SSR hydration
+          sensors={sensors}
+          collisionDetection={collision}
+          onDragStart={onDragStart}
+          onDragOver={onDragOver}
+          onDragEnd={onDragEnd}
+          onDragCancel={() => setDrag(null)}
+          accessibility={{
+            announcements,
+            screenReaderInstructions: {
+              draggable:
+                "Press space to pick up, enter to open details. Use arrow keys to move, space or enter to drop, escape to cancel. The actions menu offers the same moves.",
+            },
+          }}
+        >
+          <div className={LANES}>
+            <SortableContext items={view.statuses.map((s) => colId(s.id))} strategy={horizontalListSortingStrategy}>
+              {view.statuses.map((s, i) => (
+                <Column
+                  key={s.id}
+                  status={s}
+                  tasks={columns[s.id] ?? []}
+                  total={counts(s.id)}
+                  onEdit={() => setEditing(s.id)}
+                  collapsed={collapsed.has(s.id)}
+                  onToggleCollapse={() => collapsed.toggle(s.id)}
+                  isFirst={i === 0}
+                  isLast={i === view.statuses.length - 1}
+                  onMoveColumn={(dir: number) => {
+                    const ids = view.statuses.map((x) => x.id);
+                    const moved = arrayMove(ids, i, i + dir);
+                    const afterId = afterIdOf(moved, s.id);
+                    mutate({ type: "moveStatus", statusId: s.id, afterId }, () => moveStatus(pid, s.id, afterId));
+                  }}
+                  onRename={(name: string) =>
+                    mutate({ type: "renameStatus", statusId: s.id, name }, () => renameStatus(pid, s.id, name))
+                  }
+                  onTriage={
+                    triageOn && s.category !== "done"
+                      ? () => queueTriage(() => triageStatus(pid, s.id), `No open tasks in “${s.name}”.`)
+                      : null
+                  }
+                  onDelete={() =>
+                    (columns[s.id] ?? []).length > 0
+                      ? setError(`Move the tasks out of “${s.name}” before deleting it.`)
+                      : mutate({ type: "deleteStatus", statusId: s.id }, () => deleteStatus(pid, s.id))
+                  }
+                  onCreate={(title: string) =>
+                    mutate(
+                      {
+                        type: "create",
+                        // optimistic placeholder until refresh() brings the real row
+                        task: { id: tmpId(), status_id: s.id, title, priority: "none", tag_ids: [], number: 0 } as unknown as Task,
+                      },
+                      () => createTask(pid, s.id, title),
+                    )
+                  }
+                >
+                  {(columns[s.id] ?? []).map((t) => (
+                    <SortableTaskCard key={t.id} task={t} {...cardProps(t)} />
+                  ))}
+                </Column>
+              ))}
+            </SortableContext>
+            <AddColumn
+              onAdd={(name: string) =>
+                mutate(
+                  { type: "addStatus", status: { id: tmpId(), name, color: "#87909e", category: "active" } as Status },
+                  () => createStatus(pid, name),
+                )
+              }
+            />
+          </div>
+          <DragOverlay>
+            {activeTask && <TaskCard task={activeTask} overlay {...cardProps(activeTask)} />}
+            {activeStatus && (
+              <div className="w-72 rounded-xl border bg-muted/80 p-3 text-sm font-medium shadow-lg">
+                {activeStatus.name}
+              </div>
+            )}
+          </DragOverlay>
+        </DndContext>
       )}
 
       <TaskSheet
@@ -638,6 +686,52 @@ function Column({
   );
 }
 
+// Read-only column of a grouped board (priority or tag): collapse is its only control.
+function GroupColumn({
+  group,
+  collapsed,
+  onToggleCollapse,
+  children,
+}: {
+  group: TaskGroup;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  children: ReactNode;
+}) {
+  const headingId = `group-${group.key}`;
+  return (
+    <section
+      aria-labelledby={headingId}
+      className={cn("flex max-h-full shrink-0 flex-col rounded-xl bg-muted/50", collapsed ? "w-11" : "w-72")}
+    >
+      <header className={cn("flex items-center gap-2 p-2 pl-3", collapsed && "flex-col p-1.5")}>
+        <div className={cn("flex min-w-0 flex-1 items-center gap-2", collapsed && "flex-col")}>
+          {group.color && <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: group.color }} aria-hidden />}
+          <h2 id={headingId} className={cn("truncate text-sm font-medium", collapsed && "[writing-mode:vertical-rl]")}>
+            {group.label}
+          </h2>
+          <span className="text-xs text-muted-foreground tabular-nums">{group.tasks.length}</span>
+        </div>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-expanded={!collapsed}
+          aria-label={`${group.label} tasks`}
+          title={collapsed ? "Expand" : "Collapse"}
+          onClick={onToggleCollapse}
+        >
+          {collapsed ? <ChevronsLeftRightIcon /> : <ChevronsRightLeftIcon />}
+        </Button>
+      </header>
+      {!collapsed && (
+        <ul className="relative flex min-h-12 flex-col gap-2 overflow-y-auto px-2 pb-2" aria-label={`${group.label} tasks`}>
+          {children}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 // "+ Add task": Enter creates and keeps the input open for the next one.
 function QuickAdd({ statusName, disabled, onCreate }: { statusName: string; disabled: boolean; onCreate: (title: string) => void }) {
   const [open, setOpen] = useState(false);
@@ -769,9 +863,8 @@ function useLiveBoard(projectId: string, router: { refresh(): void }) {
   }, [projectId, router]);
 }
 
-// Collapsed columns: per-browser UI state (localStorage), not saved server-side.
-function useCollapsed(projectId: string) {
-  const key = `board-collapsed:${projectId}`;
+// Collapsed columns: per-browser UI state (localStorage, under key), not saved server-side.
+function useCollapsed(key: string) {
   const [ids, setIds] = useState(() => new Set<string>());
   useEffect(() => {
     try {

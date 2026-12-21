@@ -115,7 +115,13 @@ export const PRIORITY: Record<string, { label: string; className: string }> = {
   low: { label: "Low", className: "text-muted-foreground" },
 };
 
-const byPos = (a: { position: string }, b: { position: string }) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0);
+// Every priority value in order, "none" (which cards don't show) included.
+export const PRIORITY_LABELS: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(PRIORITY).map(([k, v]) => [k, v.label])),
+  none: "No priority",
+};
+
+const byPos =(a: { position: string }, b: { position: string }) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0);
 
 export function toView(board: Pick<Board, "project" | "statuses" | "tags" | "tasks">): View {
   const statuses = [...board.statuses].sort(byPos);
@@ -234,6 +240,29 @@ export function groupByStatus(view: Pick<View, "statuses" | "columns">, f: Filte
     const all = view.columns[status.id] ?? [];
     return { status, tasks: all.filter((t) => matches(t, f, today)), total: all.length };
   });
+}
+
+// ---- group-by (URL: group; status is the default and has no param)
+
+export const GROUP_BY = { status: "Status", priority: "Priority", tag: "Tag" };
+export type GroupBy = keyof typeof GROUP_BY;
+export type TaskGroup = { key: string; label: string; color?: string; tasks: Task[] };
+
+export function parseGroup(params: { get(k: string): string | null }): GroupBy {
+  const v = params.get("group") ?? "";
+  return Object.keys(GROUP_BY).includes(v) ? (v as GroupBy) : "status";
+}
+
+// Ordered groups, empty ones included; tasks keep their given order. A task
+// with several tags is in each of its tag groups. Status grouping is toView's.
+export function groupTasks(tasks: Task[], by: Exclude<GroupBy, "status">, tags: Tag[]): TaskGroup[] {
+  if (by === "priority") {
+    return Object.entries(PRIORITY_LABELS).map(([key, label]) => ({ key, label, tasks: tasks.filter((t) => t.priority === key) }));
+  }
+  return [
+    ...tags.map((g) => ({ key: g.id, label: g.name, color: g.color, tasks: tasks.filter((t) => t.tag_ids?.includes(g.id)) })),
+    { key: "none", label: "No tag", tasks: tasks.filter((t) => !tags.some((g) => t.tag_ids?.includes(g.id))) },
+  ];
 }
 
 // ---- dependencies (board.deps = [{task_id, blocker_id}])
