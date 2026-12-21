@@ -1,4 +1,4 @@
-import type { AgentClient, Attachment } from "@/lib/types";
+import type { AgentClient, Attachment, ChecklistItem } from "@/lib/types";
 
 // Pure board state: server payload → ordered view, and the optimistic
 // reducer. Positions compare bytewise, like the DB's COLLATE "C".
@@ -66,6 +66,8 @@ export type PullRequest = {
   checks: string;
 };
 
+export type ChecklistCount = { done: number; total: number };
+
 export type Board = {
   project: { id: string; name: string; key: string };
   statuses: Status[];
@@ -76,6 +78,7 @@ export type Board = {
   ready: Record<string, Ready>; // task id →, agent columns only
   claims: Record<string, Claim>; // task id →
   prs: Record<string, PullRequest[]>; // task id →
+  checklist: Record<string, ChecklistCount>; // task id →, tasks with items only
   triage: { enabled: boolean; tasks: Record<string, number> }; // task id → open suggestions
 };
 
@@ -174,6 +177,12 @@ export function reduce(view: View, a: Action): View {
 
 // Where an id sits in an ordered list, as the API wants it.
 export const afterIdOf = (ids: string[], id: string) => ids[ids.indexOf(id) - 1] ?? null;
+
+// after_id that moves ids[i] one place up (-1) or down (1); undefined = can't go further.
+export function stepAfterId(ids: string[], i: number, dir: -1 | 1): string | null | undefined {
+  if (i < 0 || i + dir < 0 || i + dir >= ids.length) return undefined;
+  return dir === 1 ? ids[i + 1] : (ids[i - 2] ?? null);
+}
 
 export function isOverdue(task: Pick<Task, "due_at"> & Partial<Pick<Task, "completed_at">>, today = new Date().toISOString().slice(0, 10)) {
   return Boolean(task.due_at) && !task.completed_at && task.due_at! < today;
@@ -303,6 +312,7 @@ export type TaskDetail = Task & {
   blocker_ids?: string[];
   agent_events?: AgentEvent[];
   attachments: Attachment[] | null; // null = no file storage
+  checklist?: ChecklistItem[];
   triage: TaskTriage | null;
 };
 

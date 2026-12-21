@@ -61,7 +61,17 @@ test("afterIdOf and isOverdue", () => {
   assert.equal(isOverdue({ due_at: null }, "2026-01-02"), false);
 });
 
-import { matches, parseFilters } from "./model.ts";
+import { matches, parseFilters, stepAfterId } from "./model.ts";
+
+test("stepAfterId: one place up or down, undefined at the ends", () => {
+  const ids = ["a", "b", "c"];
+  assert.equal(stepAfterId(ids, 0, 1), "b");
+  assert.equal(stepAfterId(ids, 1, 1), "c");
+  assert.equal(stepAfterId(ids, 2, -1), "a");
+  assert.equal(stepAfterId(ids, 1, -1), null); // null = first
+  assert.equal(stepAfterId(ids, 0, -1), undefined);
+  assert.equal(stepAfterId(ids, 2, 1), undefined);
+});
 
 test("filters", () => {
   const f = (qs: string) => parseFilters(new URLSearchParams(qs));

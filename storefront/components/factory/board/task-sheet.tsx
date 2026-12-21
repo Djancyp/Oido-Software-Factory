@@ -69,6 +69,7 @@ import {
   type TaskTriage,
   type TriageAction,
 } from "./model";
+import { TaskChecklist } from "./task-checklist";
 
 type SheetProps = {
   projectId: string;
@@ -267,6 +268,8 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
             />
           </div>
         </Field>
+
+        <TaskChecklist projectId={projectId} taskId={task.id} items={task.checklist ?? []} disabled={pending} run={run} />
 
         <Field>
           <FieldLabel htmlFor="task-actionable">Ready for an agent</FieldLabel>

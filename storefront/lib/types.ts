@@ -67,5 +67,8 @@ export type AgentLogin = { client: AgentClient | null; created_at: string; expir
 // GET /projects/{id}/files entries (factory internal/files Entry).
 export type FileEntry = { name: string; path: string; size?: number; modified?: string };
 
+// A task's checklist item (store.ChecklistItem), in list order.
+export type ChecklistItem = { id: string; text: string; done: boolean; position: string };
+
 // A task's attachment (factory api/files.go attachmentJSON).
 export type Attachment = { path: string; name: string; size: number; missing?: boolean; attached_at: string };

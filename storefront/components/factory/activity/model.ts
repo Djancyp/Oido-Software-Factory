@@ -67,7 +67,12 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "task.untag": (_, t) => `untagged ${t}`,
   "task.block": (_, t) => `marked ${t} as blocked`,
   "task.unblock": (_, t) => `removed a blocker from ${t}`,
-  "triage.run": (d, t) => `sorted ${t}${d?.applied?.length ? ` (${d.applied.join(", ")})` : ""}`,
+  "task.checklist_add": (_, t) => `added a checklist item to ${t}`,
+  "task.checklist_update": (d, t) =>
+    d?.done === true ? `checked off a checklist item on ${t}` : d?.done === false ? `unchecked a checklist item on ${t}` : `edited a checklist item on ${t}`,
+  "task.checklist_move": (_, t) => `reordered the checklist of ${t}`,
+  "task.checklist_delete": (_, t) => `deleted a checklist item from ${t}`,
+  "triage.run":(d, t) => `sorted ${t}${d?.applied?.length ? ` (${d.applied.join(", ")})` : ""}`,
   "triage.accept": (_, t) => `accepted a triage suggestion on ${t}`,
   "triage.dismiss": (_, t) => `dismissed a triage suggestion on ${t}`,
   "triage.undo": (_, t) => `undid triage on ${t}`,

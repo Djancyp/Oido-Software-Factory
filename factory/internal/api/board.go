@@ -51,6 +51,11 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.removeBlocker))
 	mux.Handle("GET /projects/{id}/ready", requireUser(s.getReady))
 
+	mux.Handle("POST /projects/{id}/tasks/{tid}/checklist", requireUser(s.addChecklistItem))
+	mux.Handle("PATCH /projects/{id}/tasks/{tid}/checklist/{item_id}", requireUser(s.updateChecklistItem))
+	mux.Handle("POST /projects/{id}/tasks/{tid}/checklist/{item_id}/move", requireUser(s.moveChecklistItem))
+	mux.Handle("DELETE /projects/{id}/tasks/{tid}/checklist/{item_id}", requireUser(s.deleteChecklistItem))
+
 	mux.Handle("POST /projects/{id}/tags", requireUser(s.createTag))
 	mux.Handle("PATCH /projects/{id}/tags/{tag_id}", requireUser(s.updateTag))
 	mux.Handle("DELETE /projects/{id}/tags/{tag_id}", requireUser(s.deleteTag))
@@ -129,6 +134,14 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	for _, p := range prRows {
 		prs[p.TaskID.String()] = append(prs[p.TaskID.String()], p)
 	}
+	countRows, err := s.Q.ChecklistCounts(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	checklist := map[string]checklistCount{} // task id → {done, total}, tasks with items only
+	for _, c := range countRows {
+		checklist[c.TaskID.String()] = checklistCount{Done: c.Done, Total: c.Total}
+	}
 	busy, err := s.Q.BusyTouches(ctx, id)
 	if s.boardErr(w, r, err, "") {
 		return
@@ -142,16 +155,17 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"project":  map[string]any{"id": p.ID, "name": p.Name, "key": p.Key},
-		"statuses": orEmpty(statuses),
-		"tags":     orEmpty(tags),
-		"tasks":    orEmpty(tasks),
-		"github":   github, // task id → issue link
-		"deps":     orEmpty(deps),
-		"ready":    ready,
-		"claims":   claims,
-		"prs":      prs,
-		"triage":   map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
+		"project":   map[string]any{"id": p.ID, "name": p.Name, "key": p.Key},
+		"statuses":  orEmpty(statuses),
+		"tags":      orEmpty(tags),
+		"tasks":     orEmpty(tasks),
+		"github":    github, // task id → issue link
+		"deps":      orEmpty(deps),
+		"ready":     ready,
+		"claims":    claims,
+		"prs":       prs,
+		"checklist": checklist,
+		"triage":    map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})
 }
 
@@ -514,6 +528,7 @@ type taskJSON struct {
 	BlockerIDs  []pgtype.UUID                  `json:"blocker_ids,omitempty"`  // only in GET responses
 	Agent       []store.ListTaskAgentEventsRow `json:"agent_events,omitempty"` // only in GET responses, newest first
 	Attachments []attachmentJSON               `json:"attachments"`            // GET responses: [] none, null = no file storage
+	Checklist   []store.ChecklistItem          `json:"checklist,omitzero"`     // only in GET responses, in order; [] none
 }
 
 // getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
@@ -554,7 +569,11 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att})
+	checklist, err := s.Q.ListChecklist(ctx, t.ID)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist)})
 }
 
 // updateTask: partial; absent fields kept, null clears.

@@ -2,7 +2,7 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
+import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, ListChecksIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ import { cn } from "cn";
 
 import type { ComponentProps } from "react";
 
-import { PRIORITY, holdText, isOverdue, type Claim, type IssueLink, type PullRequest, type Ready, type Status, type Tag, type Task } from "./model";
+import { PRIORITY, holdText, isOverdue, type ChecklistCount, type Claim, type IssueLink, type PullRequest, type Ready, type Status, type Tag, type Task } from "./model";
 
 const fmtDate = (d: string) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
@@ -87,6 +87,7 @@ export type CardProps = {
   queue?: Ready;
   claim?: Claim;
   prs?: PullRequest[];
+  checklist?: ChecklistCount;
   projectKey: string;
   tags: Record<string, Tag>; // id →
   statuses: Status[];
@@ -97,7 +98,7 @@ export type CardProps = {
 
 type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & ComponentProps<"div">;
 
-export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }: TaskCardProps) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, checklist, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }: TaskCardProps) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -222,6 +223,15 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
             <BanIcon className="size-3" aria-hidden />
             <span>
               Blocked<span className="sr-only"> by {blocked} open task{blocked === 1 ? "" : "s"}</span>
+            </span>
+          </span>
+        )}
+        {checklist && checklist.total > 0 && (
+          <span className="inline-flex items-center gap-1 tabular-nums">
+            <ListChecksIcon className="size-3" aria-hidden />
+            <span>
+              <span className="sr-only">Checklist items done: </span>
+              {checklist.done}/{checklist.total}
             </span>
           </span>
         )}

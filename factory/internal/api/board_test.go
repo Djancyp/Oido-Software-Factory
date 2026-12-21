@@ -345,6 +345,129 @@ func TestBoardFlow(t *testing.T) {
 	}
 	must(do(alice, "DELETE", P+"/statuses/"+ready.ID, ""), 204, "cleanup ready column")
 
+	// --- checklist
+	type item struct {
+		ID, Text, Position string
+		Done               bool
+	}
+	CL := P + "/tasks/" + t1.ID + "/checklist"
+	list := func() []item {
+		t.Helper()
+		var d struct{ Checklist []item }
+		must(do(alice, "GET", P+"/tasks/1", ""), 200, "task checklist", &d)
+		if d.Checklist == nil {
+			t.Fatal("checklist missing from task detail")
+		}
+		return d.Checklist
+	}
+	order := func(want string) {
+		t.Helper()
+		got := ""
+		for _, x := range list() {
+			got += x.Text
+		}
+		if got != want {
+			t.Fatalf("checklist order %q, want %q", got, want)
+		}
+	}
+	order("")
+	var ia, ib, ic, id2 item
+	must(do(alice, "POST", CL, `{"text":" a "}`), 201, "add a", &ia)
+	must(do(alice, "POST", CL, `{"text":"b"}`), 201, "add b", &ib)
+	must(do(alice, "POST", CL, `{"text":"c","after_id":"`+ia.ID+`"}`), 201, "add c after a", &ic)
+	must(do(alice, "POST", CL, `{"text":"d","after_id":"`+ib.ID+`"}`), 201, "add d after last", &id2)
+	order("acbd")
+	for body, what := range map[string]string{
+		`{}`: "no text", `{"text":"  "}`: "blank", `{"text":"x","bogus":1}`: "unknown field",
+		`{"text":"` + strings.Repeat("é", 501) + `"}`:  "too long",
+		`{"text":"x","after_id":"` + bobTask.ID + `"}`: "after_id not an item",
+	} {
+		must(do(alice, "POST", CL, body), 400, "add: "+what)
+	}
+	must(do(alice, "PATCH", CL+"/"+ia.ID, `{"done":true}`), 200, "check off", &ia)
+	if !ia.Done || ia.Text != "a" {
+		t.Fatalf("check off: %+v", ia)
+	}
+	must(do(alice, "PATCH", CL+"/"+ia.ID, `{"text":"A"}`), 200, "rename", &ia)
+	if !ia.Done || ia.Text != "A" {
+		t.Fatalf("rename: %+v", ia)
+	}
+	for _, body := range []string{`{}`, `{"text":null}`, `{"done":null}`, `{"position":"a"}`} {
+		must(do(alice, "PATCH", CL+"/"+ia.ID, body), 400, "patch "+body)
+	}
+	must(do(alice, "POST", CL+"/"+ib.ID+"/move", `{"after_id":null}`), 200, "move to top")
+	order("bAcd")
+	must(do(alice, "POST", CL+"/"+ib.ID+"/move", `{"after_id":"`+id2.ID+`"}`), 200, "move to end")
+	order("Acdb")
+	must(do(alice, "POST", CL+"/"+ib.ID+"/move", `{"after_id":"`+ia.ID+`"}`), 200, "move between")
+	order("Abcd")
+	must(do(alice, "POST", CL+"/"+ib.ID+"/move", `{"after_id":"`+ib.ID+`"}`), 400, "move after itself")
+
+	var counts struct {
+		Checklist map[string]struct{ Done, Total int }
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board counts", &counts)
+	if c := counts.Checklist[t1.ID]; len(counts.Checklist) != 1 || c.Done != 1 || c.Total != 4 {
+		t.Fatalf("board checklist: %+v", counts.Checklist)
+	}
+
+	// another project, or the right item under the wrong task → 404
+	must(do(alice, "POST", P+"/tasks/"+bobTask.ID+"/checklist", `{"text":"x"}`), 404, "add to foreign task")
+	for _, x := range []struct{ user, base string }{
+		{bob, CL}, {bob, BP + "/tasks/" + bobTask.ID + "/checklist"}, {alice, P + "/tasks/" + t2.ID + "/checklist"},
+	} {
+		must(do(x.user, "PATCH", x.base+"/"+ia.ID, `{"done":false}`), 404, "patch via "+x.base)
+		must(do(x.user, "POST", x.base+"/"+ia.ID+"/move", `{}`), 404, "move via "+x.base)
+		must(do(x.user, "DELETE", x.base+"/"+ia.ID, ""), 404, "delete via "+x.base)
+	}
+	must(do(bob, "POST", CL, `{"text":"x"}`), 404, "add in foreign project")
+
+	// every item moved at once, all behind the same one: none lost, none tied
+	for range 5 {
+		moves := []string{ib.ID, ic.ID, id2.ID}
+		mc := make([]int, len(moves))
+		for i, mid := range moves {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				mc[i] = do(alice, "POST", CL+"/"+mid+"/move", `{"after_id":"`+ia.ID+`"}`).Code
+			}()
+		}
+		wg.Wait()
+		for i, c := range mc {
+			if c != 200 {
+				t.Fatalf("concurrent checklist move %d: %d", i, c)
+			}
+		}
+		items := list()
+		if len(items) != 4 || items[0].ID != ia.ID {
+			t.Fatalf("after concurrent moves: %+v", items)
+		}
+		for i := 1; i < len(items); i++ {
+			if items[i].Position <= items[i-1].Position {
+				t.Fatalf("checklist positions not increasing: %+v", items)
+			}
+		}
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO checklist_items (project_id, task_id, text, position) VALUES ($1, $2, 'dup', $3)", proj.ID, t1.ID, ia.Position); !isPg(err, "23505") {
+		t.Fatalf("duplicate position: got %v, want unique violation", err)
+	}
+
+	must(do(alice, "DELETE", CL+"/"+ib.ID, ""), 204, "delete item")
+	must(do(alice, "DELETE", CL+"/"+ib.ID, ""), 404, "delete item again")
+	if n := len(list()); n != 3 {
+		t.Fatalf("after delete: %d items, want 3", n)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO checklist_items (project_id, task_id, text, position)
+		SELECT $1::uuid, $2::uuid, 'fill', 'zz' || lpad(g::text, 3, '0') || '1' FROM generate_series(1, $3::int) g`, proj.ID, t1.ID, MaxChecklistItems-3); err != nil {
+		t.Fatal(err)
+	}
+	must(do(alice, "POST", CL, `{"text":"one too many"}`), 400, "past the cap")
+	var audited int
+	if err := pool.QueryRow(ctx, "SELECT count(DISTINCT action) FROM audit_events WHERE project_id = $1 AND action LIKE 'task.checklist%'", proj.ID).Scan(&audited); err != nil || audited != 4 {
+		t.Fatalf("checklist audit actions: %d (%v), want 4", audited, err)
+	}
+
 	// --- delete task, numbers never reused
 	must(do(bob, "DELETE", P+"/tasks/"+t3.ID, ""), 404, "delete foreign task")
 	must(do(alice, "DELETE", P+"/tasks/"+t3.ID, ""), 204, "delete task")

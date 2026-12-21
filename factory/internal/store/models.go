@@ -348,6 +348,17 @@ type BoardStatus struct {
 	AgentRole  NullAgentRole  `json:"agent_role"`
 }
 
+type ChecklistItem struct {
+	ID        pgtype.UUID        `json:"id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	Text      string             `json:"text"`
+	Done      bool               `json:"done"`
+	Position  string             `json:"position"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
 type GithubInstallation struct {
 	ID           int64              `json:"id"`
 	AccountLogin string             `json:"account_login"`
