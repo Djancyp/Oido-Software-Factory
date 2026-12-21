@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +41,7 @@ esac
 [ "$2" = create ] && echo https://github.com/a/b/pull/9 && exit 0
 exit 1
 `), 0o755)
+	notified := fakeNotifySend(t, bin)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	ctx := context.Background()
@@ -126,6 +128,193 @@ exit 1
 	if b, _ := os.ReadFile(".osf/logs/OSF-1.log"); !strings.Contains(string(b), `"type":"result"`) {
 		t.Fatalf("log: %s", b)
 	}
+	got := notified()
+	slices.Sort(got)
+	if want := []string{
+		"--app-name=osf -- OSF-1 done https://github.com/a/b/pull/9",
+		"--app-name=osf -- OSF-2 done spec",
+		"--app-name=osf -- OSF-3 needs_info which page?",
+	}; !slices.Equal(got, want) {
+		t.Fatalf("notifications: %q", got)
+	}
+}
+
+// fakeNotifySend puts a notify-send in bin that records its arguments; the
+// returned func lists the calls so far.
+func fakeNotifySend(t *testing.T, bin string) func() []string {
+	t.Helper()
+	calls := filepath.Join(t.TempDir(), "notify.log")
+	t.Setenv("NOTIFY_LOG", calls)
+	os.WriteFile(filepath.Join(bin, "notify-send"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NOTIFY_LOG\"\n"), 0o755)
+	return func() []string {
+		b, _ := os.ReadFile(calls)
+		if len(b) == 0 {
+			return nil
+		}
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+}
+
+// While .osf/paused exists the daemon neither fetches nor claims, but a held
+// ticket still hands back; removing it resumes well before --poll; Ctrl-C
+// while paused stops the daemon and releases what it holds.
+func TestRunDaemonPause(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	defer func(d time.Duration) { pausePoll = d }(pausePoll)
+	pausePoll = 20 * time.Millisecond
+
+	tmp := t.TempDir()
+	bin, repo := filepath.Join(tmp, "bin"), filepath.Join(tmp, "repo")
+	os.Mkdir(bin, 0o755)
+	t.Setenv("FAKE_DIR", tmp)
+	// OSF-1's agent finishes once the test says so, any other never does
+	os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
+case "$(cat)" in
+*OSF-1*) while [ ! -e "$FAKE_DIR/finish" ]; do sleep 0.02; done
+	echo '{"type":"result","is_error":false,"result":"{\"summary\":\"spec\"}"}' ;;
+*) exec sleep 60 ;;
+esac
+`), 0o755)
+	os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+[ "$1" = fetch ] && echo fetch >> "$FAKE_DIR/fetches" && exit 0
+exec "`+realGit+`" "$@"
+`), 0o755)
+	notified := fakeNotifySend(t, bin)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"},
+	} {
+		if _, err := git(ctx, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Mkdir(filepath.Join(repo, "sub"), 0o755)
+	t.Chdir(filepath.Join(repo, "sub")) // the flag goes to the repo root all the same
+	flag := filepath.Join(repo, ".osf", "paused")
+	pause := func(cmd string, want bool) {
+		t.Helper()
+		for range 2 { // idempotent
+			if err := run(ctx, cmd, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(flag); (err == nil) != want {
+				t.Fatalf("after osf %s: %v", cmd, err)
+			}
+		}
+	}
+
+	var mu sync.Mutex
+	claims := 0
+	done, released := map[string]bool{}, map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		parts := strings.Split(r.URL.Path, "/")
+		switch {
+		case r.URL.Path == "/agent/claim":
+			claims++
+			key := fmt.Sprintf("OSF-%d", claims)
+			json.NewEncoder(w).Encode(map[string]any{"role": "refine", "heartbeat_secs": 30,
+				"task": map[string]string{"id": key, "key": key, "title": "t"}})
+		case parts[len(parts)-1] == "complete":
+			done[parts[3]] = true
+			w.WriteHeader(204)
+		case parts[len(parts)-1] == "release":
+			var b map[string]string
+			json.NewDecoder(r.Body).Decode(&b)
+			released[parts[3]] = b["reason"] + ": " + b["note"]
+			w.WriteHeader(204)
+		}
+	}))
+	defer srv.Close()
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			mu.Lock()
+			hit := ok()
+			mu.Unlock()
+			if hit {
+				return
+			}
+		}
+		t.Fatalf("timed out waiting for %s", what)
+	}
+	quiet := func(wantClaims int) { // several pause ticks: no claim, no fetch
+		t.Helper()
+		time.Sleep(15 * pausePoll)
+		mu.Lock()
+		defer mu.Unlock()
+		b, _ := os.ReadFile(filepath.Join(tmp, "fetches"))
+		if n := strings.Count(string(b), "fetch"); claims != wantClaims || n != wantClaims {
+			t.Fatalf("while paused: %d claims, %d fetches, want %d of each", claims, n, wantClaims)
+		}
+	}
+
+	pause("pause", true)
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- runDaemon(ctx, newClient(config{URL: srv.URL, Token: "osf_x"}),
+			runOpts{slots: 1, poll: time.Hour, timeout: time.Minute, noNotify: true, model: map[string]string{}})
+	}()
+	quiet(0)
+
+	pause("resume", false)
+	waitFor("the first claim", func() bool { return claims == 1 })
+
+	pause("pause", true)
+	os.WriteFile(filepath.Join(tmp, "finish"), nil, 0o644)
+	waitFor("the held ticket's hand-back", func() bool { return done["OSF-1"] })
+	quiet(1)
+
+	pause("resume", false)
+	waitFor("the second claim", func() bool { return claims == 2 })
+	pause("pause", true)
+	cancel() // Ctrl-C
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("daemon didn't stop while paused")
+	}
+	if released["OSF-2"] != "failed: osf run was stopped" && !strings.HasPrefix(released["OSF-2"], "failed: osf run couldn't make a worktree") {
+		t.Fatalf("released: %v", released)
+	}
+	if _, err := os.Stat(flag); err != nil {
+		t.Fatal("the flag must outlive the daemon")
+	}
+	if n := notified(); n != nil {
+		t.Fatalf("--no-notify, but got %q", n)
+	}
+}
+
+func TestNotify(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	notify(runOpts{}, "OSF-1", "done", "x") // no notify-send: nothing to do, no crash
+
+	calls := fakeNotifySend(t, bin)
+	for _, reason := range []string{"failed", "blocked"} {
+		notify(runOpts{}, "OSF-1", reason, `a <b> & \n`)
+	}
+	notify(runOpts{}, "OSF-2", "failed", "")
+	if want := []string{
+		`--app-name=osf -- OSF-1 failed a &lt;b&gt; &amp; \\n`,
+		`--app-name=osf -- OSF-1 blocked a &lt;b&gt; &amp; \\n`,
+		`--app-name=osf -- OSF-2 failed`,
+	}; !slices.Equal(calls(), want) {
+		t.Fatalf("notifications: %q", calls())
+	}
+	os.WriteFile(filepath.Join(bin, "notify-send"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	notify(runOpts{}, "OSF-1", "done", "x") // only logged
 }
 
 func TestResultJSON(t *testing.T) {

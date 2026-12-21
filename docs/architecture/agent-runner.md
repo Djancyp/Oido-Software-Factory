@@ -1,6 +1,7 @@
 # Agent runner (`osf run`)
 
 Status: **Built** (2026-12-21). Code: `factory/cmd/osf/run.go`, test `TestRunDaemon`.
+Pause and notify switch (OSF-26): **Built** (2026-12-21), test `TestRunDaemonPause`.
 
 `osf next` / MCP make a developer pick each ticket by hand. `osf run` works the board unattended:
 refine and code tickets, by rank, several at once, each in its own git worktree with a headless
@@ -38,6 +39,15 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
 - **Guardrails.** `--timeout 45m` per ticket (agent killed, ticket released), `--max N` claims per
   run, `--model-code` / `--model-refine`.
 - **Idle.** Polls every `--poll 2m`; a finished slot claims again at once.
+- **Pause.** `osf pause` creates `.osf/paused` in the repo root, `osf resume` removes it. A file, not
+  a signal: it survives daemon restarts, people can see it, and no PID is needed. While it exists the
+  daemon neither fetches nor claims; held tickets run to their hand-back and no claim is released.
+  The flag is checked every 3 s, so resuming doesn't wait for `--poll`. Ctrl-C works as usual.
+  Run both in the checkout the daemon runs in: a ticket's worktree has its own root.
+- **Notify.** One desktop notification per outcome through `notify-send`: `{KEY} done` with the PR
+  URL (or the summary), `{KEY} failed|blocked|needs_info` with the release note. Without
+  `notify-send` on PATH outcomes are only logged; a notification error never fails the run.
+  `--no-notify` turns it off. A lost lease (410) is only logged: nothing was released.
 - **Logs.** `.osf/logs/{KEY}.log`: the agent's stream-json transcript plus osf's own lines; one
   status line per event on stderr.
 
@@ -54,4 +64,4 @@ Final answer, one JSON object:
 
 ## Not built
 
-Retry before release, a pause and notify switch, several repos per daemon. Add them when needed.
+Retry before release, webhook or email notifications, several repos per daemon. Add them when needed.

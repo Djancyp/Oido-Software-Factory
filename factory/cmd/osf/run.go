@@ -27,6 +27,8 @@ type runOpts struct {
 	timeout time.Duration
 	max     int               // claims to start, 0 = no limit
 	model   map[string]string // per role, "" = claude's default
+
+	noNotify bool // no desktop notification per outcome
 }
 
 // claudeArgs: what each role may do unattended. dontAsk denies anything not
@@ -57,16 +59,33 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 	}
 	os.WriteFile(taskFile(".gitignore"), []byte("*\n"), 0o644)
 	log.Printf("osf run: %d slots, poll %s, timeout %s per ticket, Ctrl-C stops (held tickets are released)", o.slots, o.poll, o.timeout)
+	if _, err := exec.LookPath("notify-send"); err != nil && !o.noNotify {
+		log.Print("notify-send is not on PATH: outcomes are only logged")
+	}
 
 	sem := make(chan struct{}, o.slots)
 	freed := make(chan struct{}, 1)
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	started := 0
+	started, paused := 0, false
+	checkPause := func() bool {
+		if p := isPaused(); p != paused {
+			paused = p
+			if p {
+				log.Print("paused: claiming nothing until `osf resume` (held tickets keep running)")
+			} else {
+				log.Print("resumed")
+			}
+		}
+		return paused
+	}
 	for {
-		for (o.max == 0 || started < o.max) && len(sem) < cap(sem) && ctx.Err() == nil {
+		for (o.max == 0 || started < o.max) && len(sem) < cap(sem) && ctx.Err() == nil && !checkPause() {
 			if _, err := git(ctx, "fetch", "--quiet", "origin"); err != nil {
 				log.Printf("fetch: %v", err) // work from what's here
+			}
+			if checkPause() { // paused during the fetch
+				break
 			}
 			cl, err := c.claim(ctx, "any", clientInfo("osf run (claude -p)"))
 			if errors.Is(err, errNothing) {
@@ -93,12 +112,85 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 			log.Printf("osf run: %d tickets started, --max reached", started)
 			return nil
 		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-freed:
-		case <-time.After(o.poll):
+		// until a slot frees, --poll passes or a pause ends
+		next := time.Now().Add(o.poll)
+		for waiting := true; waiting; {
+			tick := pausePoll
+			if !paused {
+				tick = min(tick, time.Until(next))
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-freed:
+				waiting = false
+			case <-time.After(tick):
+				was := paused
+				waiting = checkPause() || (!was && time.Now().Before(next))
+			}
 		}
+	}
+}
+
+// pausePoll: how often the daemon looks at the pause flag (shorter in tests).
+var pausePoll = 3 * time.Second
+
+// isPaused: .osf/paused exists. A file, so it survives daemon restarts and
+// needs no PID. If it can't be read, claim nothing.
+func isPaused() bool {
+	_, err := os.Stat(taskFile("paused"))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+// setPaused is osf pause / osf resume: the flag in the repo root, where
+// osf run looks for it.
+func setPaused(ctx context.Context, on bool) error {
+	root, err := git(ctx, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return fmt.Errorf("osf pause and resume work inside the project's git repo: %w", err)
+	}
+	dir := filepath.Join(root, ".osf")
+	flag := filepath.Join(dir, "paused")
+	if !on {
+		if err := os.Remove(flag); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		fmt.Println("not paused: osf run claims tickets in", root)
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n"), 0o644)
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		return err
+	}
+	fmt.Println("paused: osf run claims nothing in", root, "until `osf resume` (held tickets keep running)")
+	return nil
+}
+
+// notify shows the person one desktop notification per outcome. Best effort:
+// the outcome is already in the log, and a failure here never fails the run.
+func notify(o runOpts, key, outcome, body string) {
+	if o.noNotify {
+		return
+	}
+	bin, err := exec.LookPath("notify-send")
+	if err != nil {
+		return // said once at startup
+	}
+	args := []string{"--app-name=osf", "--", key + " " + outcome}
+	if r := []rune(strings.TrimSpace(body)); len(r) > 0 {
+		if len(r) > 300 {
+			r = append(r[:300], '…')
+		}
+		// notify-send expands backslashes, and desktops render the body as markup
+		args = append(args, strings.NewReplacer(`\`, `\\`, "&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(string(r)))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(ctx, bin, args...).Run(); err != nil {
+		log.Printf("%s: notify-send: %v", key, err)
 	}
 }
 
@@ -108,7 +200,8 @@ func work(ctx context.Context, c *client, o runOpts, cl claim) {
 	key := cl.Task.Key
 	logf, err := os.OpenFile(filepath.Join(".osf/logs", key+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		release(c, cl, "failed", "osf run: "+err.Error())
+		log.Printf("%s %s: %v", key, cl.Role, err)
+		release(c, o, cl, "failed", "osf run: "+err.Error())
 		return
 	}
 	defer logf.Close()
@@ -136,7 +229,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim) {
 	wt, base, err := worktree(ctx, cl)
 	if err != nil {
 		say("worktree: %v", err)
-		release(c, cl, "failed", "osf run couldn't make a worktree: "+err.Error())
+		release(c, o, cl, "failed", "osf run couldn't make a worktree: "+err.Error())
 		return
 	}
 	fetch := "not downloaded"
@@ -152,21 +245,21 @@ func work(ctx context.Context, c *client, o runOpts, cl claim) {
 		return
 	case ctx.Err() != nil:
 		say("stopped; worktree kept: %s", wt)
-		release(c, cl, "failed", "osf run was stopped")
+		release(c, o, cl, "failed", "osf run was stopped")
 		return
 	case errors.Is(agentCtx.Err(), context.DeadlineExceeded):
 		say("timed out after %s; worktree kept: %s", o.timeout, wt)
-		release(c, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout))
+		release(c, o, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout))
 		return
 	case err != nil:
 		say("agent: %v; worktree kept: %s", err, wt)
-		release(c, cl, "failed", "agent: "+oneLine(err.Error()))
+		release(c, o, cl, "failed", "agent: "+oneLine(err.Error()))
 		return
 	}
 	if reason, _ := res["release"].(string); reason != "" {
 		note, _ := res["note"].(string)
 		say("agent gives it back (%s): %s; worktree kept: %s", reason, note, wt)
-		release(c, cl, reason, note)
+		release(c, o, cl, reason, note)
 		return
 	}
 	// hand-back runs on its own clock: the agent's timeout is spent
@@ -175,19 +268,22 @@ func work(ctx context.Context, c *client, o runOpts, cl claim) {
 	if cl.Role == "code" {
 		if res, err = codeHandBack(hctx, wt, base, cl, res); err != nil {
 			say("%v; worktree kept: %s", err, wt)
-			release(c, cl, "failed", oneLine(err.Error()))
+			release(c, o, cl, "failed", oneLine(err.Error()))
 			return
 		}
 	}
 	if err := c.complete(hctx, cl.Task.ID, res); err != nil {
 		say("complete: %v; worktree kept: %s", err, wt)
-		release(c, cl, "failed", "hand-back rejected: "+oneLine(err.Error()))
+		release(c, o, cl, "failed", "hand-back rejected: "+oneLine(err.Error()))
 		return
 	}
 	if url, _ := res["pr_url"].(string); url != "" {
 		say("done: %s", url)
+		notify(o, key, "done", url)
 	} else {
 		say("done")
+		summary, _ := res["summary"].(string)
+		notify(o, key, "done", summary)
 	}
 	if _, err := git(hctx, "worktree", "remove", wt); err != nil {
 		say("worktree kept (%v)", err)
@@ -233,12 +329,14 @@ func codeHandBack(ctx context.Context, wt, base string, cl claim, res map[string
 	return body, nil
 }
 
-func release(c *client, cl claim, reason, note string) {
+// release gives the ticket back and tells the person why.
+func release(c *client, o runOpts, cl claim, reason, note string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := c.release(ctx, cl.Task.ID, reason, note); err != nil && !isStatus(err, 410) {
 		log.Printf("%s: release: %v", cl.Task.Key, err)
 	}
+	notify(o, cl.Task.Key, reason, note)
 }
 
 // worktree: .osf/wt/{key}, on the claim's branch for code (reused if a
