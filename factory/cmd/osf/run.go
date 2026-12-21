@@ -430,6 +430,19 @@ func worktree(ctx context.Context, cl claim) (string, string, error) {
 		if _, err := git(ctx, append([]string{"worktree", "add", "--quiet"}, args...)...); err != nil {
 			return "", "", err
 		}
+	} else if cl.Role == "code" {
+		// A kept worktree may be detached (a refine run left it, or a
+		// commit landed there): put it on the claim's branch, keeping its
+		// commits, or the push has no branch to send.
+		if cur, _ := gitIn(ctx, wt, "branch", "--show-current"); cur != cl.Branch {
+			args := []string{"switch", "--quiet", "-c", cl.Branch}
+			if refExists(ctx, "refs/heads/"+cl.Branch) {
+				args = []string{"switch", "--quiet", cl.Branch}
+			}
+			if _, err := gitIn(ctx, wt, args...); err != nil {
+				return "", "", err
+			}
+		}
 	}
 	return wt, mergeBase(ctx, wt), nil
 }
