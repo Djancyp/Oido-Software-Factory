@@ -1,0 +1,61 @@
+# Starter CI for a repo linked to the factory.
+#
+# Copy to .github/workflows/osf-ci.yml in your repo, then set the directories to match your layout and
+# delete the job for any stack you don't use. The factory reads the results from GitHub's check suites;
+# nothing here calls the factory.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: Node (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [storefront] # directories with a package.json and package-lock.json
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ matrix.dir }}/package-lock.json
+      - run: npm ci
+      # Each of these must be a script in package.json. Add `npm run lint` if you have one.
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  go:
+    name: Go (${{ matrix.dir }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [factory, auth-gateway] # directories with a go.mod
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ${{ matrix.dir }}/go.mod
+          cache-dependency-path: ${{ matrix.dir }}/go.sum
+      - run: go vet ./...
+      # Tests that skip without a database or queue also skip here. Add `services:` and the env vars
+      # they read (e.g. DATABASE_URL) to run them.
+      - run: go test ./...
