@@ -87,7 +87,7 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 	}
 	for {
 		for (o.max == 0 || started < o.max) && len(sem) < cap(sem) && ctx.Err() == nil && !checkPause() {
-			if _, err := git(ctx, "fetch", "--quiet", "origin"); err != nil {
+			if _, err := git(ctx, "fetch", "--quiet", "--no-write-fetch-head", "origin"); err != nil { // FETCH_HEAD is the user's: a pull reads it
 				log.Printf("fetch: %v", err) // work from what's here
 			}
 			if checkPause() { // paused during the fetch
@@ -380,7 +380,7 @@ func rebaseOnDefault(ctx context.Context, wt, branch string) (base, lease string
 	if sha, err := gitIn(ctx, wt, "merge-base", "HEAD", "refs/remotes/origin/"+branch); err == nil {
 		lease = branch + ":" + sha
 	}
-	if _, err := gitIn(ctx, wt, "fetch", "--quiet", "origin"); err != nil {
+	if _, err := gitIn(ctx, wt, "fetch", "--quiet", "--no-write-fetch-head", "origin"); err != nil {
 		log.Printf("fetch before rebase: %v", err) // rebase onto what's here
 	}
 	if def := defaultBranch(ctx, wt); def != "" {
