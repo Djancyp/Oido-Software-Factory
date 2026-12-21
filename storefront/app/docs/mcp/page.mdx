@@ -12,7 +12,20 @@ Log in once with `osf login` in a terminal (it opens the browser for you to appr
 claude mcp add osf -- osf mcp
 ```
 
-Any MCP client that launches stdio servers works the same way: command `osf`, argument `mcp`.
+This repository also includes a workspace `.mcp.json`, so MCP clients that read workspace MCP configuration can use OSF directly:
+
+```json
+{
+  "mcpServers": {
+    "osf": {
+      "command": "osf",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Any MCP client that launches stdio servers works with the same command and arguments: command `osf`, argument `mcp`. Copilot CLI reads `.mcp.json` from the workspace. Claude Code can use `.mcp.json` or `claude mcp add osf -- osf mcp`. Codex, Gemini CLI and other MCP-compatible clients should be configured with the stdio command `osf mcp` using their own MCP configuration format.
 
 ## Tools
 

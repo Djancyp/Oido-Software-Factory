@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "osf": {
+      "command": "osf",
+      "args": ["mcp"]
+    }
+  }
+}

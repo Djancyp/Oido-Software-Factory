@@ -75,6 +75,8 @@ claude
 
 The MCP server claims, keeps the lease alive by itself, and exposes tools to complete, release, report progress and file follow-ups. Git stays with the agent. See [MCP server](/docs/mcp).
 
+The repository's `.mcp.json` also makes OSF available to MCP-capable coding agents that support workspace MCP configuration, including Copilot CLI. Other clients can launch the same stdio server with command `osf` and argument `mcp`.
+
 A refining machine works the same way:
 
 ```
