@@ -404,3 +404,49 @@ func TestRebaseOnDefault(t *testing.T) {
 		t.Fatal("conflict left the branch changed or dirty")
 	}
 }
+
+// A refine run leaves .osf/wt/{KEY} detached; the code claim that follows
+// must commit on the claim's branch, keeping what was committed there.
+func TestWorktreeAfterRefine(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+	repo := t.TempDir()
+	t.Chdir(repo)
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := gitIn(ctx, dir, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return out
+	}
+	run(repo, "init", "-q", "-b", "main")
+	run(repo, "config", "user.email", "t@t")
+	run(repo, "config", "user.name", "t")
+	run(repo, "commit", "-q", "--allow-empty", "-m", "init")
+
+	var cl claim
+	cl.Role, cl.Task.Key, cl.Branch = "refine", "OSF-1", "osf-1-x"
+	wt, _, err := worktree(ctx, cl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := run(wt, "branch", "--show-current"); b != "" {
+		t.Fatalf("refine worktree on %q, want detached", b)
+	}
+	run(wt, "commit", "-q", "--allow-empty", "-m", "work") // committed while detached
+	head := run(wt, "rev-parse", "HEAD")
+
+	cl.Role = "code"
+	if _, _, err := worktree(ctx, cl); err != nil {
+		t.Fatal(err)
+	}
+	if b := run(wt, "branch", "--show-current"); b != cl.Branch {
+		t.Fatalf("code worktree on %q, want %q", b, cl.Branch)
+	}
+	if run(wt, "rev-parse", "HEAD") != head {
+		t.Fatal("switching to the branch lost the detached commit")
+	}
+}

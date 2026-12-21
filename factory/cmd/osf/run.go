@@ -430,6 +430,19 @@ func worktree(ctx context.Context, cl claim) (string, string, error) {
 		if _, err := git(ctx, append([]string{"worktree", "add", "--quiet"}, args...)...); err != nil {
 			return "", "", err
 		}
+	} else if cl.Role == "code" {
+		// A kept worktree may be detached (a refine run left it, or a
+		// commit landed there): put it on the claim's branch, keeping its
+		// commits, or the push has no branch to send.
+		if cur, _ := gitIn(ctx, wt, "branch", "--show-current"); cur != cl.Branch {
+			args := []string{"switch", "--quiet", "-c", cl.Branch}
+			if refExists(ctx, "refs/heads/"+cl.Branch) {
+				args = []string{"switch", "--quiet", cl.Branch}
+			}
+			if _, err := gitIn(ctx, wt, args...); err != nil {
+				return "", "", err
+			}
+		}
 	}
 	return wt, mergeBase(ctx, wt), nil
 }
@@ -460,7 +473,9 @@ func runPrompt(cl claim, fetch string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s: %s\n\n", cl.Task.Key, cl.Task.Title)
 	b.WriteString("You are an unattended agent run by `osf run`: nobody is watching, so don't ask questions. " +
-		"Don't push, open PRs or run osf: the runner does that from your final answer.\n")
+		"Don't push, open PRs or run osf: the runner does that from your final answer.\n" +
+		"Be terse: no narration, plans or recaps between tool calls, nobody reads them. " +
+		"Code, commit messages and the final JSON stay normal, clear prose (the summary becomes the PR description).\n")
 	if cl.Role == "refine" {
 		b.WriteString("You are REFINING this ticket, not implementing it. Read the code, change nothing. " +
 			"Your final answer is ONLY this JSON object:\n" +

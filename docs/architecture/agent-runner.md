@@ -60,6 +60,10 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   URL (or the summary), `{KEY} failed|blocked|needs_info` with the release note. Without
   `notify-send` on PATH outcomes are only logged; a notification error never fails the run.
   `--no-notify` turns it off. A lost lease (410) is only logged: nothing was released.
+- **Terse output.** The prompt asks for no narration between tool calls (caveman-style), but
+  normal prose in code, commits and the final JSON (the PR description). It lives in the prompt,
+  not a caveman plugin: user settings, plugins and skills are kept out of both agents on purpose.
+  It saves output tokens only; reading files and tool results cost the same.
 - **Logs.** `.osf/logs/{KEY}.log`: the agent's stream-json transcript plus osf's own lines; one
   status line per event on stderr.
 
