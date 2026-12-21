@@ -82,6 +82,27 @@ func (q *Queries) AttachTag(ctx context.Context, arg AttachTagParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const attachTagToTasks = `-- name: AttachTagToTasks :exec
+
+INSERT INTO task_tags (project_id, task_id, tag_id)
+SELECT $1, unnest($2::uuid[]), $3
+ON CONFLICT (task_id, tag_id) DO NOTHING
+`
+
+type AttachTagToTasksParams struct {
+	ProjectID pgtype.UUID   `json:"project_id"`
+	TaskIds   []pgtype.UUID `json:"task_ids"`
+	TagID     pgtype.UUID   `json:"tag_id"`
+}
+
+// idempotent: 1 row either way
+// Bulk attach. The caller holds the project lock and has checked the tasks;
+// the composite FK rejects a tag of another project (23503). Idempotent.
+func (q *Queries) AttachTagToTasks(ctx context.Context, arg AttachTagToTasksParams) error {
+	_, err := q.db.Exec(ctx, attachTagToTasks, arg.ProjectID, arg.TaskIds, arg.TagID)
+	return err
+}
+
 const countStatuses = `-- name: CountStatuses :one
 SELECT count(*) FROM board_statuses WHERE project_id = $1
 `
@@ -283,7 +304,6 @@ func (q *Queries) DeleteTask(ctx context.Context, arg DeleteTaskParams) (int64, 
 }
 
 const detachTag = `-- name: DetachTag :execrows
-
 DELETE FROM task_tags tt USING projects p
 WHERE tt.project_id = p.id AND tt.task_id = $1 AND tt.tag_id = $2 AND p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4)
 `
@@ -295,7 +315,6 @@ type DetachTagParams struct {
 	UserID pgtype.UUID `json:"user_id"`
 }
 
-// idempotent: 1 row either way
 func (q *Queries) DetachTag(ctx context.Context, arg DetachTagParams) (int64, error) {
 	result, err := q.db.Exec(ctx, detachTag,
 		arg.TaskID,

@@ -166,6 +166,13 @@ SELECT p.id, sqlc.arg(task_id), sqlc.arg(tag_id) FROM projects p
 WHERE p.id = sqlc.arg(project_id) AND p.id IN (SELECT project_id FROM project_members WHERE user_id = sqlc.arg(user_id))
 ON CONFLICT (task_id, tag_id) DO UPDATE SET tag_id = EXCLUDED.tag_id; -- idempotent: 1 row either way
 
+-- Bulk attach. The caller holds the project lock and has checked the tasks;
+-- the composite FK rejects a tag of another project (23503). Idempotent.
+-- name: AttachTagToTasks :exec
+INSERT INTO task_tags (project_id, task_id, tag_id)
+SELECT sqlc.arg(project_id), unnest(sqlc.arg(task_ids)::uuid[]), sqlc.arg(tag_id)
+ON CONFLICT (task_id, tag_id) DO NOTHING;
+
 -- name: DetachTag :execrows
 DELETE FROM task_tags tt USING projects p
 WHERE tt.project_id = p.id AND tt.task_id = $1 AND tt.tag_id = $2 AND p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4);

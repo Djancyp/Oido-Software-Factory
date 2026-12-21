@@ -40,6 +40,7 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /projects/{id}/statuses/{sid}", requireUser(s.deleteStatus))
 
 	mux.Handle("POST /projects/{id}/tasks", requireUser(s.createTask))
+	mux.Handle("POST /projects/{id}/tasks/bulk", requireUser(s.bulkTasks))
 	mux.Handle("GET /projects/{id}/tasks/{tid}", requireUser(s.getTask))
 	mux.Handle("PATCH /projects/{id}/tasks/{tid}", requireUser(s.updateTask))
 	mux.Handle("POST /projects/{id}/tasks/{tid}/move", requireUser(s.moveTask))

@@ -477,3 +477,153 @@ func TestBoardFlow(t *testing.T) {
 	}
 	must(do(alice, "DELETE", P, ""), 204, "delete project cascades board")
 }
+
+// DATABASE_URL=... go test ./internal/api -run TestBoardBulk
+func TestBoardBulk(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	var alice string
+	if err := pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(&alice); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", alice)
+
+	h := (&Server{Q: store.New(pool), DB: pool}).Routes()
+	must := func(method, path, body string, code int, out ...any) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-User-Id", alice)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != code {
+			t.Fatalf("%s %s %.200s: got %d %q, want %d", method, path, body, rec.Code, rec.Body.String(), code)
+		}
+		if len(out) > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), out[0]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	type task struct {
+		ID, Position, Priority string
+		StatusID               string   `json:"status_id"`
+		ArchivedAt             *string  `json:"archived_at"`
+		TagIDs                 []string `json:"tag_ids"`
+	}
+	type boardResp struct {
+		Statuses []struct{ ID string }
+		Tasks    []task
+	}
+	var proj, other struct{ ID string }
+	must("POST", "/projects", `{"name":"Bulk"}`, 201, &proj)
+	must("POST", "/projects", `{"name":"Other"}`, 201, &other)
+	P, OP := "/projects/"+proj.ID, "/projects/"+other.ID
+	var b, ob boardResp
+	must("GET", P+"/board", "", 200, &b)
+	must("GET", OP+"/board", "", 200, &ob)
+	todo, done := b.Statuses[0].ID, b.Statuses[3].ID
+
+	create := func(base, status string) string {
+		t.Helper()
+		var x task
+		must("POST", base+"/tasks", `{"title":"x","description":"secret words","status_id":"`+status+`"}`, 201, &x)
+		return x.ID
+	}
+	t1, t2, t3 := create(P, todo), create(P, todo), create(P, done)
+	foreign := create(OP, ob.Statuses[0].ID)
+	var tag, foreignTag struct{ ID string }
+	must("POST", P+"/tags", `{"name":"bug"}`, 201, &tag)
+	must("POST", OP+"/tags", `{"name":"bug"}`, 201, &foreignTag)
+
+	bulk := func(code int, action, extra string, ids ...string) {
+		t.Helper()
+		list, _ := json.Marshal(append([]string{}, ids...))
+		must("POST", P+"/tasks/bulk", `{"action":"`+action+`","task_ids":`+string(list)+extra+`}`, code)
+	}
+	state := func() map[string]task {
+		t.Helper()
+		var b boardResp
+		must("GET", P+"/board?archived=1", "", 200, &b)
+		out := map[string]task{}
+		for _, x := range b.Tasks {
+			out[x.ID] = x
+		}
+		return out
+	}
+	events := func() (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE project_id = $1 AND action LIKE 'task.bulk%'", proj.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// all-or-nothing: the good ids come first, so their writes must roll back
+	before := state()
+	unknown := "00000000-0000-0000-0000-000000000000"
+	for _, bad := range []string{foreign, unknown} {
+		bulk(404, "move", `,"status_id":"`+done+`"`, t1, t2, bad)
+		bulk(404, "priority", `,"priority":"urgent"`, t1, t2, bad)
+		bulk(404, "tag", `,"tag_id":"`+tag.ID+`"`, t1, t2, bad)
+		bulk(404, "archive", "", t1, t2, bad)
+	}
+	bulk(404, "tag", `,"tag_id":"`+foreignTag.ID+`"`, t1)
+	bulk(400, "move", `,"status_id":"`+ob.Statuses[0].ID+`"`, t1)
+	bulk(400, "move", "", t1)
+	bulk(400, "priority", `,"priority":"meh"`, t1)
+	bulk(400, "tag", "", t1)
+	bulk(400, "delete", "", t1)
+	bulk(400, "archive", "")
+	over := make([]string, maxBulkTasks+1)
+	for i := range over {
+		over[i] = t1
+	}
+	bulk(400, "archive", "", over...)
+	if after := state(); fmt.Sprint(after) != fmt.Sprint(before) || events() != 0 {
+		t.Fatalf("failed requests wrote: %d events, %+v", events(), after)
+	}
+
+	// move: end of the column, in selection order
+	bulk(204, "move", `,"status_id":"`+done+`"`, t2, t1)
+	s := state()
+	if s[t1].StatusID != done || s[t2].StatusID != done || !(s[t3].Position < s[t2].Position && s[t2].Position < s[t1].Position) {
+		t.Fatalf("move: %+v", s)
+	}
+	bulk(204, "priority", `,"priority":"high"`, t1, t2)
+	bulk(204, "tag", `,"tag_id":"`+tag.ID+`"`, t1)
+	bulk(204, "tag", `,"tag_id":"`+tag.ID+`"`, t1, t2) // t1 has it already
+	bulk(204, "archive", "", t1, t2)
+	s = state()
+	for _, id := range []string{t1, t2} {
+		if s[id].Priority != "high" || s[id].ArchivedAt == nil || len(s[id].TagIDs) != 1 {
+			t.Fatalf("after bulk: %+v", s[id])
+		}
+	}
+	if s[t3].Priority != "none" || s[t3].ArchivedAt != nil {
+		t.Fatalf("unselected task changed: %+v", s[t3])
+	}
+
+	// one event per request, keys and no descriptions
+	if n := events(); n != 5 {
+		t.Fatalf("audit events: %d, want 5", n)
+	}
+	var detail string
+	if err := pool.QueryRow(ctx, "SELECT detail::text FROM audit_events WHERE project_id = $1 AND action = 'task.bulk_move'", proj.ID).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, `"count": 2`) || !strings.Contains(detail, `-2", "`) || strings.Contains(detail, "secret") {
+		t.Fatalf("detail: %s", detail)
+	}
+	must("DELETE", P, "", 204)
+	must("DELETE", OP, "", 204)
+}

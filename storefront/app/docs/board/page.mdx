@@ -51,6 +51,17 @@ Drag cards within and across columns, and drag columns to reorder. It works with
 
 Moves are applied instantly in your browser and confirmed by the server. If the server refuses (say someone deleted the column), the card snaps back and you see why.
 
+## Bulk actions
+
+Select several cards to change them together:
+
+- Tick the checkbox on a card (shown on hover or keyboard focus), or **Ctrl/Cmd click** the card.
+- **Shift click** selects everything between the last card you picked and this one.
+- While anything is selected, a plain click selects or deselects a card instead of opening it (**Enter** still opens a focused card).
+- **Esc** clears the selection. Cards that leave the screen (filtered out, collapsed, archived, list view) drop out of it.
+
+The bar at the bottom moves the selection to a column (added at the end, in the order you picked them), sets a priority, adds a tag or archives (after asking). Each action applies to every selected task or, if one can't be changed (say someone just deleted it), to none. Up to 500 tasks at once. The activity feed shows one entry per action.
+
 ## Tags
 
 Tags are coloured labels per project. Manage them in the task panel (**Project tags**). For a repo with issue sync on, tags and GitHub labels are kept the same both ways, and an unknown label becomes a new tag with the label's colour.
