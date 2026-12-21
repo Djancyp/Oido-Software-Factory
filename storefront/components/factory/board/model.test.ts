@@ -2,7 +2,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { afterIdOf, isOverdue, reduce, toView, unpredicted, type Board, type Status } from "./model.ts";
+import { afterIdOf, extendSelection, isOverdue, pruneSelection, reduce, toggleSelection, toView, unpredicted, type Board, type Status } from "./model.ts";
+
+test("selection: ids that left the screen are pruned, order kept", () => {
+  const sel = ["c", "a", "b"];
+  assert.deepEqual(pruneSelection(sel, ["a", "c", "d"]), ["c", "a"]);
+  assert.equal(pruneSelection(sel, ["a", "b", "c"]), sel); // unchanged: same array
+  assert.deepEqual(pruneSelection(sel, []), []);
+});
+
+test("selection: toggle, and shift extends from the anchor either way", () => {
+  assert.deepEqual(toggleSelection(["a"], "b"), ["a", "b"]);
+  assert.deepEqual(toggleSelection(["a", "b"], "a"), ["b"]);
+  const visible = ["a", "b", "c", "d"];
+  assert.deepEqual(extendSelection(["b"], visible, "b", "d"), ["b", "c", "d"]);
+  assert.deepEqual(extendSelection(["c"], visible, "c", "a"), ["c", "a", "b"]);
+  assert.deepEqual(extendSelection([], visible, null, "c"), ["c"]);
+  assert.deepEqual(extendSelection(["a"], visible, "gone", "c"), ["a", "c"]);
+});
 
 const board = {
   project: { key: "OSF" },

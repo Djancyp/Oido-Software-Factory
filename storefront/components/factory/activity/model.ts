@@ -38,6 +38,8 @@ export type Detail = {
 
 const fields = (d: Detail) => (d?.fields?.length ? ` (${d.fields.join(", ")})` : "");
 const pr = (d: Detail) => (d?.pr ? ` #${d.pr}` : "");
+// Bulk events name no single task: detail carries how many and which.
+const tickets = (d: Detail) => `${d?.count} ${d?.count === 1 ? "ticket" : "tickets"} (${(d?.tasks as string[] | undefined)?.slice(0, 5).join(", ")}${Number(d?.count) > 5 ? ", …" : ""})`;
 
 // action → text after the actor's name; `t` is the task key ("" if none).
 const TEXT: Record<string, (d: Detail, t: string) => string> = {
@@ -63,6 +65,10 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "task.delete": (_, t) => `deleted ${t}`,
   "task.approve": (_, t) => `approved ${t} for coding agents`,
   "task.requeue": (_, t) => `sent ${t} back to refining: it was edited after refinement`,
+  "task.bulk_move": (d) => `moved ${tickets(d)} to ${d?.to}`,
+  "task.bulk_priority": (d) => `set the priority of ${tickets(d)} to ${d?.priority}`,
+  "task.bulk_tag": (d) => `tagged ${tickets(d)}`,
+  "task.bulk_archive": (d) => `archived ${tickets(d)}`,
   "task.tag": (_, t) => `tagged ${t}`,
   "task.untag": (_, t) => `untagged ${t}`,
   "task.block": (_, t) => `marked ${t} as blocked`,

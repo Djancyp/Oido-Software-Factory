@@ -56,6 +56,28 @@ export async function archiveTask(projectId: Id, taskId: Id) {
   return call(`${p(projectId)}/tasks/${seg(taskId)}`, "PATCH", { archived: true });
 }
 
+// ---- bulk actions: one request for the whole selection, all or nothing.
+
+async function bulk(projectId: Id, action: "move" | "priority" | "tag" | "archive", taskIds: Id[], field: Record<string, string> = {}) {
+  return call(`${p(projectId)}/tasks/bulk`, "POST", { action, task_ids: taskIds.map(String), ...field });
+}
+
+export async function bulkMoveTasks(projectId: Id, taskIds: Id[], statusId: Id) {
+  return bulk(projectId, "move", taskIds, { status_id: String(statusId) });
+}
+
+export async function bulkSetPriority(projectId: Id, taskIds: Id[], priority: string) {
+  return bulk(projectId, "priority", taskIds, { priority: String(priority) });
+}
+
+export async function bulkTagTasks(projectId: Id, taskIds: Id[], tagId: Id) {
+  return bulk(projectId, "tag", taskIds, { tag_id: String(tagId) });
+}
+
+export async function bulkArchiveTasks(projectId: Id, taskIds: Id[]) {
+  return bulk(projectId, "archive", taskIds);
+}
+
 export async function createStatus(projectId: Id, name: string) {
   return call(`${p(projectId)}/statuses`, "POST", { name: String(name) });
 }

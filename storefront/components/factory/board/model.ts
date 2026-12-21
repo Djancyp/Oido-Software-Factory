@@ -175,6 +175,30 @@ export function reduce(view: View, a: Action): View {
   }
 }
 
+// ---- multi-select (bulk actions). A selection is task ids in the order picked,
+// which is the order a bulk move appends them in.
+
+// Drops ids no longer on screen (filtered out, archived, deleted). Returns the
+// same array when nothing was dropped.
+export function pruneSelection(selected: string[], visible: string[]) {
+  const on = new Set(visible);
+  const kept = selected.filter((id) => on.has(id));
+  return kept.length === selected.length ? selected : kept;
+}
+
+export const toggleSelection = (selected: string[], id: string) =>
+  selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+
+// Shift click: adds everything from the anchor to id, in on-screen order.
+// No usable anchor: adds just id.
+export function extendSelection(selected: string[], visible: string[], anchor: string | null, id: string) {
+  const to = visible.indexOf(id);
+  const from = anchor ? visible.indexOf(anchor) : -1;
+  if (to < 0) return selected;
+  const range = from < 0 ? [id] : visible.slice(Math.min(from, to), Math.max(from, to) + 1);
+  return [...selected, ...range.filter((x) => !selected.includes(x))];
+}
+
 // Where an id sits in an ordered list, as the API wants it.
 export const afterIdOf = (ids: string[], id: string) => ids[ids.indexOf(id) - 1] ?? null;
 

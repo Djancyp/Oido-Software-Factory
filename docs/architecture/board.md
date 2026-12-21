@@ -37,7 +37,7 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 - Group-by on the board (status / priority / tag).
 - Link tasks to the project's GitHub repos: branch name / PR url on a task (`OSF-42` in a PR title
   later auto-links via webhook — the factory's own domain hook).
-- Bulk select → move / set priority / tag / archive.
+- Bulk select → move / set priority / tag / archive — **Built** (OSF-16): board view only.
 
 **Phase 3 — Needs decisions outside this doc**
 - Assignees and watchers — requires project members/sharing, explicitly out of scope in factory.md.
@@ -98,6 +98,7 @@ sequenceDiagram
 | PATCH | `/projects/{id}/tasks/{tid}` | partial update: absent = keep, `null` clears; `archived: bool`; status only via move |
 | POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` (null = top of column); server finds the next neighbour |
 | DELETE | `/projects/{id}/tasks/{tid}` | 204 |
+| POST | `/projects/{id}/tasks/bulk` | `{action: move\|priority\|tag\|archive, task_ids[1–500], status_id?, priority?, tag_id?}` → 204. One tx, all or nothing: an unknown or foreign task or tag → 404, a foreign status → 400. `move` appends to the column in the order listed; `tag` is idempotent; `archive` includes GitHub-linked tasks. One audit event (`task.bulk_<action>`) |
 | POST/PATCH/DELETE | `/projects/{id}/tags[/{tag_id}]` | tag CRUD |
 | PUT/DELETE | `/projects/{id}/tasks/{tid}/tags/{tag_id}` | attach / detach, idempotent |
 | POST | `/projects/{id}/tasks/{tid}/checklist` | `{text, after_id?}` → 201; no `after_id` = last |

@@ -29,10 +29,14 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, Columns3Icon, EllipsisIcon, ListIcon, PencilIcon, PlusIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { startTransition, useEffect, useMemo, useOptimistic, useRef, useState, type ReactNode } from "react";
+import { startTransition, useEffect, useMemo, useOptimistic, useRef, useState, useTransition, type ReactNode } from "react";
 
 import {
   archiveTask,
+  bulkArchiveTasks,
+  bulkMoveTasks,
+  bulkSetPriority,
+  bulkTagTasks,
   createStatus,
   createTask,
   deleteStatus,
@@ -55,17 +59,21 @@ import {
 import { Input } from "@/components/ui/input";
 import { cn } from "cn";
 
+import { BulkBar } from "./bulk-bar";
 import { FilterBar, type FilterPatch } from "./filter-bar";
 import { ListView } from "./list-view";
 import {
   afterIdOf,
   dependencyIndex,
+  extendSelection,
   findColumn,
   groupByStatus,
   hasFilters,
   matches,
   parseFilters,
+  pruneSelection,
   reduce,
+  toggleSelection,
   toView,
   type Action,
   type Board as BoardData,
@@ -133,6 +141,44 @@ export function Board({
     [allColumns, params, drag?.activeId],
   );
   const counts = (sid: string) => allColumns[sid]?.length ?? 0;
+
+  // ---- multi-select: only cards on screen stay selected (filters, refetch, collapse, list view)
+  const [selected, setSelected] = useState<string[]>([]);
+  const anchor = useRef<string | null>(null); // where a Shift click extends from
+  const [bulkPending, startBulk] = useTransition();
+  const visibleIds = listView
+    ? []
+    : view.statuses.filter((s) => !collapsed.has(s.id)).flatMap((s) => (columns[s.id] ?? []).map((t) => t.id));
+  const selection = pruneSelection(selected, visibleIds);
+  if (selection !== selected) setSelected(selection);
+  const selecting = selection.length > 0;
+
+  const select = (id: string, e: { shiftKey: boolean }) => {
+    const from = anchor.current;
+    anchor.current = id;
+    setSelected((s) => (e.shiftKey ? extendSelection(s, visibleIds, from, id) : toggleSelection(s, id)));
+  };
+
+  // Esc clears, unless it is busy cancelling a drag or closing a menu or dialog
+  // (capture phase: those are still open when we look).
+  const dragging = drag !== null;
+  useEffect(() => {
+    if (!selecting || dragging) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !document.querySelector('[role="menu"],[role="dialog"],[role="alertdialog"]')) setSelected([]);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [selecting, dragging]);
+
+  // One request for the whole selection; refresh() then brings the result back.
+  const runBulk = (call: () => Promise<Result>, thenClear = false) =>
+    startBulk(async () => {
+      setError(null);
+      const res = await call();
+      if (res?.error) setError(res.error);
+      else if (thenClear) setSelected([]);
+    });
 
   // URL state: ?task opens the sheet (server loads it); filters and view are client-only (replaceState).
   // Event handlers only. Reads the live URL: the debounced search calls an older closure,
@@ -281,6 +327,9 @@ export function Board({
       if (!t.id.startsWith("tmp-")) openTaskKey(t);
     },
     onArchive: () => mutate({ type: "archive", taskId: t.id }, () => archiveTask(pid, t.id)),
+    selected: selection.includes(t.id),
+    selecting,
+    onSelect: (e) => select(t.id, e),
   });
 
   return (
@@ -435,6 +484,20 @@ export function Board({
           )}
         </DragOverlay>
       </DndContext>
+      )}
+
+      {selecting && (
+        <BulkBar
+          count={selection.length}
+          statuses={view.statuses}
+          tags={view.tags}
+          pending={bulkPending}
+          onMove={(sid) => runBulk(() => bulkMoveTasks(pid, selection, sid), true)}
+          onPriority={(priority) => runBulk(() => bulkSetPriority(pid, selection, priority))}
+          onTag={(tagId) => runBulk(() => bulkTagTasks(pid, selection, tagId))}
+          onArchive={() => runBulk(() => bulkArchiveTasks(pid, selection), true)}
+          onClear={() => setSelected([])}
+        />
       )}
 
       <TaskSheet

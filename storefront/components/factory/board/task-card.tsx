@@ -6,6 +6,7 @@ import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, GitMergeIcon, GitPullReque
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -94,11 +95,15 @@ export type CardProps = {
   onMove: (statusId: string) => void;
   onArchive: () => void;
   onOpen: () => void;
+  // multi-select for bulk actions
+  selected?: boolean;
+  selecting?: boolean; // something is selected: a plain click toggles instead of opening
+  onSelect?: (e: { shiftKey: boolean }) => void;
 };
 
 type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & ComponentProps<"div">;
 
-export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, checklist, projectKey, tags, statuses, onMove, onArchive, onOpen, overlay, className, ...props }: TaskCardProps) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, checklist, projectKey, tags, statuses, onMove, onArchive, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -109,6 +114,7 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
       className={cn(
         "group/task flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm text-card-foreground shadow-xs outline-none",
         "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+        selected && "border-primary bg-primary/5 ring-1 ring-primary",
         overlay && "rotate-1 cursor-grabbing shadow-lg",
         pending && "opacity-60",
         className,
@@ -116,7 +122,25 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
       {...props}
     >
       <div className="flex items-start gap-2">
-        <p className={cn("min-w-0 flex-1 break-words", task.completed_at && "text-muted-foreground line-through")}>
+        {onSelect && !overlay && !pending && (
+          // keeps the checkbox's clicks and keys away from the card (open, drag)
+          <span
+            className="flex pt-0.5"
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <Checkbox
+              checked={Boolean(selected)}
+              aria-label={`Select ${task.title}`}
+              className={cn(
+                !selecting && "opacity-0 group-hover/task:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
+              )}
+              onClick={onSelect}
+            />
+          </span>
+        )}
+        <pclassName={cn("min-w-0 flex-1 break-words", task.completed_at && "text-muted-foreground line-through")}>
           {task.title}
         </p>
         {!overlay && !pending && (
@@ -275,11 +299,15 @@ export function SortableTaskCard({ task, ...props }: CardProps & { task: Task })
     <li ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform), transition }}>
       <TaskCard
         task={task}
-        className={cn("cursor-grab touch-manipulation", isDragging && "opacity-40")}
+        className={cn("cursor-grab touch-manipulation select-none", isDragging && "opacity-40")}
         {...attributes}
         {...listeners}
-        // click (a drag needs 5px of movement first) or Enter opens; space picks up
-        onClick={props.onOpen}
+        // click (a drag needs 5px of movement first) or Enter opens; space picks up.
+        // Ctrl/Cmd or Shift click selects; so does a plain click once selecting.
+        onClick={(e) => {
+          if (!pending && props.onSelect && (props.selecting || e.shiftKey || e.ctrlKey || e.metaKey)) props.onSelect(e);
+          else props.onOpen();
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.defaultPrevented && e.target === e.currentTarget) {
             e.preventDefault();

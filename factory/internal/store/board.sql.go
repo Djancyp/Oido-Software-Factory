@@ -82,6 +82,25 @@ func (q *Queries) AttachTag(ctx context.Context, arg AttachTagParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const attachTagToTasks = `-- name: AttachTagToTasks :exec
+INSERT INTO task_tags (project_id, task_id, tag_id)
+SELECT $1, unnest($2::uuid[]), $3
+ON CONFLICT (task_id, tag_id) DO NOTHING
+`
+
+type AttachTagToTasksParams struct {
+	ProjectID pgtype.UUID   `json:"project_id"`
+	TaskIds   []pgtype.UUID `json:"task_ids"`
+	TagID     pgtype.UUID   `json:"tag_id"`
+}
+
+// Bulk attach. The caller holds the project lock and has checked the tasks;
+// the composite FK rejects a tag of another project (23503). Idempotent.
+func (q *Queries) AttachTagToTasks(ctx context.Context, arg AttachTagToTasksParams) error {
+	_, err := q.db.Exec(ctx, attachTagToTasks, arg.ProjectID, arg.TaskIds, arg.TagID)
+	return err
+}
+
 const countStatuses = `-- name: CountStatuses :one
 SELECT count(*) FROM board_statuses WHERE project_id = $1
 `
