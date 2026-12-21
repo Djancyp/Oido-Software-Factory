@@ -55,7 +55,7 @@ export function ProjectNav({ projects }: { projects: Pick<Project, "id" | "name"
   if (current) {
     return (
       <>
-        <SidebarMenu>
+        <SidebarMenu className="gap-1">
           <SidebarMenuItem>
             <SidebarMenuButton render={<Link href="/factory" />}>
               <ChevronLeftIcon />
@@ -64,7 +64,7 @@ export function ProjectNav({ projects }: { projects: Pick<Project, "id" | "name"
           </SidebarMenuItem>
         </SidebarMenu>
         <SidebarGroupLabel className="mt-2 truncate">{current.name}</SidebarGroupLabel>
-        <SidebarMenu>
+        <SidebarMenu className="gap-1">
           {PROJECT_PAGES.map(({ path, label, icon }) => {
             const href = base(current) + path;
             return (
@@ -81,7 +81,7 @@ export function ProjectNav({ projects }: { projects: Pick<Project, "id" | "name"
   return (
     <>
       <SidebarGroupLabel>{projects.length === 0 ? "No projects yet" : "Your projects"}</SidebarGroupLabel>
-      <SidebarMenu>
+      <SidebarMenu className="gap-1">
         {projects.map((p) => (
           <NavLink key={p.id} href={base(p)} active={p === current} icon={FolderIcon}>
             {p.name}
