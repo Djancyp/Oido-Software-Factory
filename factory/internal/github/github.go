@@ -19,10 +19,19 @@ import (
 )
 
 // Repo identifies a repo and the installation that grants it.
+// Merge set: the token gets the auto-merge permissions instead of the issue
+// sync ones, so an installation that hasn't accepted them only loses
+// auto-merge. Part of the token cache key.
 type Repo struct {
 	InstallationID int64
 	ID             int64
+	Merge          bool
 }
+
+var (
+	issuePerms = map[string]string{"issues": "write", "metadata": "read"}
+	mergePerms = map[string]string{"contents": "write", "pull_requests": "write", "checks": "read", "metadata": "read"}
+)
 
 // ---- tokens
 
@@ -56,9 +65,13 @@ func (t *Tokens) Token(ctx context.Context, r Repo) (string, error) {
 	if c, ok := t.cache[r]; ok && now().Before(c.ExpiresAt.Add(-5*time.Minute)) {
 		return c.Token, nil
 	}
+	perms := issuePerms
+	if r.Merge {
+		perms = mergePerms
+	}
 	body, _ := json.Marshal(map[string]any{
 		"repository_ids": []int64{r.ID},
-		"permissions":    map[string]string{"issues": "write", "metadata": "read"},
+		"permissions":    perms,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		fmt.Sprintf("%s/internal/installations/%d/token", t.GatewayURL, r.InstallationID), bytes.NewReader(body))
@@ -256,6 +269,112 @@ func (c *Client) ListIssues(ctx context.Context, r Repo, state string, since tim
 		url = next
 	}
 	return all, nil
+}
+
+// ---- pull requests (auto-merge, OSF-30)
+
+// Pull is the part of GET /pulls/{n} auto-merge reads.
+type Pull struct {
+	State string `json:"state"`
+	Draft bool   `json:"draft"`
+	User  struct {
+		Login string `json:"login"`
+	} `json:"user"`
+	Head struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
+	Base struct {
+		Ref  string `json:"ref"`
+		Repo struct {
+			DefaultBranch string `json:"default_branch"`
+		} `json:"repo"`
+	} `json:"base"`
+}
+
+type PullReview struct {
+	State string `json:"state"` // APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED | PENDING
+	User  struct {
+		Login string `json:"login"`
+	} `json:"user"`
+}
+
+// MaxPullFiles: GitHub lists at most 3000 files of a PR.
+const MaxPullFiles = 3000
+
+// ErrTooManyFiles: the PR's file list is truncated, so it can't be judged.
+var ErrTooManyFiles = errors.New("github: PR changes more files than GitHub lists")
+
+func (c *Client) GetPull(ctx context.Context, r Repo, number int) (Pull, error) {
+	var p Pull
+	err := c.do(ctx, r, http.MethodGet, fmt.Sprintf("/repositories/%d/pulls/%d", r.ID, number), nil, &p)
+	return p, err
+}
+
+// ListPullFiles returns every path the PR changes, renames' old paths
+// included (a rename out of a protected path changes it too).
+func (c *Client) ListPullFiles(ctx context.Context, r Repo, number int) ([]string, error) {
+	var all []string
+	n := 0
+	for url := c.API + fmt.Sprintf("/repositories/%d/pulls/%d/files?per_page=100", r.ID, number); url != ""; {
+		var page []struct {
+			Filename         string `json:"filename"`
+			PreviousFilename string `json:"previous_filename"`
+		}
+		next, err := c.doURL(ctx, r, http.MethodGet, url, nil, &page)
+		if err != nil {
+			return nil, err
+		}
+		n += len(page)
+		for _, f := range page {
+			all = append(all, f.Filename)
+			if f.PreviousFilename != "" {
+				all = append(all, f.PreviousFilename)
+			}
+		}
+		url = next
+	}
+	if n >= MaxPullFiles {
+		return nil, ErrTooManyFiles
+	}
+	return all, nil
+}
+
+// ListCheckRuns returns every check run of a commit (latest per name).
+func (c *Client) ListCheckRuns(ctx context.Context, r Repo, sha string) ([]CheckRun, error) {
+	var all []CheckRun
+	for url := c.API + fmt.Sprintf("/repositories/%d/commits/%s/check-runs?filter=latest&per_page=100", r.ID, sha); url != ""; {
+		var page struct {
+			CheckRuns []CheckRun `json:"check_runs"`
+		}
+		next, err := c.doURL(ctx, r, http.MethodGet, url, nil, &page)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page.CheckRuns...)
+		url = next
+	}
+	return all, nil
+}
+
+// ListReviews returns a PR's reviews, oldest first.
+func (c *Client) ListReviews(ctx context.Context, r Repo, number int) ([]PullReview, error) {
+	var all []PullReview
+	for url := c.API + fmt.Sprintf("/repositories/%d/pulls/%d/reviews?per_page=100", r.ID, number); url != ""; {
+		var page []PullReview
+		next, err := c.doURL(ctx, r, http.MethodGet, url, nil, &page)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		url = next
+	}
+	return all, nil
+}
+
+// MergePull merges the PR if its head is still sha (else GitHub answers 409).
+func (c *Client) MergePull(ctx context.Context, r Repo, number int, sha, method string) error {
+	return c.do(ctx, r, http.MethodPut, fmt.Sprintf("/repositories/%d/pulls/%d/merge", r.ID, number),
+		map[string]string{"sha": sha, "merge_method": method}, nil)
 }
 
 func (c *Client) do(ctx context.Context, r Repo, method, path string, in, out any) error {

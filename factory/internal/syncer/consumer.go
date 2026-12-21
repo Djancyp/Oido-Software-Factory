@@ -170,22 +170,48 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 		if p.PullRequest == nil {
 			return nil
 		}
-		return s.ApplyPullRequest(ctx, p.Repository.ID, *p.PullRequest)
+		if err := s.ApplyPullRequest(ctx, p.Repository.ID, *p.PullRequest); err != nil {
+			return err
+		}
+		if action == "opened" || action == "reopened" || action == "synchronize" || action == "ready_for_review" || action == "edited" {
+			s.tryMerge(ctx, p.Repository.ID, p.PullRequest.Number)
+		}
 	case "check_suite":
 		if p.CheckSuite == nil || action != "completed" && action != "requested" && action != "rerequested" {
 			return nil
 		}
-		return s.ApplyCheckSuite(ctx, p.Repository.ID, *p.CheckSuite)
+		if err := s.ApplyCheckSuite(ctx, p.Repository.ID, *p.CheckSuite); err != nil {
+			return err
+		}
+		if action == "completed" {
+			for _, pr := range p.CheckSuite.PullRequests {
+				s.tryMerge(ctx, p.Repository.ID, pr.Number)
+			}
+		}
 	case "check_run":
 		if p.CheckRun == nil || action != "created" && action != "completed" && action != "rerequested" {
 			return nil
 		}
-		return s.ApplyCheckRun(ctx, p.Repository.ID, *p.CheckRun)
+		if err := s.ApplyCheckRun(ctx, p.Repository.ID, *p.CheckRun); err != nil {
+			return err
+		}
+		if action == "completed" {
+			for _, pr := range p.CheckRun.PullRequests {
+				s.tryMerge(ctx, p.Repository.ID, pr.Number)
+			}
+		}
 	case "pull_request_review":
-		if p.Review == nil || p.PullRequest == nil || action != "submitted" {
+		if p.Review == nil || p.PullRequest == nil {
 			return nil
 		}
-		return s.ApplyReview(ctx, p.Repository.ID, p.PullRequest.Number, *p.Review)
+		if action == "submitted" {
+			if err := s.ApplyReview(ctx, p.Repository.ID, p.PullRequest.Number, *p.Review); err != nil {
+				return err
+			}
+		}
+		if action == "submitted" || action == "dismissed" {
+			s.tryMerge(ctx, p.Repository.ID, p.PullRequest.Number)
+		}
 	case "label":
 		// renamed/recoloured/deleted label: issues aren't re-sent, so
 		// reconcile the repo (cheap; merge handles the rename as remove+add)

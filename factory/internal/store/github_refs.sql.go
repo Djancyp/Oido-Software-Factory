@@ -11,6 +11,93 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const autoMergeProjects = `-- name: AutoMergeProjects :many
+
+SELECT p.id, p.key, p.protected_paths, p.auto_merge_max_blast, p.auto_merge_require_approval, p.auto_merge_method,
+       pr.installation_id
+FROM project_repos pr JOIN projects p ON p.id = pr.project_id
+WHERE pr.github_repo_id = $1 AND p.auto_merge_enabled
+`
+
+type AutoMergeProjectsRow struct {
+	ID                       pgtype.UUID `json:"id"`
+	Key                      string      `json:"key"`
+	ProtectedPaths           []string    `json:"protected_paths"`
+	AutoMergeMaxBlast        BlastRadius `json:"auto_merge_max_blast"`
+	AutoMergeRequireApproval bool        `json:"auto_merge_require_approval"`
+	AutoMergeMethod          MergeMethod `json:"auto_merge_method"`
+	InstallationID           int64       `json:"installation_id"`
+}
+
+// ---------- auto-merge (OSF-30, ADR-P05) ----------
+// Projects with auto-merge on that have the repo, with their criteria.
+func (q *Queries) AutoMergeProjects(ctx context.Context, githubRepoID int64) ([]AutoMergeProjectsRow, error) {
+	rows, err := q.db.Query(ctx, autoMergeProjects, githubRepoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AutoMergeProjectsRow
+	for rows.Next() {
+		var i AutoMergeProjectsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Key,
+			&i.ProtectedPaths,
+			&i.AutoMergeMaxBlast,
+			&i.AutoMergeRequireApproval,
+			&i.AutoMergeMethod,
+			&i.InstallationID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const autoMergeTasks = `-- name: AutoMergeTasks :many
+SELECT t.id, t.blast_radius, t.touches
+FROM task_pull_requests tp JOIN tasks t ON t.id = tp.task_id
+WHERE tp.project_id = $1 AND tp.github_repo_id = $2 AND tp.number = $3
+`
+
+type AutoMergeTasksParams struct {
+	ProjectID    pgtype.UUID `json:"project_id"`
+	GithubRepoID int64       `json:"github_repo_id"`
+	Number       int32       `json:"number"`
+}
+
+type AutoMergeTasksRow struct {
+	ID          pgtype.UUID     `json:"id"`
+	BlastRadius NullBlastRadius `json:"blast_radius"`
+	Touches     []string        `json:"touches"`
+}
+
+// Tasks of one project a PR is linked to: their predicted scope.
+func (q *Queries) AutoMergeTasks(ctx context.Context, arg AutoMergeTasksParams) ([]AutoMergeTasksRow, error) {
+	rows, err := q.db.Query(ctx, autoMergeTasks, arg.ProjectID, arg.GithubRepoID, arg.Number)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AutoMergeTasksRow
+	for rows.Next() {
+		var i AutoMergeTasksRow
+		if err := rows.Scan(&i.ID, &i.BlastRadius, &i.Touches); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countFeedback = `-- name: CountFeedback :one
 SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback'
 `

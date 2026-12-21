@@ -21,7 +21,8 @@ where the work overlaps.
 - **Team:** several developers on one project, each working a different ticket at the same time.
 
 Default taken where the user didn't answer: **a person always merges.** An agent opens the PR; the
-quality stage and a human review decide.
+quality stage and a human review decide. Since OSF-30 (2026-12-21) a project's owner can opt in to
+auto-merge: the factory, never an agent, then merges a PR that meets the owner's criteria (ADR-P05).
 
 ## Stages
 
@@ -235,10 +236,32 @@ person. A team needs:
 - **Consequences:** + one membership subquery per read, the same 404 for "not yours". − no invites
   for people who haven't signed in; add an invite table when that bites.
 
-### ADR-P05: A person merges
+### ADR-P05: A person merges, unless the owner opts in to auto-merge
 
-Status: Accepted. The auto-merge part (OSF-20, 2026-12-21) is a recommendation that **a person still
-has to confirm**; don't file a build ticket before that.
+Status: Accepted. **Amended by OSF-30 (2026-12-21):** the user confirmed auto-merge with owner-set
+criteria and **dropped precondition 3 (track record)**. Preconditions 1, 2, 4 and 5 are built
+(`internal/syncer/automerge.go`, migration 000030, `PUT /projects/{id}/auto-merge`):
+
+- Per-project settings, owner only, off by default: enabled, highest blast radius (default low),
+  require an approval from someone other than the PR author (default on), merge method (default
+  squash). Each change is a `project.auto_merge` audit event with the old and new values.
+- On `pull_request` opened/reopened/synchronize/ready_for_review/edited, `check_run` and
+  `check_suite` completed, and `pull_request_review` submitted/dismissed, the factory re-judges the
+  PR. Only the linked tasks' blast radius and `touches` come from the factory; the PR, its files,
+  the head commit's check runs and the reviews are read from GitHub right then.
+- Merges when: every linked task is refined, within the blast radius and has non-empty `touches`;
+  the PR is open, not a draft, on the default branch; every changed file (renames' old paths too)
+  lies inside the tasks' `touches` and outside `protected_paths`; at least one check run, all
+  completed success/neutral/skipped on the head; no reviewer's latest review is "changes
+  requested"; and the approval, when required. The merge sends the head SHA, so a push in between
+  gets a 409.
+- Merge uses its own installation token (contents, pull requests write; checks read): an
+  installation that hasn't accepted those keeps issue sync. GitHub refusing or failing is logged,
+  not retried; the next webhook judges again. One `pr.auto_merge` audit event per merge.
+- Still not built: revert/hotfix tracking, legacy commit statuses (a repo with only statuses has no
+  check runs, so it never auto-merges), a board badge saying why a PR waits.
+
+The original decision (OSF-20) follows.
 
 - **Context:** the review column can pile up, and a `blast_radius = low` PR with green checks looks
   like the one a person could skip. Should it merge by itself?
@@ -297,7 +320,7 @@ has to confirm**; don't file a build ticket before that.
 | Issue text instructs the agent                   | `source` marked, CLI prompt wraps the ticket as data, agent pushes only to its branch           |
 | Quality loop ping-pong                           | after 3 failed rounds the task goes to Needs info with the history                              |
 | Membership change widens access                  | every query moves from owner to member in one migration, with a cross-project test like today's |
-| Auto-merge puts a bad "low" change on main       | not built: a person merges; any later opt-in must meet the ADR-P05 preconditions                |
+| Auto-merge puts a bad "low" change on main       | opt-in per project, off by default; scope from GitHub's diff vs `touches`, protected paths, green checks, review state (ADR-P05) |
 
 ## Build order
 

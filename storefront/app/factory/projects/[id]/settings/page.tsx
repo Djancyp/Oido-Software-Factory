@@ -6,6 +6,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { AgentTokens } from "@/components/factory/agent-tokens";
 import { ProjectMembers } from "@/components/factory/project-members";
 import { ProjectRepos } from "@/components/factory/project-repos";
+import { AutoMerge } from "@/components/factory/auto-merge";
 import { CheckCategories } from "@/components/factory/check-categories";
 import { ProtectedPaths } from "@/components/factory/protected-paths";
 import { TriageHints, TriageKey } from "@/components/factory/triage-settings";
@@ -148,6 +149,7 @@ export default async function SettingsPage({ params }: PageProps<"/factory/proje
             <AgentTokens projectId={id} tokens={(tokens.status === 200 && tokens.data) || []} isOwner={isOwner} />
             {isOwner && <ProtectedPaths projectId={id} paths={project.protected_paths ?? []} />}
             {isOwner && <CheckCategories projectId={id} categories={project.check_categories ?? {}} />}
+            {isOwner && <AutoMerge projectId={id} project={project} />}
           </AccordionContent>
         </AccordionItem>
 

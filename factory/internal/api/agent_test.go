@@ -357,6 +357,24 @@ func TestAgentFlow(t *testing.T) {
 	must(do(bob, "PUT", P+"/check-categories", `{"categories":{"build":"static"}}`), 404, "check categories, not owner")
 	must(do(alice, "PUT", P+"/check-categories", `{"categories":{"build":"fast"}}`), 400, "unknown check category")
 	must(do(alice, "PUT", P+"/check-categories", `{"categories":{" Node (web) ":"dynamic"}}`), 200, "check categories")
+	// auto-merge (OSF-30): off by default, owner only, all fields, enum values, audited old → new
+	var am struct {
+		AutoMergeEnabled  bool   `json:"auto_merge_enabled"`
+		AutoMergeMaxBlast string `json:"auto_merge_max_blast"`
+	}
+	const amOn = `{"enabled":true,"max_blast_radius":"medium","require_approval":false,"method":"squash"}`
+	must(do(bob, "PUT", P+"/auto-merge", amOn), 404, "auto-merge, not owner")
+	must(ag(tok2.Token, "PUT", P+"/auto-merge", amOn), 404, "auto-merge, agent token: no such route")
+	must(do(alice, "PUT", P+"/auto-merge", `{"enabled":true,"max_blast_radius":"huge","require_approval":false,"method":"squash"}`), 400, "auto-merge, bad blast")
+	must(do(alice, "PUT", P+"/auto-merge", `{"enabled":true}`), 400, "auto-merge, missing fields")
+	must(do(alice, "PUT", P+"/auto-merge", amOn), 200, "auto-merge on", &am)
+	if !am.AutoMergeEnabled || am.AutoMergeMaxBlast != "medium" {
+		t.Fatalf("auto-merge: %+v", am)
+	}
+	var amEvents int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE project_id = $1 AND action = 'project.auto_merge' AND detail->'old'->>'enabled' = 'false'", P[len("/projects/"):]).Scan(&amEvents); err != nil || amEvents != 1 {
+		t.Fatalf("auto-merge audit: %d %v", amEvents, err)
+	}
 	// reset the daily cap hit above (audit rows are append-only outside maintenance)
 	if _, err := pool.Exec(ctx, "BEGIN; SET LOCAL audit.maintenance = on; DELETE FROM audit_events WHERE actor_id = '"+tok2.ID+"' AND action = 'agent.file'; COMMIT"); err != nil {
 		t.Fatal(err)
