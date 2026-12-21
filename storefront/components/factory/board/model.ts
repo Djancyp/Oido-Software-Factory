@@ -215,6 +215,18 @@ export function matches(
   return true;
 }
 
+// ---- list view (?view=list)
+
+export type StatusGroup = { status: Status; tasks: Task[]; total: number }; // tasks: after filters; total: before
+
+// One group per status, in the view's order; statuses with no (matching) tasks stay as empty groups.
+export function groupByStatus(view: Pick<View, "statuses" | "columns">, f: Filters, today?: string): StatusGroup[] {
+  return view.statuses.map((status) => {
+    const all = view.columns[status.id] ?? [];
+    return { status, tasks: all.filter((t) => matches(t, f, today)), total: all.length };
+  });
+}
+
 // ---- dependencies (board.deps = [{task_id, blocker_id}])
 
 // task id → { blockers: [id], blocks: [id], open: n }. open counts blockers not
