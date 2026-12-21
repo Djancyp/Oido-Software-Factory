@@ -180,6 +180,7 @@ Owner (session) endpoints:
 | GET | `/projects/{id}/board` | adds `deps: [[task_id, blocker_id]…]`, `ready: [task_id…]` (ranked), `claims: {task_id: {agent, lease_until}}` |
 | PATCH | `/projects/{id}/statuses/{sid}` | `agent_ready: bool` |
 | PATCH | `/projects/{id}/tasks/{tid}` | `actionable: bool \| null` (person overrides Jev) |
+| PUT | `/projects/{id}/filing-caps` | owner: `{per_token, per_project}`, 1 ≤ per_token ≤ per_project ≤ 2000 → 200 project; audited `project.filing_caps` old → new (ADR-Q06) |
 | GET | `/projects/{id}/ready` | ranked ready list with the reason for each place, and a "why not ready" for the rest |
 | POST/GET/DELETE | `/projects/{id}/agent-tokens[/{tok}]` | create (token shown once), list, revoke |
 
@@ -191,7 +192,7 @@ Agent (Bearer token) endpoints, the token fixes the project:
 | POST | `/agent/claims/{tid}/heartbeat` | renew lease; 410 if expired/stolen |
 | POST | `/agent/claims/{tid}/complete` | `{branch?, pr_url?, summary}` → review column |
 | POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note}` |
-| POST | `/agent/tasks` | `{title, description?, from?}` → 201 `{id, key}`: a follow-up, filed at the end of the first `todo` column with no priority and actionability unjudged, so it reaches the queue only via triage or a person; `from` = task it came from (same project); 20 per token per 24 h, then 429 |
+| POST | `/agent/tasks` | `{title, description?, from?}` → 201 `{id, key}`: a follow-up, filed at the end of the first `todo` column with no priority and actionability unjudged, so it reaches the queue only via triage or a person; `from` = task it came from (same project); at most `filing_per_token` (default 20) per token and `filing_per_project` (default 100) across the project per 24 h, split parts included; past either, 429 with `Retry-After` and the reset time in the body (ADR-Q06) |
 
 ## Triage additions (questions.go / decide.go)
 
@@ -250,6 +251,21 @@ tasks not claimed).
   projects); GitHub App installation tokens (identity of the repo, not of an agent).
 - **Consequences:** + least privilege, revocable per agent, audit per token. − a second auth path in
   factory; must be tested for cross-project access and constant-time compare.
+
+### ADR-Q06: Filing caps are project settings, per token and per project
+- **Context:** follow-ups were capped at a hard-coded 20 per token per 24 h. Agents that split work
+  hit it; minting more tokens multiplied the allowance; the 429 didn't say when to retry. Every
+  filed task is also a triage job (a model call), so a flood costs money, not only board clutter.
+- **Decision:** `projects.filing_per_token` (default 20) and `filing_per_project` (default 100),
+  `1 ≤ per_token ≤ per_project ≤ 2000` (migration 000031), set by the owner with
+  `PUT /projects/{id}/filing-caps`. `checkFilingCaps` counts `agent.file` events of the last 24 h
+  under the project lock, for both `POST /agent/tasks` and refine splits. The 429 carries
+  `Retry-After` and an RFC3339 reset time in the body, which `osf` and its MCP tools print as-is.
+- **Alternatives:** per-token overrides (more UI, still no project bound); an env var (not
+  owner-tunable); a project cap alone (one runaway agent starves the rest).
+- **Consequences:** + owners tune room for splitting agents; tokens can't multiply the allowance.
+  − a project with more than five busy tokens now stops at 100 a day unless the owner raises it.
+  The reset time is when one slot frees, so a split needing several slots may have to wait longer.
 
 ## Security
 - Token routes accept only tokens; session routes accept only sessions. A token for project A gets

@@ -323,6 +323,14 @@ export async function setAutoMerge(
   });
 }
 
+// Follow-up filing caps per 24 h (agent-queue.md ADR-Q06); the factory validates.
+export async function setFilingCaps(projectId: Id, b: { per_token: number; per_project: number }) {
+  return call(`${p(projectId)}/filing-caps`, "PUT", {
+    per_token: Number(b.per_token),
+    per_project: Number(b.per_project),
+  });
+}
+
 // ---- members (pipeline.md). Owner adds by GitHub login; anyone can leave.
 
 export async function addMember(projectId: Id, login: string) {

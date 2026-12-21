@@ -66,7 +66,7 @@ func (q *Queries) AllocateRepo(ctx context.Context, arg AllocateRepoParams) (int
 
 const createProject = `-- name: CreateProject :one
 WITH p AS (
-    INSERT INTO projects (owner_id, name, key) VALUES ($1, $2, $3) RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method
+    INSERT INTO projects (owner_id, name, key) VALUES ($1, $2, $3) RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project
 ), s AS (
     INSERT INTO board_statuses (project_id, name, color, category, position)
     SELECT p.id, d.name, d.color, d.category::status_category, d.position
@@ -77,7 +77,7 @@ WITH p AS (
         ('Done',        '#22c55e', 'done',   'a4')
     ) AS d(name, color, category, position)
 )
-SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method FROM p
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project FROM p
 `
 
 type CreateProjectParams struct {
@@ -100,6 +100,8 @@ type CreateProjectRow struct {
 	AutoMergeMaxBlast        BlastRadius        `json:"auto_merge_max_blast"`
 	AutoMergeRequireApproval bool               `json:"auto_merge_require_approval"`
 	AutoMergeMethod          MergeMethod        `json:"auto_merge_method"`
+	FilingPerToken           int32              `json:"filing_per_token"`
+	FilingPerProject         int32              `json:"filing_per_project"`
 }
 
 // Seeds the default board workflow in the same statement (atomic, no tx).
@@ -120,6 +122,8 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (C
 		&i.AutoMergeMaxBlast,
 		&i.AutoMergeRequireApproval,
 		&i.AutoMergeMethod,
+		&i.FilingPerToken,
+		&i.FilingPerProject,
 	)
 	return i, err
 }
@@ -142,7 +146,7 @@ func (q *Queries) DeleteProject(ctx context.Context, arg DeleteProjectParams) (i
 }
 
 const getProject = `-- name: GetProject :one
-SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method FROM projects WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2)
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project FROM projects WHERE id = $1 AND id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 `
 
 type GetProjectParams struct {
@@ -167,6 +171,8 @@ func (q *Queries) GetProject(ctx context.Context, arg GetProjectParams) (Project
 		&i.AutoMergeMaxBlast,
 		&i.AutoMergeRequireApproval,
 		&i.AutoMergeMethod,
+		&i.FilingPerToken,
+		&i.FilingPerProject,
 	)
 	return i, err
 }
@@ -292,7 +298,7 @@ func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposPara
 
 const listProjects = `-- name: ListProjects :many
 
-SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id = $1) ORDER BY created_at DESC
+SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id = $1) ORDER BY created_at DESC
 `
 
 // Reads are scoped by membership, settings by owner_id: a project you're not
@@ -320,6 +326,8 @@ func (q *Queries) ListProjects(ctx context.Context, userID pgtype.UUID) ([]Proje
 			&i.AutoMergeMaxBlast,
 			&i.AutoMergeRequireApproval,
 			&i.AutoMergeMethod,
+			&i.FilingPerToken,
+			&i.FilingPerProject,
 		); err != nil {
 			return nil, err
 		}
@@ -373,7 +381,7 @@ func (q *Queries) RemoveMember(ctx context.Context, arg RemoveMemberParams) (int
 const renameProject = `-- name: RenameProject :one
 UPDATE projects SET name = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
-RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method
+RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project
 `
 
 type RenameProjectParams struct {
@@ -399,6 +407,8 @@ func (q *Queries) RenameProject(ctx context.Context, arg RenameProjectParams) (P
 		&i.AutoMergeMaxBlast,
 		&i.AutoMergeRequireApproval,
 		&i.AutoMergeMethod,
+		&i.FilingPerToken,
+		&i.FilingPerProject,
 	)
 	return i, err
 }
@@ -407,7 +417,7 @@ const setAutoMerge = `-- name: SetAutoMerge :one
 UPDATE projects SET auto_merge_enabled = $3, auto_merge_max_blast = $4, auto_merge_require_approval = $5,
     auto_merge_method = $6, updated_at = now()
 WHERE id = $1 AND owner_id = $2
-RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method
+RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project
 `
 
 type SetAutoMergeParams struct {
@@ -443,6 +453,8 @@ func (q *Queries) SetAutoMerge(ctx context.Context, arg SetAutoMergeParams) (Pro
 		&i.AutoMergeMaxBlast,
 		&i.AutoMergeRequireApproval,
 		&i.AutoMergeMethod,
+		&i.FilingPerToken,
+		&i.FilingPerProject,
 	)
 	return i, err
 }
@@ -450,7 +462,7 @@ func (q *Queries) SetAutoMerge(ctx context.Context, arg SetAutoMergeParams) (Pro
 const setCheckCategories = `-- name: SetCheckCategories :one
 UPDATE projects SET check_categories = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
-RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method
+RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project
 `
 
 type SetCheckCategoriesParams struct {
@@ -476,6 +488,49 @@ func (q *Queries) SetCheckCategories(ctx context.Context, arg SetCheckCategories
 		&i.AutoMergeMaxBlast,
 		&i.AutoMergeRequireApproval,
 		&i.AutoMergeMethod,
+		&i.FilingPerToken,
+		&i.FilingPerProject,
+	)
+	return i, err
+}
+
+const setFilingCaps = `-- name: SetFilingCaps :one
+UPDATE projects SET filing_per_token = $3, filing_per_project = $4, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project
+`
+
+type SetFilingCapsParams struct {
+	ID               pgtype.UUID `json:"id"`
+	OwnerID          pgtype.UUID `json:"owner_id"`
+	FilingPerToken   int32       `json:"filing_per_token"`
+	FilingPerProject int32       `json:"filing_per_project"`
+}
+
+func (q *Queries) SetFilingCaps(ctx context.Context, arg SetFilingCapsParams) (Project, error) {
+	row := q.db.QueryRow(ctx, setFilingCaps,
+		arg.ID,
+		arg.OwnerID,
+		arg.FilingPerToken,
+		arg.FilingPerProject,
+	)
+	var i Project
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Key,
+		&i.NextTaskNumber,
+		&i.ProtectedPaths,
+		&i.CheckCategories,
+		&i.AutoMergeEnabled,
+		&i.AutoMergeMaxBlast,
+		&i.AutoMergeRequireApproval,
+		&i.AutoMergeMethod,
+		&i.FilingPerToken,
+		&i.FilingPerProject,
 	)
 	return i, err
 }
@@ -483,7 +538,7 @@ func (q *Queries) SetCheckCategories(ctx context.Context, arg SetCheckCategories
 const setProtectedPaths = `-- name: SetProtectedPaths :one
 UPDATE projects SET protected_paths = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
-RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method
+RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project
 `
 
 type SetProtectedPathsParams struct {
@@ -509,6 +564,8 @@ func (q *Queries) SetProtectedPaths(ctx context.Context, arg SetProtectedPathsPa
 		&i.AutoMergeMaxBlast,
 		&i.AutoMergeRequireApproval,
 		&i.AutoMergeMethod,
+		&i.FilingPerToken,
+		&i.FilingPerProject,
 	)
 	return i, err
 }

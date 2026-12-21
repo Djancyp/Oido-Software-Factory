@@ -473,6 +473,8 @@ type Project struct {
 	AutoMergeMaxBlast        BlastRadius        `json:"auto_merge_max_blast"`
 	AutoMergeRequireApproval bool               `json:"auto_merge_require_approval"`
 	AutoMergeMethod          MergeMethod        `json:"auto_merge_method"`
+	FilingPerToken           int32              `json:"filing_per_token"`
+	FilingPerProject         int32              `json:"filing_per_project"`
 }
 
 type ProjectMember struct {

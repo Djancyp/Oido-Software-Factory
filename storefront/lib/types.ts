@@ -17,6 +17,8 @@ export type Project = {
   auto_merge_max_blast: "low" | "medium" | "high";
   auto_merge_require_approval: boolean;
   auto_merge_method: "merge" | "squash" | "rebase";
+  filing_per_token: number;
+  filing_per_project: number;
 };
 
 // GET /projects/{id} .repos (store.ListProjectReposRow).

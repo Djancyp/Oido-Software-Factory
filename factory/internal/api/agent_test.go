@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -299,8 +300,36 @@ func TestAgentFlow(t *testing.T) {
 		}
 	}
 	pool.Exec(ctx, `INSERT INTO audit_events (project_id, task_id, actor_kind, actor_id, actor_name, action)
-		SELECT $1, $2, 'agent', $3, 'claude-2', 'agent.file' FROM generate_series(1, $4)`, proj.ID, filed.ID, tok2.ID, maxFiledPerDay-1)
-	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"one too many"}`), 429, "daily cap")
+		SELECT $1, $2, 'agent', $3, 'claude-2', 'agent.file' FROM generate_series(1, $4)`, proj.ID, filed.ID, tok2.ID, 19)
+	capped := ag(tok2.Token, "POST", "/agent/tasks", `{"title":"one too many"}`)
+	must(capped, 429, "per-token cap, default 20")
+	if ra, _ := strconv.Atoi(capped.Header().Get("Retry-After")); ra < 86000 || ra > 86401 || !strings.Contains(capped.Body.String(), "try again after ") {
+		t.Fatalf("cap 429 without a reset time: Retry-After %q, %q", capped.Header().Get("Retry-After"), capped.Body.String())
+	}
+	// filing caps (ADR-Q06): owner tunes them; the project cap bounds all tokens together
+	must(do(bob, "PUT", P+"/filing-caps", `{"per_token":21,"per_project":21}`), 404, "filing caps, not owner")
+	must(do(alice, "PUT", P+"/filing-caps", `{"per_token":30,"per_project":21,"x":1}`), 400, "filing caps, unknown field")
+	must(do(alice, "PUT", P+"/filing-caps", `{"per_token":30,"per_project":29}`), 400, "filing caps, per_token > per_project")
+	must(do(alice, "PUT", P+"/filing-caps", `{"per_token":0,"per_project":21}`), 400, "filing caps, zero")
+	must(do(alice, "PUT", P+"/filing-caps", `{"per_token":21,"per_project":2001}`), 400, "filing caps, over 2000")
+	var fc struct {
+		PerToken   int `json:"filing_per_token"`
+		PerProject int `json:"filing_per_project"`
+	}
+	must(do(alice, "PUT", P+"/filing-caps", `{"per_token":21,"per_project":21}`), 200, "filing caps raised", &fc)
+	if fc.PerToken != 21 || fc.PerProject != 21 {
+		t.Fatalf("filing caps: %+v", fc)
+	}
+	must(ag(tok2.Token, "POST", "/agent/tasks", `{"title":"room after the raise"}`), 201, "file under raised cap")
+	var tok3 struct{ ID, Token string }
+	must(do(alice, "POST", P+"/agent-tokens", `{"name":"claude-3"}`), 201, "token 3", &tok3)
+	if rec := ag(tok3.Token, "POST", "/agent/tasks", `{"title":"fresh token"}`); rec.Code != 429 || !strings.Contains(rec.Body.String(), "project's agents filed 21") {
+		t.Fatalf("project cap: %d %q", rec.Code, rec.Body.String())
+	}
+	var fcEvents int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE project_id = $1 AND action = 'project.filing_caps' AND (detail->'old'->>'per_token')::int = 20", proj.ID).Scan(&fcEvents); err != nil || fcEvents != 1 {
+		t.Fatalf("filing caps audit: %d %v", fcEvents, err)
+	}
 
 	// --- refine role: vague ticket → refiner → code column, actionable, spec in the code claim
 	must(ag(tok2.Token, "POST", "/agent/claim?role=review", ""), 400, "bad role")

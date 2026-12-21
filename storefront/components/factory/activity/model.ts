@@ -91,6 +91,8 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "project.rename": (d) => `renamed the project to “${d?.name}”`,
   "project.protected_paths": () => "changed the protected paths",
   "project.check_categories": () => "changed the check categories",
+  "project.filing_caps": (d) =>
+    `set the follow-up caps to ${(d?.new as Detail | undefined)?.per_token} per token and ${(d?.new as Detail | undefined)?.per_project} per project a day`,
   "status.create": (d) => `added the column ${d?.name}`,
   "status.update": (d) => `changed the column ${d?.name}${fields(d)}`,
   "status.move": (d) => `moved the column ${d?.name}`,
