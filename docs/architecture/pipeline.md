@@ -139,7 +139,11 @@ The factory doesn't run checks. GitHub does, and the factory reads the results:
   failure attached as context. The next claim, preferably by the same developer, gets it first.
 - Green checks plus an approving review leave the task in Review for a person to merge.
 
-Which checks run is up to the repo's CI. The factory can ship a starter workflow later.
+Which checks run is up to the repo's CI. A starter GitHub Actions workflow exists as a copy-paste
+template: [`templates/ci/osf-ci.yml`](../../templates/ci/osf-ci.yml) (Node: typecheck, tests, build;
+Go: vet, tests). Having the factory open a PR that adds it is deferred until a person decides whether
+the GitHub App should ask for the **Workflows** permission: pushing `.github/workflows/` needs it, and
+every installation owner would have to accept it.
 
 ## Team collaboration (the gap under all of this)
 

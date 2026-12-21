@@ -34,7 +34,20 @@ The panel also shows files the agent changed outside the refiner's predicted `to
 
 ## A repo without CI
 
-Then there's no quality stage: the task waits in Review for a person. Adding even a minimal workflow (lint + tests) on pull requests makes the loop work.
+Then there's no quality stage: the task waits in Review for a person. Adding even a minimal workflow (type checks + tests) on pull requests makes the loop work.
+
+Start from the [starter workflow](https://github.com/Djancyp/Oido-Software-Factory/blob/main/templates/ci/osf-ci.yml). It runs on every pull request and on pushes to `main`:
+
+| Job | Directories in the template | What it checks |
+| --- | --- | --- |
+| **Node** | `storefront` | `npm ci`, `npm run typecheck`, `npm test`, `npm run build` |
+| **Go** | `factory`, `auth-gateway` | `go vet ./...`, `go test ./...` |
+
+1. Copy it to `.github/workflows/osf-ci.yml` in your repo.
+2. Change the `dir` lists to your own directories (`.` for the repo root), and delete the job you don't need.
+3. Make sure every npm script it runs exists in your `package.json`. There is no lint step; add one if you have a lint script.
+
+Tests that need a database or another service need it added to the workflow. The factory doesn't add the file for you: you commit it yourself.
 
 ## Requirements
 
