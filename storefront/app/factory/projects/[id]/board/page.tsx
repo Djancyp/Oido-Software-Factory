@@ -3,8 +3,8 @@ import { notFound, redirect } from "next/navigation";
 import { Board } from "@/components/factory/board/board";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import type { Board as BoardData, TaskDetail, TaskTriage } from "@/components/factory/board/model";
-import { factory } from "@/lib/auth";
-import type { Project, ProjectRepo } from "@/lib/types";
+import { factory, getMe } from "@/lib/auth";
+import type { Member, Project, ProjectRepo } from "@/lib/types";
 
 export const metadata = { title: "Project Board | Oido Software Factory" };
 
@@ -12,11 +12,13 @@ export default async function BoardPage({ params, searchParams }: PageProps<"/fa
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   const base = `/projects/${encodeURIComponent(id)}`;
   const taskRef = typeof sp.task === "string" ? sp.task : null;
-  const [{ status, data }, task, proj] = await Promise.all([
+  const [{ status, data }, task, proj, members, me] = await Promise.all([
     factory<BoardData>(`${base}/board${sp.archived === "1" ? "?archived=1" : ""}`),
     // detail sheet (?task=OSF-42): full task incl. description; 404 → sheet shows "not found"
     taskRef ? factory<Omit<TaskDetail, "triage">>(`${base}/tasks/${encodeURIComponent(taskRef)}`) : null,
     factory<{ project: Project; repos: ProjectRepo[] }>(base), // repos: which sync issues (for "Create issue in…")
+    factory<Member[]>(`${base}/members`), // assignee picker, filter and card avatars
+    getMe(),
   ]);
   if (status === 401) redirect("/");
   if (status === 404) notFound();
@@ -36,6 +38,8 @@ export default async function BoardPage({ params, searchParams }: PageProps<"/fa
   return (
     <Board
       board={data!}
+      members={(members.status === 200 && members.data) || []}
+      me={me?.id ?? ""}
       syncedRepos={((proj.status === 200 && proj.data?.repos) || []).filter((r) => r.issues_sync).map((r) => ({ id: r.repo_id, name: r.full_name }))}
       openTask={
         task && taskRef

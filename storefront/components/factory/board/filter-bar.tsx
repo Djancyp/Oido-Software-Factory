@@ -16,23 +16,26 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import type { Member } from "@/lib/types";
 
 import { DUE_FILTERS, PRIORITY_LABELS, hasFilters, type Filters, type Tag } from "./model";
 
 const toggle = (arr: string[], v: string, on: boolean) => (on ? [...arr, v] : arr.filter((x) => x !== v)).join(",") || null;
 
-// onChange({ q | priority | tag | due: value|null }) writes the URL.
-export type FilterPatch = Partial<Record<"q" | "priority" | "tag" | "due", string | null>>;
+// onChange({ q | priority | tag | assignee | due: value|null }) writes the URL.
+export type FilterPatch = Partial<Record<"q" | "priority" | "tag" | "assignee" | "due", string | null>>;
 
 export function FilterBar({
   filters,
   tags,
+  members = [],
   archived,
   onChange,
   onArchived,
 }: {
   filters: Filters;
   tags: Tag[];
+  members?: Member[];
   archived: boolean;
   onChange: (patch: FilterPatch) => void;
   onArchived: (on: boolean) => void;
@@ -43,7 +46,7 @@ export function FilterBar({
     return () => clearTimeout(t);
   }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const active = filters.priority.length + filters.tag.length + (filters.due ? 1 : 0);
+  const active = filters.priority.length + filters.tag.length + filters.assignee.length + (filters.due ? 1 : 0);
 
   return (
     <div className="flex flex-wrap items-center gap-2" role="search" aria-label="Filter tasks">
@@ -76,6 +79,20 @@ export function FilterBar({
                 onCheckedChange={(on) => onChange({ priority: toggle(filters.priority, v, on) })}
               >
                 {label}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Assignee (any of)</DropdownMenuLabel>
+            {[...members.map((m) => ({ id: m.id, name: m.name })), { id: "none", name: "Unassigned" }].map((m) => (
+              <DropdownMenuCheckboxItem
+                key={m.id}
+                closeOnClick={false}
+                checked={filters.assignee.includes(m.id)}
+                onCheckedChange={(on) => onChange({ assignee: toggle(filters.assignee, m.id, on) })}
+              >
+                {m.name}
               </DropdownMenuCheckboxItem>
             ))}
           </DropdownMenuGroup>
@@ -125,7 +142,7 @@ export function FilterBar({
           variant="ghost"
           onClick={() => {
             setQ("");
-            onChange({ q: null, priority: null, tag: null, due: null });
+            onChange({ q: null, priority: null, tag: null, assignee: null, due: null });
           }}
         >
           <XIcon data-icon="inline-start" />

@@ -93,7 +93,50 @@ func TestMembersFlow(t *testing.T) {
 		Statuses []struct{ ID string }
 	}
 	must(do(dev, "GET", proj+"/board", ""), 200, "board", &b)
-	must(do(dev, "POST", proj+"/tasks", fmt.Sprintf(`{"title":"x","status_id":%q}`, b.Statuses[0].ID)), 201, "member creates task")
+	var task struct{ ID string }
+	must(do(dev, "POST", proj+"/tasks", fmt.Sprintf(`{"title":"x","status_id":%q}`, b.Statuses[0].ID)), 201, "member creates task", &task)
+
+	// Assignees and watchers (board.md phase 3): members only, idempotent,
+	// assigning also watches, one audit row per call.
+	tp := proj + "/tasks/" + task.ID
+	must(do(dev, "PUT", tp+"/assignees/"+dev, ""), 204, "assign self")
+	must(do(dev, "PUT", tp+"/assignees/"+dev, ""), 204, "assign again (idempotent)")
+	must(do(owner, "PUT", tp+"/watchers/"+owner, ""), 204, "owner watches")
+	must(do(owner, "PUT", tp+"/assignees/"+stranger, ""), 422, "assign non-member")
+	must(do(owner, "PUT", tp+"/watchers/"+stranger, ""), 422, "non-member watches")
+	must(do(stranger, "PUT", tp+"/assignees/"+stranger, ""), 404, "stranger assigns")
+	var other struct{ ID string }
+	must(do(stranger, "POST", "/projects", `{"name":"Other"}`), 201, "other project", &other)
+	must(do(stranger, "PUT", "/projects/"+other.ID+"/tasks/"+task.ID+"/assignees/"+stranger, ""), 404, "task of another project")
+	must(do(stranger, "DELETE", "/projects/"+other.ID, ""), 204, "cleanup other")
+	people := func(what string, assignees, watchers []string) {
+		t.Helper()
+		var got struct {
+			Assignees []string `json:"assignee_ids"`
+			Watchers  []string `json:"watcher_ids"`
+		}
+		must(do(owner, "GET", proj+"/tasks/1", ""), 200, what, &got)
+		if fmt.Sprint(got.Assignees) != fmt.Sprint(assignees) || len(got.Watchers) != len(watchers) {
+			t.Fatalf("%s: assignees %v watchers %v, want %v %v", what, got.Assignees, got.Watchers, assignees, watchers)
+		}
+		var board struct {
+			Tasks []struct {
+				Assignees []string `json:"assignee_ids"`
+			}
+		}
+		must(do(owner, "GET", proj+"/board", ""), 200, what+" board", &board)
+		if fmt.Sprint(board.Tasks[0].Assignees) != fmt.Sprint(assignees) {
+			t.Fatalf("%s: board assignee_ids %v", what, board.Tasks[0].Assignees)
+		}
+	}
+	people("assigned", []string{dev}, []string{dev, owner})
+	var audits int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE task_id = $1 AND action IN ('task.assign', 'task.watch')", task.ID).Scan(&audits); err != nil || audits != 3 {
+		t.Fatalf("audit rows: %d %v", audits, err)
+	}
+	must(do(owner, "DELETE", tp+"/watchers/"+owner, ""), 204, "unwatch")
+	must(do(owner, "DELETE", tp+"/watchers/"+owner, ""), 204, "unwatch again (idempotent)")
+	people("unwatched", []string{dev}, []string{dev})
 	// ...but not the settings.
 	must(do(dev, "PATCH", proj, `{"name":"Mine"}`), 404, "member renames")
 	must(do(dev, "DELETE", proj, ""), 404, "member deletes")
@@ -128,6 +171,7 @@ func TestMembersFlow(t *testing.T) {
 	must(do(owner, "DELETE", proj+"/members/"+dev, ""), 204, "remove member")
 	claim(401, "removed member's token")
 	must(do(dev, "GET", proj+"/board", ""), 404, "removed member board")
+	people("removed member's assignments cleared", []string{}, []string{})
 
 	// A member can leave on their own.
 	must(do(owner, "POST", proj+"/members", fmt.Sprintf(`{"login":"stranger-%d"}`, n)), 201, "add stranger")

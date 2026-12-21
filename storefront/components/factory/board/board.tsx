@@ -61,6 +61,8 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { cn } from "cn";
 
+import type { Member } from "@/lib/types";
+
 import { BulkBar } from "./bulk-bar";
 import { FilterBar, type FilterPatch } from "./filter-bar";
 import { ListView } from "./list-view";
@@ -112,10 +114,14 @@ export function Board({
   board,
   openTask,
   syncedRepos = [],
+  members = [],
+  me = "",
 }: {
   board: BoardData;
   openTask: OpenTask;
   syncedRepos?: SyncedRepo[];
+  members?: Member[];
+  me?: string; // current user id
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -218,6 +224,7 @@ export function Board({
   };
   const setArchived = (on: boolean) => router.replace(withParams({ archived: on ? "1" : null }), { scroll: false });
   const tags = useMemo(() => Object.fromEntries(view.tags.map((t) => [t.id, t])), [view.tags]);
+  const memberById = useMemo(() => Object.fromEntries(members.map((m) => [m.id, m])), [members]);
   const taskById = (id: UniqueIdentifier) => Object.values(columns).flat().find((t) => t.id === id);
   const statusName = (sid: string | undefined) => view.statuses.find((s) => s.id === sid)?.name ?? "column";
 
@@ -344,6 +351,7 @@ export function Board({
     checklist: board.checklist?.[t.id],
     projectKey: view.project.key,
     tags,
+    members: memberById,
     statuses: view.statuses,
     onMove: (sid: string) => moveToEnd(t.id, sid),
     onOpen: () => {
@@ -402,6 +410,7 @@ export function Board({
           <FilterBar
             filters={filters}
             tags={view.tags}
+            members={members}
             archived={params.get("archived") === "1"}
             onChange={setFilter}
             onArchived={setArchived}
@@ -505,7 +514,7 @@ export function Board({
                       {
                         type: "create",
                         // optimistic placeholder until refresh() brings the real row
-                        task: { id: tmpId(), status_id: s.id, title, priority: "none", tag_ids: [], number: 0 } as unknown as Task,
+                        task: { id: tmpId(), status_id: s.id, title, priority: "none", tag_ids: [], assignee_ids: [], number: 0 } as unknown as Task,
                       },
                       () => createTask(pid, s.id, title),
                     )
@@ -558,6 +567,8 @@ export function Board({
         projectKey={view.project.key}
         statuses={view.statuses}
         tags={view.tags}
+        members={members}
+        me={me}
         syncedRepos={syncedRepos}
         triageEnabled={triageOn}
         deps={openId ? deps[openId] : undefined}

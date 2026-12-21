@@ -46,7 +46,10 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 - Bulk select → move / set priority / tag / archive — **Built** (OSF-16): board view only.
 
 **Phase 3 — Needs decisions outside this doc**
-- Assignees and watchers — requires project members/sharing, explicitly out of scope in factory.md.
+- ✅ Assignees and watchers (OSF-18, migration 000028): `task_assignees` and `task_watchers`, both with a
+  composite FK to `project_members`, so only members can be assigned or watch, and removing a member
+  clears theirs. Many assignees per task; assigning also watches. Cards show assignee avatars, the
+  sheet edits assignees and a watch toggle, and `?assignee=<user ids>|none` filters the board. See ADR-B07.
 - Real-time sync between users (SSE) — only matters once projects are shared.
 - Dependencies (blocked-by) — moved to agent-queue.md.
 - ~~Attachments~~ — built: project files attach to tasks (files.md, ADR-F2).
@@ -107,6 +110,8 @@ sequenceDiagram
 | POST | `/projects/{id}/tasks/bulk` | `{action: move\|priority\|tag\|archive, task_ids[1–500], status_id?, priority?, tag_id?}` → 204. One tx, all or nothing: an unknown or foreign task or tag → 404, a foreign status → 400. `move` appends to the column in the order listed; `tag` is idempotent; `archive` includes GitHub-linked tasks. One audit event (`task.bulk_<action>`) |
 | POST/PATCH/DELETE | `/projects/{id}/tags[/{tag_id}]` | tag CRUD |
 | PUT/DELETE | `/projects/{id}/tasks/{tid}/tags/{tag_id}` | attach / detach, idempotent |
+| PUT/DELETE | `/projects/{id}/tasks/{tid}/assignees/{uid}` | assign (also watches) / unassign → 204, idempotent; uid not a member → 422, foreign task → 404 |
+| PUT/DELETE | `/projects/{id}/tasks/{tid}/watchers/{uid}` | watch / unwatch → 204, same rules |
 | POST | `/projects/{id}/tasks/{tid}/checklist` | `{text, after_id?}` → 201; no `after_id` = last |
 | PATCH/DELETE | `/projects/{id}/tasks/{tid}/checklist/{item_id}` | `{text?, done?}` / 204 |
 | POST | `/projects/{id}/tasks/{tid}/checklist/{item_id}/move` | `{after_id}` (null = top) |
@@ -267,6 +272,17 @@ CREATE TABLE task_tags (
   every filter click is a round-trip and DnD across paged columns is complex.
 - **Consequences**: + instant filters, simple API. − ceiling ~5 000 tasks/project (guarded); add
   per-column pagination only if a real project hits it.
+
+### ADR-B07: Assignment is not a claim
+- **Context**: Tasks get assignees (phase 3) while agents already claim work from the queue
+  ([agent-queue.md](agent-queue.md)).
+- **Decision**: Assignees are a people-facing label. The queue ignores them: an assigned task is still
+  handed to any member's agent, and an agent's claim does not assign anyone. Any member may assign or
+  watch, since members already have board write access.
+- **Alternatives**: *Queue only hands a task to its assignees' agents* — would make assignment a lock;
+  needs its own ADR in agent-queue.md if wanted.
+- **Consequences**: + no change to the queue. − an assignee may find an agent already working "their"
+  task; the card shows both.
 
 ## Risks
 

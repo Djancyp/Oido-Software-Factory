@@ -6,6 +6,8 @@ import {
   CheckIcon,
   CircleDotIcon,
   ExternalLinkIcon,
+  EyeIcon,
+  EyeOffIcon,
   PlusIcon,
   SparklesIcon,
   Trash2Icon,
@@ -22,7 +24,9 @@ import {
   createTagOnTask,
   deleteTask,
   setBlocker,
+  setTaskAssignee,
   setTaskTag,
+  setTaskWatcher,
   triageTask,
   undoTriage,
   updateTask,
@@ -50,6 +54,7 @@ import { cn } from "cn";
 import type { ReactNode } from "react";
 
 import type { Result } from "@/app/factory/projects/[id]/board/actions";
+import type { Member } from "@/lib/types";
 
 import { Comments } from "./comments";
 import { markdown } from "./markdown";
@@ -78,6 +83,8 @@ type SheetProps = {
   projectKey: string;
   statuses: Status[];
   tags: Tag[];
+  members: Member[];
+  me: string; // current user id, for the watch toggle
   syncedRepos: SyncedRepo[];
   triageEnabled: boolean;
   deps?: DepInfo;
@@ -93,7 +100,7 @@ export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6"
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
-export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
+export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="right" className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
@@ -111,6 +118,8 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
               projectKey={projectKey}
               statuses={statuses}
               tags={tags}
+              members={members}
+              me={me}
               syncedRepos={syncedRepos}
               triageEnabled={triageEnabled}
               deps={deps}
@@ -127,7 +136,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
   );
 }
 
-function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }: SheetProps & { task: TaskDetail }) {
+function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }: SheetProps & { task: TaskDetail }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const run = (fn: () => Promise<Result | undefined>) =>
@@ -143,6 +152,8 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
 
   const key = `${projectKey}-${task.number}`;
   const tagIds = new Set(task.tag_ids);
+  const assigned = new Set(task.assignee_ids ?? []);
+  const watching = (task.watcher_ids ?? []).includes(me);
   const archived = Boolean(task.archived_at);
   const gh = task.github;
 
@@ -268,6 +279,63 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
               onToggle={(t, on) => run(() => setTaskTag(projectId, task.id, t.id, on))}
               onCreate={(name, color) => run(() => createTagOnTask(projectId, task.id, name, color))}
             />
+          </div>
+        </Field>
+
+        <Field>
+          <FieldLabel id="task-assignees-label">Assignees</FieldLabel>
+          <div className="flex flex-wrap items-center gap-1.5" aria-labelledby="task-assignees-label" role="group">
+            {members
+              .filter((m) => assigned.has(m.id))
+              .map((m) => (
+                <Badge key={m.id} variant="outline" className="h-6 pr-0.5">
+                  {m.name}
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    className="size-4"
+                    aria-label={`Unassign ${m.name}`}
+                    onClick={() => run(() => setTaskAssignee(projectId, task.id, m.id, false))}
+                  >
+                    <XIcon />
+                  </Button>
+                </Badge>
+              ))}
+            <DropdownMenu>
+              <DropdownMenuTrigger render={<Button variant="outline" size="xs" />}>
+                <PlusIcon data-icon="inline-start" />
+                Assign
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-56">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>Project members</DropdownMenuLabel>
+                  {members.map((m) => (
+                    <DropdownMenuCheckboxItem
+                      key={m.id}
+                      checked={assigned.has(m.id)}
+                      onCheckedChange={(on) => run(() => setTaskAssignee(projectId, task.id, m.id, on))}
+                      closeOnClick={false}
+                    >
+                      {m.name}
+                      {m.id === me && <span className="text-muted-foreground">(you)</span>}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {me && (
+              <Button
+                variant={watching ? "secondary" : "outline"}
+                size="xs"
+                className="ml-auto"
+                aria-pressed={watching}
+                onClick={() => run(() => setTaskWatcher(projectId, task.id, me, !watching))}
+              >
+                {watching ? <EyeIcon data-icon="inline-start" /> : <EyeOffIcon data-icon="inline-start" />}
+                {watching ? "Watching" : "Watch"}
+                {(task.watcher_ids?.length ?? 0) > 0 && <span className="text-muted-foreground">· {task.watcher_ids!.length}</span>}
+              </Button>
+            )}
           </div>
         </Field>
 

@@ -48,6 +48,21 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.attachTag))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.detachTag))
 	mux.Handle("POST /projects/{id}/tasks/{tid}/approve", requireUser(s.approveTask))
+	mux.Handle("PUT /projects/{id}/tasks/{tid}/assignees/{uid}", requireUser(s.taskPerson("task.assign", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error {
+		if err := q.AddAssignee(ctx, store.AddAssigneeParams{ProjectID: pid, TaskID: tid, UserID: uid}); err != nil {
+			return err
+		}
+		return q.AddWatcher(ctx, store.AddWatcherParams{ProjectID: pid, TaskID: tid, UserID: uid}) // assigning also watches
+	})))
+	mux.Handle("DELETE /projects/{id}/tasks/{tid}/assignees/{uid}", requireUser(s.taskPerson("task.unassign", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error {
+		return q.RemoveAssignee(ctx, store.RemoveAssigneeParams{ProjectID: pid, TaskID: tid, UserID: uid})
+	})))
+	mux.Handle("PUT /projects/{id}/tasks/{tid}/watchers/{uid}", requireUser(s.taskPerson("task.watch", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error {
+		return q.AddWatcher(ctx, store.AddWatcherParams{ProjectID: pid, TaskID: tid, UserID: uid})
+	})))
+	mux.Handle("DELETE /projects/{id}/tasks/{tid}/watchers/{uid}", requireUser(s.taskPerson("task.unwatch", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error {
+		return q.RemoveWatcher(ctx, store.RemoveWatcherParams{ProjectID: pid, TaskID: tid, UserID: uid})
+	})))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.addBlocker))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.removeBlocker))
 	mux.Handle("POST /projects/{id}/tasks/{tid}/comments", requireUser(s.createComment))
@@ -532,6 +547,8 @@ type taskJSON struct {
 	Attachments []attachmentJSON               `json:"attachments"`            // GET responses: [] none, null = no file storage
 	Checklist   []store.ChecklistItem          `json:"checklist,omitzero"`     // only in GET responses, in order; [] none
 	Comments    []store.ListTaskCommentsRow    `json:"comments,omitempty"`     // only in GET responses, oldest first
+	AssigneeIDs []pgtype.UUID                  `json:"assignee_ids,omitzero"`  // only in GET responses; [] none
+	WatcherIDs  []pgtype.UUID                  `json:"watcher_ids,omitzero"`   // only in GET responses; [] none
 }
 
 // getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
@@ -580,7 +597,15 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist), discussion})
+	assignees, err := s.Q.ListTaskAssigneeIDs(ctx, t.ID)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	watchers, err := s.Q.ListTaskWatcherIDs(ctx, t.ID)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist), discussion, orEmpty(assignees), orEmpty(watchers)})
 }
 
 // updateTask: partial; absent fields kept, null clears.
@@ -801,6 +826,40 @@ func (s *Server) detachTag(w http.ResponseWriter, r *http.Request) {
 		return q.DetachTag(r.Context(), store.DetachTagParams{TaskID: tid, TagID: tagID, ID: pid, UserID: userID(r.Context())})
 	})
 	s.writeRows(w, r, n, err)
+}
+
+// taskPerson: PUT/DELETE of an assignee or watcher (board.md phase 3).
+// Idempotent, one audit row per call; a task of another project → 404, a
+// uid that isn't a member → 422 (composite FK to project_members).
+func (s *Server) taskPerson(action string, write func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pid, tid, ok := pathIDs(w, r, "tid")
+		if !ok {
+			return
+		}
+		uid, ok := pathID(w, r, "uid")
+		if !ok {
+			return
+		}
+		err := s.inProject(r, pid, func(q *store.Queries) error {
+			ctx := r.Context()
+			if _, err := q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); err != nil {
+				return err
+			}
+			if err := write(q, ctx, pid, tid, uid); err != nil {
+				return err
+			}
+			return record(r, q, pid, tid, action, map[string]any{"user_id": uid})
+		})
+		if isPg(err, "23503") {
+			http.Error(w, "not a member of this project", http.StatusUnprocessableEntity)
+			return
+		}
+		if s.boardErr(w, r, err, "") {
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // ---------- dependencies (agent-queue.md) ----------
