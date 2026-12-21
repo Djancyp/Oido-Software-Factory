@@ -12,6 +12,7 @@ export type Project = {
   updated_at: string;
   next_task_number: number;
   protected_paths: string[];
+  check_categories: Record<string, "static" | "dynamic" | "other">; // check run name (lower case) →
 };
 
 // GET /projects/{id} .repos (store.ListProjectReposRow).

@@ -16,8 +16,8 @@ where the work overlaps.
 - **Estimates:** not important. No size field. Blast radius is the only scope signal the rank and
   gate use.
 - **Intake v1:** GitHub issues and the app's kanban board.
-- **More stages later:** code quality with static checks (lint, SAST, types) and dynamic checks
-  (tests, coverage, DAST).
+- **More stages:** code quality with static checks (lint, SAST, types) and dynamic checks
+  (tests, coverage, DAST). Built as a split of the repo's own CI results (stage 5, ADR-P07).
 - **Team:** several developers on one project, each working a different ticket at the same time.
 
 Default taken where the user didn't answer: **a person always merges.** An agent opens the PR; the
@@ -136,7 +136,8 @@ The factory doesn't run checks. GitHub does, and the factory reads the results:
 - Bind `check_suite` / `check_run` and `pull_request_review` webhooks (gateway → RabbitMQ → factory,
   same path as `pull_request`).
 - Store a per-PR summary: static (lint, typecheck, SAST) and dynamic (tests, coverage, DAST), each
-  pass / fail / pending, with the link.
+  pass / fail / pending / none, with the link. Each check run is sorted by its name (ADR-P07); the
+  project owner can override a name in settings.
 - A failed check or "changes requested" moves the task back to the coder's ready column with the
   failure attached as context. The next claim, preferably by the same developer, gets it first.
 - Green checks plus an approving review leave the task in Review for a person to merge.
@@ -202,6 +203,25 @@ person. A team needs:
 - **Alternatives:** run linters/tests in the factory (duplicates CI, needs build images per repo).
 - **Consequences:** + works with whatever each repo already runs. − a repo without CI has no quality
   stage; the UI says so.
+
+### ADR-P07: Static vs dynamic by check run name
+
+- **Context:** the factory still runs no checks (ADR-P04 holds). A check suite is one per CI app,
+  so GitHub Actions lint and tests come as one result; the split needs the jobs, i.e. `check_run`.
+- **Decision:** one `pr_checks` row per check run; its category is `static` or `dynamic` when a
+  word of the run's name or app slug is a known one (lint, eslint, golangci, vet, typecheck, tsc,
+  mypy, clippy, codeql, semgrep, sast, gosec … / test, jest, vitest, pytest, coverage, codecov, e2e,
+  playwright, cypress, dast, zap …), else `other`. `projects.check_categories` (owner, by run name)
+  overrides it. `other` failures still send the task back; they show under neither category. Only
+  the PR's newest push counts in the summary. A suite is fed back only if none of its runs reached
+  the factory (App not subscribed to `check_run`), and a second failure of the same push and
+  category is stored but not fed back, so one push burns at most one round per category.
+- **Alternatives:** classify by workflow file or step (not in the webhook); ask each repo to name
+  jobs by convention (breaks existing CI); a `osf-ci.yml` with fixed job names only (other CIs
+  would stay unsplit).
+- **Consequences:** + works with existing CI, no new permission. − a job that does both (the
+  starter template's `Node (…)` / `Go (…)`) is `other` until its owner overrides it or splits it;
+  the dedup uses the default category, not the override.
 
 ### ADR-P06: Members in one table, the owner included
 
@@ -365,11 +385,17 @@ touches?, blockers?, priority?, split?}`; refine fields on a code claim → 400.
    - Round cap: the 4th feedback parks the task in the first plain todo column, not actionable, for a
      person (`MaxFeedbackRounds = 3`).
    - Approvals are recorded (badge) and do nothing else: a person merges (ADR-P05).
-   - Static vs dynamic checks are whatever the repo's CI runs; no split in the factory yet. Add a
-     check-run level view when someone needs to see which job failed without opening GitHub.
+   - Static vs dynamic split (migration 000027, ADR-P07): gateway forwards `check_run` too;
+     `pr_checks` is one row per run (`name`, `category`, `url`; name `''` = a whole suite);
+     `projects.check_categories` overrides by name (`PUT /projects/{id}/check-categories`, settings
+     → Agents). Board badge: overall mark plus `S` / `D` marks (– = none); panel: "static failure"
+     linked to the worst run, "no static checks", "no CI". Feedback detail carries `category`,
+     `check` and the run URL; static and dynamic summaries start "static check failed: …". Tests:
+     `TestQuality` check-run part (pending, stale, dedup, suite fallback, other, override, newest
+     push only, round cap), `TestClassify`.
    - Tests: `TestQuality` (pending → success → failure + stale event, review while claimed, approval,
      round cap, done untouched), brief feedback in `TestBriefFencesTicket`.
-   - **User on GitHub:** App settings → subscribe to **Check suite** and **Pull request review**, and
+   - **User on GitHub:** App settings → subscribe to **Check suite**, **Check run** and **Pull request review**, and
      give the App **Checks: Read** permission; installation owners accept it.
 7. ✅ **Refinement upkeep** (migration 000017). As built:
    - Trigger `refine_requeue`: a title or description change on a refined task waiting in a code

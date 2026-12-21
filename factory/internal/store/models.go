@@ -401,17 +401,21 @@ type PrCheck struct {
 	HeadSha      string             `json:"head_sha"`
 	Conclusion   pgtype.Text        `json:"conclusion"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	Name         string             `json:"name"`
+	Category     string             `json:"category"`
+	Url          string             `json:"url"`
 }
 
 type Project struct {
-	ID             pgtype.UUID        `json:"id"`
-	OwnerID        pgtype.UUID        `json:"owner_id"`
-	Name           string             `json:"name"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	Key            string             `json:"key"`
-	NextTaskNumber int32              `json:"next_task_number"`
-	ProtectedPaths []string           `json:"protected_paths"`
+	ID              pgtype.UUID        `json:"id"`
+	OwnerID         pgtype.UUID        `json:"owner_id"`
+	Name            string             `json:"name"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	Key             string             `json:"key"`
+	NextTaskNumber  int32              `json:"next_task_number"`
+	ProtectedPaths  []string           `json:"protected_paths"`
+	CheckCategories json.RawMessage    `json:"check_categories"`
 }
 
 type ProjectMember struct {

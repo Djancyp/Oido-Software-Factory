@@ -287,6 +287,18 @@ export async function setProtectedPaths(projectId: Id, text: string) {
   return call(`${p(projectId)}/protected-paths`, "PUT", { paths });
 }
 
+// "name: category" per line → {name: category}; the factory validates.
+export async function setCheckCategories(projectId: Id, text: string) {
+  const categories: Record<string, string> = {};
+  for (const line of String(text ?? "").split("\n")) {
+    if (!line.trim()) continue;
+    const i = line.lastIndexOf(":");
+    if (i < 0) return { error: `“${line.trim()}”: write it as name: static, dynamic or other` };
+    categories[line.slice(0, i).trim()] = line.slice(i + 1).trim().toLowerCase();
+  }
+  return call(`${p(projectId)}/check-categories`, "PUT", { categories });
+}
+
 // ---- members (pipeline.md). Owner adds by GitHub login; anyone can leave.
 
 export async function addMember(projectId: Id, login: string) {

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -14,8 +17,10 @@ import (
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 
-// Quality stage (docs/architecture/pipeline.md step 6). The factory runs no
-// checks: the repo's CI does. A failed check suite or a "changes requested"
+// Quality stage (docs/architecture/pipeline.md section 5, step 6). The
+// factory runs no checks: the repo's CI does (ADR-P04). Each check run is
+// sorted into static (lint, types, SAST) or dynamic (tests, coverage, DAST)
+// by its name, or other (ADR-P07). A failed check or a "changes requested"
 // review sends the PR's tasks back to the coding queue with the failure
 // attached; after MaxFeedbackRounds a person has to look.
 
@@ -25,19 +30,67 @@ const MaxFeedbackRounds = 3
 
 var failing = map[string]bool{"failure": true, "timed_out": true, "action_required": true, "startup_failure": true}
 
+// Default categories: a word of the check run's name or app slug. First
+// word that matches wins; a project overrides by name (check_categories).
+var categoryWords = map[string]string{}
+
+func init() {
+	for _, w := range strings.Fields("lint lints linter eslint golangci vet fmt gofmt prettier format typecheck tsc types mypy pyright clippy staticcheck codeql semgrep sast gosec") {
+		categoryWords[w] = "static"
+	}
+	for _, w := range strings.Fields("test tests jest vitest pytest coverage codecov e2e playwright cypress integration dast zap") {
+		categoryWords[w] = "dynamic"
+	}
+}
+
+func classify(name, app string) string {
+	words := strings.FieldsFunc(strings.ToLower(name+" "+app), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, w := range words {
+		if c, ok := categoryWords[w]; ok {
+			return c
+		}
+	}
+	return "other"
+}
+
+// check is one check suite (name "") or check run, as pr_checks keeps it.
+type check struct {
+	app, appName, name, url, sha, status string
+	conclusion                           *string
+	at                                   time.Time
+	prs                                  []github.CheckPR
+}
+
 func (s *Syncer) ApplyCheckSuite(ctx context.Context, repoID int64, cs github.CheckSuite) error {
-	app := cs.App.Slug
+	return s.applyCheck(ctx, repoID, check{app: cs.App.Slug, appName: cs.App.Name, sha: cs.HeadSHA, status: cs.Status,
+		conclusion: cs.Conclusion, at: cs.UpdatedAt, prs: cs.PullRequests})
+}
+
+func (s *Syncer) ApplyCheckRun(ctx context.Context, repoID int64, cr github.CheckRun) error {
+	at := cr.StartedAt
+	if cr.CompletedAt != nil {
+		at = *cr.CompletedAt
+	}
+	return s.applyCheck(ctx, repoID, check{app: cr.App.Slug, appName: cr.App.Name, name: clip(cr.Name, 200), url: clip(cr.HTMLURL, 500),
+		sha: cr.HeadSHA, status: cr.Status, conclusion: cr.Conclusion, at: at, prs: cr.PullRequests})
+}
+
+func (s *Syncer) applyCheck(ctx context.Context, repoID int64, c check) error {
+	app := c.app
 	if app == "" {
 		app = "ci"
 	}
+	category := classify(c.name, app)
 	var conclusion pgtype.Text
-	if cs.Status == "completed" && cs.Conclusion != nil {
-		conclusion = pgtype.Text{String: *cs.Conclusion, Valid: true}
+	if c.status == "completed" && c.conclusion != nil {
+		conclusion = pgtype.Text{String: *c.conclusion, Valid: true}
 	}
-	for _, pr := range cs.PullRequests {
+	for _, pr := range c.prs {
 		n, err := s.Q.UpsertPRCheck(ctx, store.UpsertPRCheckParams{
-			GithubRepoID: repoID, PrNumber: int32(pr.Number), App: clip(app, 100), HeadSha: clip(cs.HeadSHA, 64),
-			Conclusion: conclusion, UpdatedAt: pgtype.Timestamptz{Time: cs.UpdatedAt, Valid: true},
+			GithubRepoID: repoID, PrNumber: int32(pr.Number), App: clip(app, 100), Name: c.name, Category: category, Url: c.url,
+			HeadSha: clip(c.sha, 64), Conclusion: conclusion, UpdatedAt: pgtype.Timestamptz{Time: c.at, Valid: true},
 		})
 		if err != nil {
 			return err
@@ -45,14 +98,36 @@ func (s *Syncer) ApplyCheckSuite(ctx context.Context, repoID int64, cs github.Ch
 		if n == 0 || !failing[conclusion.String] { // stale event, or not a failure
 			continue
 		}
-		name := cs.App.Name
-		if name == "" {
-			name = app
+		// One failure per push and category is enough to send the task back.
+		// ponytail: dedup uses the default category, not a project's override.
+		var fed bool
+		if c.name == "" {
+			fed, err = s.Q.HasCheckRuns(ctx, store.HasCheckRunsParams{GithubRepoID: repoID, PrNumber: int32(pr.Number), HeadSha: clip(c.sha, 64)})
+		} else {
+			fed, err = s.Q.OtherCheckFailed(ctx, store.OtherCheckFailedParams{GithubRepoID: repoID, PrNumber: int32(pr.Number),
+				HeadSha: clip(c.sha, 64), Category: category, App: clip(app, 100), Name: c.name})
 		}
-		if err := s.feedback(ctx, repoID, pr.Number, map[string]any{
-			"source": "ci", "app": app, "sha": cs.HeadSHA,
-			"summary": fmt.Sprintf("%s: %s on %s", name, conclusion.String, short(cs.HeadSHA)),
-		}); err != nil {
+		if err != nil {
+			return err
+		} else if fed {
+			continue
+		}
+		label := c.appName
+		if label == "" {
+			label = app
+		}
+		if c.name != "" {
+			label = c.name + " (" + label + ")"
+		}
+		detail := map[string]any{"source": "ci", "app": app, "sha": c.sha,
+			"summary": fmt.Sprintf("%s: %s on %s", label, conclusion.String, short(c.sha))}
+		if c.name != "" {
+			detail["check"] = c.name
+		}
+		if c.url != "" {
+			detail["url"] = c.url
+		}
+		if err := s.feedback(ctx, repoID, pr.Number, c.name, category, detail); err != nil {
 			return err
 		}
 	}
@@ -74,7 +149,7 @@ func (s *Syncer) ApplyReview(ctx context.Context, repoID int64, prNumber int, rv
 	if rv.Body != nil {
 		body = clip(*rv.Body, 4000)
 	}
-	return s.feedback(ctx, repoID, prNumber, map[string]any{
+	return s.feedback(ctx, repoID, prNumber, "", "", map[string]any{
 		"source": "review", "reviewer": rv.User.Login, "url": rv.HTMLURL,
 		"summary": "Changes requested by @" + rv.User.Login + ":\n" + body,
 	})
@@ -82,9 +157,11 @@ func (s *Syncer) ApplyReview(ctx context.Context, repoID int64, prNumber int, rv
 
 // feedback records detail on every open task the PR is linked to and routes
 // it: claimed → the agent is still on it, just recorded; under the round cap
-// → first code column; past it → parked for a person.
-func (s *Syncer) feedback(ctx context.Context, repoID int64, prNumber int, detail map[string]any) error {
-	tasks, err := s.Q.TasksForPR(ctx, store.TasksForPRParams{GithubRepoID: repoID, Number: int32(prNumber)})
+// → first code column; past it → parked for a person. category ("" for a
+// review) is the check's default; the task's project may override it by
+// checkName, and a static or dynamic one leads the summary.
+func (s *Syncer) feedback(ctx context.Context, repoID int64, prNumber int, checkName, category string, detail map[string]any) error {
+	tasks, err := s.Q.TasksForPR(ctx, store.TasksForPRParams{GithubRepoID: repoID, Number: int32(prNumber), CheckName: checkName})
 	if err != nil {
 		return err
 	}
@@ -92,7 +169,18 @@ func (s *Syncer) feedback(ctx context.Context, repoID int64, prNumber int, detai
 		if t.Category == store.StatusCategoryDone {
 			continue
 		}
+		detail := maps.Clone(detail)
 		detail["pr_url"] = t.Url
+		if category != "" {
+			cat := category
+			if t.CheckCategory != "" {
+				cat = t.CheckCategory
+			}
+			detail["category"] = cat
+			if cat != "other" {
+				detail["summary"] = cat + " check failed: " + detail["summary"].(string)
+			}
+		}
 		err := s.inProject(ctx, t.ProjectID, func(q *store.Queries) error {
 			if err := audit.Record(ctx, q, t.ProjectID, t.TaskID, audit.GitHub, "pr.feedback", detail); err != nil {
 				return err

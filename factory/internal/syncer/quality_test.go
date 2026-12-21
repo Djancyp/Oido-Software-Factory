@@ -148,4 +148,120 @@ func TestQuality(t *testing.T) {
 	if column() != "Done" || feedbacks() != 4 {
 		t.Fatalf("done: %q %d", column(), feedbacks())
 	}
+
+	// --- check runs (pipeline.md section 5): static / dynamic / other
+	var task2 string
+	one(&task2, `INSERT INTO tasks (project_id, number, status_id, position, title, priority, actionable)
+		SELECT $1, 2, id, 'a2', 'Add search', 'high', true FROM board_statuses WHERE project_id = $1 AND name = 'Review' RETURNING id::text`, p.ID)
+	exec("UPDATE projects SET next_task_number = 3 WHERE id = $1", p.ID)
+	ev("pull_request.opened", map[string]any{"pull_request": map[string]any{"number": 8, "title": "QA-2 search", "html_url": "https://github.com/acme/app/pull/8", "state": "open", "updated_at": t0, "head": map[string]any{"ref": "qa-2-search"}}})
+	run := func(name, sha string, conclusion any, at time.Time) map[string]any {
+		status, done := "completed", any(at)
+		if conclusion == nil {
+			status, done = "in_progress", nil
+		}
+		return map[string]any{"check_run": map[string]any{"name": name, "head_sha": sha, "status": status, "conclusion": conclusion,
+			"html_url": "https://github.com/acme/app/runs/" + name, "started_at": at, "completed_at": done,
+			"app": map[string]any{"slug": "github-actions", "name": "GitHub Actions"}, "pull_requests": []any{map[string]any{"number": 8}}}}
+	}
+	pr8 := func() store.ListProjectPRsRow {
+		t.Helper()
+		rows, err := store.New(pool).ListProjectPRs(ctx, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.Number == 8 {
+				return r
+			}
+		}
+		t.Fatal("PR 8 not listed")
+		return store.ListProjectPRsRow{}
+	}
+	column2 := func() (name string) {
+		one(&name, "SELECT s.name FROM tasks t JOIN board_statuses s ON s.id = t.status_id WHERE t.id = $1", task2)
+		return
+	}
+	feedback2 := func() (k int, cat, summary string) {
+		one(&k, "SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback'", task2)
+		if k > 0 {
+			if err := pool.QueryRow(ctx, "SELECT detail->>'category', detail->>'summary' FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback' ORDER BY id DESC LIMIT 1", task2).Scan(&cat, &summary); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return
+	}
+	review2 := func() {
+		exec("UPDATE tasks SET status_id = (SELECT id FROM board_statuses WHERE project_id = $1 AND name = 'Review') WHERE id = $2", p.ID, task2)
+	}
+
+	ev("check_run.created", run("lint", "1234567aaa", nil, t0))
+	if r := pr8(); r.StaticChecks != "pending" || r.DynamicChecks != "" || r.Checks != "pending" {
+		t.Fatalf("lint running: %+v", r)
+	}
+	ev("check_run.completed", run("unit tests", "1234567aaa", "success", t0.Add(time.Minute)))
+	ev("check_run.completed", run("lint", "1234567aaa", "failure", t0.Add(2*time.Minute)))
+	ev("check_run.completed", run("lint", "1234567aaa", "success", t0.Add(time.Minute))) // late, older: ignored
+	r := pr8()
+	if r.StaticChecks != "failure" || r.StaticUrl != "https://github.com/acme/app/runs/lint" || r.DynamicChecks != "success" || r.Checks != "failure" {
+		t.Fatalf("lint failed: %+v", r)
+	}
+	if k, cat, sum := feedback2(); k != 1 || cat != "static" || sum != "static check failed: lint (GitHub Actions): failure on 1234567" || column2() != "Ready" {
+		t.Fatalf("lint feedback: %d %q %q %q", k, cat, sum, column2())
+	}
+	review2()
+	ev("check_run.completed", run("typecheck", "1234567aaa", "failure", t0.Add(3*time.Minute))) // same push, same category: no second round
+	ev("check_suite.completed", map[string]any{"check_suite": map[string]any{"head_sha": "1234567aaa", "status": "completed", "conclusion": "failure", "updated_at": t0.Add(4 * time.Minute),
+		"app": map[string]any{"slug": "github-actions", "name": "GitHub Actions"}, "pull_requests": []any{map[string]any{"number": 8}}}}) // its runs were fed back
+	if k, _, _ := feedback2(); k != 1 || column2() != "Review" {
+		t.Fatalf("dedup: %d %q", k, column2())
+	}
+	ev("check_run.completed", run("build", "1234567aaa", "failure", t0.Add(5*time.Minute))) // other: fed back, no static/dynamic effect
+	if k, cat, sum := feedback2(); k != 2 || cat != "other" || sum != "build (GitHub Actions): failure on 1234567" {
+		t.Fatalf("other feedback: %d %q %q", k, cat, sum)
+	}
+	if r := pr8(); r.StaticChecks != "failure" || r.DynamicChecks != "success" {
+		t.Fatalf("other run changed categories: %+v", r)
+	}
+
+	// project override: "build" counts as dynamic, in the summary and the feedback
+	exec(`UPDATE projects SET check_categories = '{"build": "dynamic"}' WHERE id = $1`, p.ID)
+	if r := pr8(); r.DynamicChecks != "failure" || r.DynamicUrl != "https://github.com/acme/app/runs/build" {
+		t.Fatalf("override: %+v", r)
+	}
+	review2()
+	ev("check_run.completed", run("build", "89abcdefff", "failure", t0.Add(6*time.Minute))) // new push
+	if k, cat, _ := feedback2(); k != 3 || cat != "dynamic" || column2() != "Ready" {
+		t.Fatalf("override feedback: %d %q %q", k, cat, column2())
+	}
+	if r := pr8(); r.StaticChecks != "" || r.DynamicChecks != "failure" { // only the newest push counts; no lint run there yet
+		t.Fatalf("newest push: %+v", r)
+	}
+	review2()
+	ev("check_run.completed", run("lint", "fedcba9999", "failure", t0.Add(7*time.Minute))) // round 4: parked
+	one(&actionable, "SELECT actionable FROM tasks WHERE id = $2 AND project_id = $1", p.ID, task2)
+	if k, cat, _ := feedback2(); k != 4 || cat != "static" || column2() != "To do" || actionable {
+		t.Fatalf("run round cap: %d %q %q %v", k, cat, column2(), actionable)
+	}
+}
+
+func TestClassify(t *testing.T) {
+	for _, c := range []struct{ name, app, want string }{
+		{"lint", "github-actions", "static"},
+		{"golangci-lint", "github-actions", "static"},
+		{"Typecheck (web)", "github-actions", "static"},
+		{"CodeQL", "github-advanced-security", "static"},
+		{"Go vet and tests", "github-actions", "static"}, // first word that matches
+		{"unit tests", "github-actions", "dynamic"},
+		{"e2e / playwright", "github-actions", "dynamic"},
+		{"codecov/patch", "codecov", "dynamic"},
+		{"ZAP baseline", "github-actions", "dynamic"},
+		{"build", "github-actions", "other"},
+		{"latest", "github-actions", "other"}, // whole words only
+		{"", "circleci", "other"},
+	} {
+		if got := classify(c.name, c.app); got != c.want {
+			t.Errorf("classify(%q, %q) = %q, want %q", c.name, c.app, got, c.want)
+		}
+	}
 }

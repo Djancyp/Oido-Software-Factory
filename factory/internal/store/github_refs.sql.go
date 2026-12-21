@@ -62,27 +62,67 @@ func (q *Queries) GithubBlockers(ctx context.Context, taskID pgtype.UUID) ([]pgt
 	return items, nil
 }
 
+const hasCheckRuns = `-- name: HasCheckRuns :one
+SELECT EXISTS (SELECT 1 FROM pr_checks
+               WHERE github_repo_id = $1 AND pr_number = $2 AND head_sha = $3 AND name <> '')
+`
+
+type HasCheckRunsParams struct {
+	GithubRepoID int64  `json:"github_repo_id"`
+	PrNumber     int32  `json:"pr_number"`
+	HeadSha      string `json:"head_sha"`
+}
+
+// A check suite's failure is fed back only when no run of that SHA is
+// known (the App isn't subscribed to check_run): the runs already were.
+func (q *Queries) HasCheckRuns(ctx context.Context, arg HasCheckRunsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasCheckRuns, arg.GithubRepoID, arg.PrNumber, arg.HeadSha)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listProjectPRs = `-- name: ListProjectPRs :many
 SELECT tp.task_id, tp.number, tp.title, tp.url, tp.state, COALESCE(tp.review_state, '')::text AS review_state,
-       COALESCE((SELECT CASE WHEN bool_or(c.conclusion IN ('failure', 'timed_out', 'action_required', 'startup_failure')) THEN 'failure'
-                             WHEN bool_or(c.conclusion IS NULL) THEN 'pending' ELSE 'success' END
-                 FROM pr_checks c WHERE c.github_repo_id = tp.github_repo_id AND c.pr_number = tp.number), '')::text AS checks
+       COALESCE((ARRAY['success', 'pending', 'failure'])[max(ck.rank)], '')::text AS checks,
+       COALESCE((ARRAY['success', 'pending', 'failure'])[max(ck.rank) FILTER (WHERE ck.category = 'static')], '')::text AS static_checks,
+       COALESCE((array_agg(ck.url ORDER BY ck.rank DESC) FILTER (WHERE ck.category = 'static'))[1], '')::text AS static_url,
+       COALESCE((ARRAY['success', 'pending', 'failure'])[max(ck.rank) FILTER (WHERE ck.category = 'dynamic')], '')::text AS dynamic_checks,
+       COALESCE((array_agg(ck.url ORDER BY ck.rank DESC) FILTER (WHERE ck.category = 'dynamic'))[1], '')::text AS dynamic_url
 FROM task_pull_requests tp
-WHERE tp.project_id = $1 ORDER BY tp.task_id, tp.number
+JOIN projects p ON p.id = tp.project_id
+LEFT JOIN LATERAL (
+    SELECT CASE WHEN c.conclusion IN ('failure', 'timed_out', 'action_required', 'startup_failure') THEN 3
+                WHEN c.conclusion IS NULL THEN 2 ELSE 1 END AS rank,
+           COALESCE(p.check_categories->>lower(c.name), c.category) AS category, c.url
+    FROM pr_checks c
+    WHERE c.github_repo_id = tp.github_repo_id AND c.pr_number = tp.number
+      AND c.head_sha = (SELECT l.head_sha FROM pr_checks l WHERE l.github_repo_id = tp.github_repo_id AND l.pr_number = tp.number
+                        ORDER BY l.updated_at DESC LIMIT 1)
+) ck ON true
+WHERE tp.project_id = $1
+GROUP BY tp.task_id, tp.github_repo_id, tp.number
+ORDER BY tp.task_id, tp.number
 `
 
 type ListProjectPRsRow struct {
-	TaskID      pgtype.UUID `json:"task_id"`
-	Number      int32       `json:"number"`
-	Title       string      `json:"title"`
-	Url         string      `json:"url"`
-	State       string      `json:"state"`
-	ReviewState string      `json:"review_state"`
-	Checks      string      `json:"checks"`
+	TaskID        pgtype.UUID `json:"task_id"`
+	Number        int32       `json:"number"`
+	Title         string      `json:"title"`
+	Url           string      `json:"url"`
+	State         string      `json:"state"`
+	ReviewState   string      `json:"review_state"`
+	Checks        string      `json:"checks"`
+	StaticChecks  string      `json:"static_checks"`
+	StaticUrl     string      `json:"static_url"`
+	DynamicChecks string      `json:"dynamic_checks"`
+	DynamicUrl    string      `json:"dynamic_url"`
 }
 
-// checks: failure if any app failed, pending if any is running, success if
-// all passed, ” if no CI reported.
+// Checks on the PR's newest head SHA. checks: worst of all (failure >
+// pending > success); static_checks / dynamic_checks: the same over that
+// category, the project's check_categories override applied; ” = no runs.
+// *_url: the worst run of the category, for the link.
 func (q *Queries) ListProjectPRs(ctx context.Context, projectID pgtype.UUID) ([]ListProjectPRsRow, error) {
 	rows, err := q.db.Query(ctx, listProjectPRs, projectID)
 	if err != nil {
@@ -100,6 +140,10 @@ func (q *Queries) ListProjectPRs(ctx context.Context, projectID pgtype.UUID) ([]
 			&i.State,
 			&i.ReviewState,
 			&i.Checks,
+			&i.StaticChecks,
+			&i.StaticUrl,
+			&i.DynamicChecks,
+			&i.DynamicUrl,
 		); err != nil {
 			return nil, err
 		}
@@ -109,6 +153,38 @@ func (q *Queries) ListProjectPRs(ctx context.Context, projectID pgtype.UUID) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const otherCheckFailed = `-- name: OtherCheckFailed :one
+SELECT EXISTS (SELECT 1 FROM pr_checks
+               WHERE github_repo_id = $1 AND pr_number = $2 AND head_sha = $3 AND category = $4 AND name <> ''
+                 AND (app, name) <> ($5::text, $6::text)
+                 AND conclusion IN ('failure', 'timed_out', 'action_required', 'startup_failure'))
+`
+
+type OtherCheckFailedParams struct {
+	GithubRepoID int64  `json:"github_repo_id"`
+	PrNumber     int32  `json:"pr_number"`
+	HeadSha      string `json:"head_sha"`
+	Category     string `json:"category"`
+	App          string `json:"app"`
+	Name         string `json:"name"`
+}
+
+// Another run of the same SHA and default category already failed: its
+// feedback sent the task back, a second one would only burn a round.
+func (q *Queries) OtherCheckFailed(ctx context.Context, arg OtherCheckFailedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, otherCheckFailed,
+		arg.GithubRepoID,
+		arg.PrNumber,
+		arg.HeadSha,
+		arg.Category,
+		arg.App,
+		arg.Name,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const projectsWithRepo = `-- name: ProjectsWithRepo :many
@@ -200,29 +276,34 @@ func (q *Queries) TaskPRState(ctx context.Context, arg TaskPRStateParams) (strin
 
 const tasksForPR = `-- name: TasksForPR :many
 SELECT tp.task_id, tp.project_id, tp.url, s.category,
-       EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = tp.task_id) AS claimed
+       EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = tp.task_id) AS claimed,
+       COALESCE(p.check_categories->>lower($3::text), '')::text AS check_category
 FROM task_pull_requests tp
 JOIN tasks t ON t.id = tp.task_id
 JOIN board_statuses s ON s.id = t.status_id
+JOIN projects p ON p.id = tp.project_id
 WHERE tp.github_repo_id = $1 AND tp.number = $2
 `
 
 type TasksForPRParams struct {
-	GithubRepoID int64 `json:"github_repo_id"`
-	Number       int32 `json:"number"`
+	GithubRepoID int64  `json:"github_repo_id"`
+	Number       int32  `json:"number"`
+	CheckName    string `json:"check_name"`
 }
 
 type TasksForPRRow struct {
-	TaskID    pgtype.UUID    `json:"task_id"`
-	ProjectID pgtype.UUID    `json:"project_id"`
-	Url       string         `json:"url"`
-	Category  StatusCategory `json:"category"`
-	Claimed   bool           `json:"claimed"`
+	TaskID        pgtype.UUID    `json:"task_id"`
+	ProjectID     pgtype.UUID    `json:"project_id"`
+	Url           string         `json:"url"`
+	Category      StatusCategory `json:"category"`
+	Claimed       bool           `json:"claimed"`
+	CheckCategory string         `json:"check_category"`
 }
 
 // Tasks a PR is linked to, with what feedback routing needs.
+// check_category: the project's override for check run name $3, or ”.
 func (q *Queries) TasksForPR(ctx context.Context, arg TasksForPRParams) ([]TasksForPRRow, error) {
-	rows, err := q.db.Query(ctx, tasksForPR, arg.GithubRepoID, arg.Number)
+	rows, err := q.db.Query(ctx, tasksForPR, arg.GithubRepoID, arg.Number, arg.CheckName)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +317,7 @@ func (q *Queries) TasksForPR(ctx context.Context, arg TasksForPRParams) ([]Tasks
 			&i.Url,
 			&i.Category,
 			&i.Claimed,
+			&i.CheckCategory,
 		); err != nil {
 			return nil, err
 		}
@@ -249,10 +331,11 @@ func (q *Queries) TasksForPR(ctx context.Context, arg TasksForPRParams) ([]Tasks
 
 const upsertPRCheck = `-- name: UpsertPRCheck :execrows
 
-INSERT INTO pr_checks (github_repo_id, pr_number, app, head_sha, conclusion, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT (github_repo_id, pr_number, app) DO UPDATE
-SET head_sha = EXCLUDED.head_sha, conclusion = EXCLUDED.conclusion, updated_at = EXCLUDED.updated_at
+INSERT INTO pr_checks (github_repo_id, pr_number, app, name, category, url, head_sha, conclusion, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (github_repo_id, pr_number, app, name) DO UPDATE
+SET category = EXCLUDED.category, url = EXCLUDED.url, head_sha = EXCLUDED.head_sha,
+    conclusion = EXCLUDED.conclusion, updated_at = EXCLUDED.updated_at
 WHERE pr_checks.updated_at <= EXCLUDED.updated_at
 `
 
@@ -260,6 +343,9 @@ type UpsertPRCheckParams struct {
 	GithubRepoID int64              `json:"github_repo_id"`
 	PrNumber     int32              `json:"pr_number"`
 	App          string             `json:"app"`
+	Name         string             `json:"name"`
+	Category     string             `json:"category"`
+	Url          string             `json:"url"`
 	HeadSha      string             `json:"head_sha"`
 	Conclusion   pgtype.Text        `json:"conclusion"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
@@ -272,6 +358,9 @@ func (q *Queries) UpsertPRCheck(ctx context.Context, arg UpsertPRCheckParams) (i
 		arg.GithubRepoID,
 		arg.PrNumber,
 		arg.App,
+		arg.Name,
+		arg.Category,
+		arg.Url,
 		arg.HeadSha,
 		arg.Conclusion,
 		arg.UpdatedAt,

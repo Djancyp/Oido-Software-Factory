@@ -364,7 +364,14 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
                     #{p.number} {p.title}
                   </a>{" "}
                   <span className="text-muted-foreground">
-                    ({[p.state, p.checks && `checks ${p.checks}`, p.review_state && p.review_state.replace("_", " ")].filter(Boolean).join(", ")})
+                    ({[p.state, p.checks ? `checks ${p.checks}` : p.state === "open" && "no CI", p.review_state && p.review_state.replace("_", " ")].filter(Boolean).join(", ")})
+                    {p.checks && (
+                      <>
+                        {" "}
+                        <CheckCategory kind="static" state={p.static_checks} url={p.static_url} />,{" "}
+                        <CheckCategory kind="dynamic" state={p.dynamic_checks} url={p.dynamic_url} />
+                      </>
+                    )}
                   </span>
                 </li>
               ))}
@@ -894,5 +901,18 @@ function TriageSection({
         </div>
       </div>
     </Field>
+  );
+}
+
+// "static failure", linked to the worst run; "no static checks" when the CI runs none.
+function CheckCategory({ kind, state, url }: { kind: string; state: string; url: string }) {
+  if (!state) return <>no {kind} checks</>;
+  const text = `${kind} ${state}`;
+  return url ? (
+    <a href={url} target="_blank" rel="noreferrer noopener" className="underline-offset-4 hover:underline">
+      {text}
+    </a>
+  ) : (
+    <>{text}</>
   );
 }

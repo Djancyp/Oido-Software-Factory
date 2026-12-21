@@ -37,6 +37,11 @@ UPDATE projects SET protected_paths = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 RETURNING *;
 
+-- name: SetCheckCategories :one
+UPDATE projects SET check_categories = $3, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING *;
+
 -- name: DeleteProject :execrows
 DELETE FROM projects WHERE id = $1 AND owner_id = $2;
 

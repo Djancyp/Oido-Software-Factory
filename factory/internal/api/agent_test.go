@@ -333,6 +333,9 @@ func TestAgentFlow(t *testing.T) {
 	must(do(bob, "PUT", P+"/protected-paths", `{"paths":["db/"]}`), 404, "protected paths, not owner")
 	must(do(alice, "PUT", P+"/protected-paths", `{"paths":["/abs"]}`), 400, "absolute protected path")
 	must(do(alice, "PUT", P+"/protected-paths", `{"paths":["factory/db/migrations/"," ",""]}`), 200, "protected paths")
+	must(do(bob, "PUT", P+"/check-categories", `{"categories":{"build":"static"}}`), 404, "check categories, not owner")
+	must(do(alice, "PUT", P+"/check-categories", `{"categories":{"build":"fast"}}`), 400, "unknown check category")
+	must(do(alice, "PUT", P+"/check-categories", `{"categories":{" Node (web) ":"dynamic"}}`), 200, "check categories")
 	// reset the daily cap hit above (audit rows are append-only outside maintenance)
 	if _, err := pool.Exec(ctx, "BEGIN; SET LOCAL audit.maintenance = on; DELETE FROM audit_events WHERE actor_id = '"+tok2.ID+"' AND action = 'agent.file'; COMMIT"); err != nil {
 		t.Fatal(err)
@@ -476,7 +479,7 @@ func TestAgentFlow(t *testing.T) {
 	}
 	// people's actions, with who did them
 	for _, action := range []string{"project.create", "status.create", "status.update", "task.create", "task.update", "task.move",
-		"task.approve", "token.create", "token.revoke", "project.protected_paths", "project.delete"} {
+		"task.approve", "token.create", "token.revoke", "project.protected_paths", "project.check_categories", "project.delete"} {
 		var who string
 		if err := pool.QueryRow(ctx, "SELECT actor_user::text FROM audit_events WHERE project_id = $1 AND action = $2 AND actor_kind = 'user' LIMIT 1",
 			proj.ID, action).Scan(&who); err != nil || who != alice {

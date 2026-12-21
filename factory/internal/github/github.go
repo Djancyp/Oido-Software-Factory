@@ -156,17 +156,36 @@ type PullRequest struct {
 // CheckSuite is the part of a check_suite webhook the quality stage uses.
 // PullRequests lists PRs in the same repo whose head is this suite's SHA.
 type CheckSuite struct {
-	HeadSHA    string    `json:"head_sha"`
-	Status     string    `json:"status"`     // queued | in_progress | completed
-	Conclusion *string   `json:"conclusion"` // success | failure | … ; null until completed
-	UpdatedAt  time.Time `json:"updated_at"`
-	App        struct {
-		Slug string `json:"slug"`
-		Name string `json:"name"`
-	} `json:"app"`
-	PullRequests []struct {
-		Number int `json:"number"`
-	} `json:"pull_requests"`
+	HeadSHA      string    `json:"head_sha"`
+	Status       string    `json:"status"`     // queued | in_progress | completed
+	Conclusion   *string   `json:"conclusion"` // success | failure | … ; null until completed
+	UpdatedAt    time.Time `json:"updated_at"`
+	App          CheckApp  `json:"app"`
+	PullRequests []CheckPR `json:"pull_requests"`
+}
+
+// CheckRun is one job of a suite (lint, tests, a scanner): what the quality
+// stage sorts into static and dynamic. It has no updated_at: completed_at,
+// else started_at, orders its events.
+type CheckRun struct {
+	Name         string     `json:"name"`
+	HeadSHA      string     `json:"head_sha"`
+	Status       string     `json:"status"`
+	Conclusion   *string    `json:"conclusion"`
+	HTMLURL      string     `json:"html_url"`
+	StartedAt    time.Time  `json:"started_at"`
+	CompletedAt  *time.Time `json:"completed_at"`
+	App          CheckApp   `json:"app"`
+	PullRequests []CheckPR  `json:"pull_requests"`
+}
+
+type CheckApp struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
+}
+
+type CheckPR struct {
+	Number int `json:"number"`
 }
 
 // Review is the part of a pull_request_review webhook the quality stage uses.
