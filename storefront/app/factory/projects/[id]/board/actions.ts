@@ -41,8 +41,10 @@ async function call(path: string, method: string, body?: unknown): Promise<Resul
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) + "." : s);
 const p = (projectId: Id) => `/projects/${seg(projectId)}`;
 
-export async function createTask(projectId: Id, statusId: Id, title: string) {
-  return call(`${p(projectId)}/tasks`, "POST", { status_id: String(statusId), title: String(title) });
+export async function createTask(projectId: Id, statusId: Id, title: string, parentId?: Id | null) {
+  const body: Record<string, unknown> = { status_id: String(statusId), title: String(title) };
+  if (parentId) body.parent_id = String(parentId);
+  return call(`${p(projectId)}/tasks`, "POST", body);
 }
 
 export async function moveTask(projectId: Id, taskId: Id, statusId: Id, afterId: Id | null) {
@@ -95,8 +97,8 @@ export async function deleteStatus(projectId: Id, statusId: Id) {
 }
 
 // patch: any of title, description, priority, start_at, due_at,
-// estimate_min, archived; null clears. The service validates every field.
-const TASK_FIELDS = ["title", "description", "priority", "start_at", "due_at", "estimate_min", "archived", "actionable"];
+// estimate_min, archived, actionable, parent_id; null clears. The service validates every field.
+const TASK_FIELDS = ["title", "description", "priority", "start_at", "due_at", "estimate_min", "archived", "actionable", "parent_id"];
 
 export async function updateTask(projectId: Id, taskId: Id, patch: Record<string, unknown> | null | undefined) {
   const body = Object.fromEntries(Object.entries(patch ?? {}).filter(([k]) => TASK_FIELDS.includes(k)));

@@ -1,6 +1,6 @@
 # Project Board (Kanban) — Design
 
-Status: **Accepted** (2026-12-19). Built: steps 1–4 (schema, ordering keys, board API, board UI, task sheet, tags, filters); phase 2 list view. Extends the factory service (factory.md).
+Status: **Accepted** (2026-12-19). Built: steps 1–4 (schema, ordering keys, board API, board UI, task sheet, tags, filters); phase 2 list view, subtasks. Extends the factory service (factory.md).
 
 Goal: every project gets a ClickUp-style board: custom statuses as columns, rich task cards,
 drag-and-drop, task detail panel, filters/grouping, later list/calendar views.
@@ -28,7 +28,7 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 - Archive task (soft) and delete task (hard).
 
 **Phase 2 — Depth**
-- Subtasks (one level, like ClickUp default).
+- ✅ Subtasks (one level, like ClickUp default): migration 000029; the sheet lists and adds them, cards show `done/total`.
 - ✅ Checklists: one list per task, up to 200 items of 1–500 characters. The sheet adds, checks off,
   renames, reorders (up/down buttons) and deletes them; cards show `done/total`.
 - Comments (markdown) and an activity log (status changes, field edits). Comments ✅ (migration
@@ -97,14 +97,14 @@ sequenceDiagram
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[]}` — tasks without description, ordered. `?archived=1` includes archived. |
+| GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[]}` — tasks without description, ordered; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `?archived=1` includes archived. |
 | POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
 | PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit |
 | POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (null = first); server finds the next neighbour |
 | DELETE | `/projects/{id}/statuses/{sid}` | 204; 409 if it still holds tasks or is the last status |
-| POST | `/projects/{id}/tasks` | `{title, status_id, …fields}` → 201, appended at column end |
-| GET | `/projects/{id}/tasks/{key}` | full task incl. description; `key` = `42` or `OSF-42` |
-| PATCH | `/projects/{id}/tasks/{tid}` | partial update: absent = keep, `null` clears; `archived: bool`; status only via move |
+| POST | `/projects/{id}/tasks` | `{title, status_id, …fields, parent_id?}` → 201, appended at column end |
+| GET | `/projects/{id}/tasks/{key}` | full task incl. description, `subtasks[]` and `parent {number,title}` when set; `key` = `42` or `OSF-42` |
+| PATCH | `/projects/{id}/tasks/{tid}` | partial update: absent = keep, `null` clears; `archived: bool`, `parent_id` (one level); status only via move |
 | POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` (null = top of column); server finds the next neighbour |
 | DELETE | `/projects/{id}/tasks/{tid}` | 204 |
 | POST | `/projects/{id}/tasks/bulk` | `{action: move\|priority\|tag\|archive, task_ids[1–500], status_id?, priority?, tag_id?}` → 204. One tx, all or nothing: an unknown or foreign task or tag → 404, a foreign status → 400. `move` appends to the column in the order listed; `tag` is idempotent; `archive` includes GitHub-linked tasks. One audit event (`task.bulk_<action>`) |
@@ -187,12 +187,19 @@ CREATE TABLE task_tags (
 
 - Composite FKs make the DB reject a task in another project's status, or another project's tag —
   same "DB enforces the boundary" approach as `project_repos`.
+- Subtasks (migration 000029): `tasks.parent_id UUID NULL` with
+  `FOREIGN KEY (project_id, parent_id) REFERENCES tasks(project_id, id) ON DELETE SET NULL (parent_id)`
+  (target `UNIQUE (project_id, id)`). Deleting a parent promotes its subtasks to top level instead of
+  deleting them. A `BEFORE INSERT OR UPDATE OF parent_id` trigger rejects self-parenting, a parent that
+  is itself a subtask, and making a task with children into a subtask; the API checks the same rules
+  under the project-row lock and answers 400. Index: `(project_id, parent_id)`. Subtasks are ordinary
+  cards in their own columns; archiving a parent does not archive children; agent queue/ready ranking
+  is unchanged.
 - `checklist_items` (migration 000025): `text`, `done` and a `position` ordered like tasks (ADR-B02),
   `UNIQUE (task_id, position)`, composite FK to `tasks`. `GET /board` carries `checklist`
   (task id → `{done, total}`); the items come with the task detail. Writes are audited as
   `task.checklist_add`, `_update`, `_move` and `_delete`.
-- Phase 2 still to add: `tasks.parent_id` (FK, CHECK one level via trigger or app),
-  `task_comments`, `task_events` (activity, append-only JSONB `change`).
+- Phase 2 still to add: `task_events` (activity, append-only JSONB `change`).
 
 ## Security
 - Every handler first resolves the project by `(id, owner_id)`; child rows are addressed through that
@@ -302,4 +309,4 @@ CREATE TABLE task_tags (
    concurrent moves, status delete 409, seeded statuses on project create.
 3. ✅ Storefront `board/page.js` + `components/factory/board/`: columns, cards, quick add, dnd-kit (pointer, touch, keyboard incl. ←/→ across columns), optimistic actions, column add/rename/move/collapse/delete.
 4. ✅ Task detail sheet (`?task=KEY`, fields save on blur/change) + tags (create/attach/detach) + filters in URL (`q`, `priority`, `tag`, `due`; `archived=1` server-side) + column settings dialog (colour, category, WIP). Description is stored Markdown and rendered in the sheet with `react-markdown` + `remark-gfm` (raw HTML disabled, links open in a new tab with `rel="noopener noreferrer"`).
-5. Phase 2 items, one PR each. Done: ✅ group-by (`?group=`).
+5. Phase 2 items, one PR each. Done: ✅ group-by (`?group=`), ✅ subtasks.

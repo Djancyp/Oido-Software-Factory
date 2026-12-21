@@ -52,16 +52,23 @@ DELETE FROM board_statuses WHERE id = $1 AND project_id = $2;
 SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
        t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
-       t.created_at, t.updated_at,
+       t.created_at, t.updated_at, t.parent_id,
+       COALESCE(st.total, 0)::int AS subtask_total, COALESCE(st.done, 0)::int AS subtask_done,
        COALESCE(array_agg(DISTINCT tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids,
        COALESCE(array_agg(DISTINCT ta.user_id) FILTER (WHERE ta.user_id IS NOT NULL), '{}')::uuid[] AS assignee_ids
 FROM tasks t
 JOIN projects p ON p.id = t.project_id
 LEFT JOIN task_tags tt ON tt.task_id = t.id
 LEFT JOIN task_assignees ta ON ta.task_id = t.id
+LEFT JOIN (
+    SELECT c.parent_id, count(*) AS total, count(c.completed_at) AS done
+    FROM tasks c
+    WHERE c.project_id = $1 AND c.parent_id IS NOT NULL AND c.archived_at IS NULL
+    GROUP BY c.parent_id
+) st ON st.parent_id = t.id
 WHERE t.project_id = $1 AND p.id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = $2)
   AND (sqlc.arg(include_archived)::bool OR t.archived_at IS NULL)
-GROUP BY t.id
+GROUP BY t.id, st.total, st.done
 ORDER BY t.status_id, t.position
 LIMIT sqlc.arg(max_tasks);
 
@@ -104,17 +111,32 @@ SELECT COALESCE(max(position), '')::text FROM tasks WHERE status_id = $1;
 
 -- name: CreateTask :one
 INSERT INTO tasks (project_id, number, status_id, position, title, description,
-                   priority, start_at, due_at, estimate_min, completed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                   priority, start_at, due_at, estimate_min, parent_id, completed_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
         CASE WHEN (SELECT category FROM board_statuses WHERE id = $3) = 'done' THEN now() END)
 RETURNING *;
 
 -- Full-row write; the handler merges a PATCH onto GetTask first.
 -- name: UpdateTask :one
 UPDATE tasks SET title = $3, description = $4, priority = $5, start_at = $6,
-                 due_at = $7, estimate_min = $8, archived_at = $9, actionable = $10, updated_at = now()
+                 due_at = $7, estimate_min = $8, archived_at = $9, actionable = $10,
+                 parent_id = $11, updated_at = now()
 WHERE id = $1 AND project_id = $2
 RETURNING *;
+
+-- Children for the task sheet; archived subtasks are hidden like on the board.
+-- name: ListSubtasks :many
+SELECT id, number, title, status_id, completed_at
+FROM tasks
+WHERE project_id = $1 AND parent_id = $2 AND archived_at IS NULL
+ORDER BY number;
+
+-- Used before reparenting: any child (archived included) blocks becoming a subtask,
+-- matching the tasks_one_level trigger.
+-- name: TaskHasChildren :one
+SELECT EXISTS (
+    SELECT 1 FROM tasks WHERE project_id = $1 AND parent_id = $2
+);
 
 -- completed_at follows the target status' category: set on entering 'done'
 -- (kept if already done), cleared on leaving it.

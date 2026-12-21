@@ -50,7 +50,7 @@ func (q *Queries) AddWatcher(ctx context.Context, arg AddWatcherParams) error {
 const approveTask = `-- name: ApproveTask :one
 UPDATE tasks SET approved_at = now(), approved_by = $1, updated_at = now()
 WHERE id = $2 AND project_id = $3 AND approval_required AND approved_at IS NULL
-RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by
+RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by, parent_id
 `
 
 type ApproveTaskParams struct {
@@ -86,6 +86,7 @@ func (q *Queries) ApproveTask(ctx context.Context, arg ApproveTaskParams) (Task,
 		&i.ApprovalRequired,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.ParentID,
 	)
 	return i, err
 }
@@ -223,10 +224,10 @@ func (q *Queries) CreateTag(ctx context.Context, arg CreateTagParams) (Tag, erro
 
 const createTask = `-- name: CreateTask :one
 INSERT INTO tasks (project_id, number, status_id, position, title, description,
-                   priority, start_at, due_at, estimate_min, completed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                   priority, start_at, due_at, estimate_min, parent_id, completed_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
         CASE WHEN (SELECT category FROM board_statuses WHERE id = $3) = 'done' THEN now() END)
-RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by
+RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by, parent_id
 `
 
 type CreateTaskParams struct {
@@ -240,6 +241,7 @@ type CreateTaskParams struct {
 	StartAt     pgtype.Date  `json:"start_at"`
 	DueAt       pgtype.Date  `json:"due_at"`
 	EstimateMin pgtype.Int4  `json:"estimate_min"`
+	ParentID    pgtype.UUID  `json:"parent_id"`
 }
 
 func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (Task, error) {
@@ -254,6 +256,7 @@ func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (Task, e
 		arg.StartAt,
 		arg.DueAt,
 		arg.EstimateMin,
+		arg.ParentID,
 	)
 	var i Task
 	err := row.Scan(
@@ -279,6 +282,7 @@ func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (Task, e
 		&i.ApprovalRequired,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.ParentID,
 	)
 	return i, err
 }
@@ -391,7 +395,7 @@ func (q *Queries) GetStatus(ctx context.Context, arg GetStatusParams) (BoardStat
 }
 
 const getTask = `-- name: GetTask :one
-SELECT id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by FROM tasks WHERE id = $1 AND project_id = $2
+SELECT id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by, parent_id FROM tasks WHERE id = $1 AND project_id = $2
 `
 
 type GetTaskParams struct {
@@ -425,12 +429,13 @@ func (q *Queries) GetTask(ctx context.Context, arg GetTaskParams) (Task, error) 
 		&i.ApprovalRequired,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.ParentID,
 	)
 	return i, err
 }
 
 const getTaskByNumber = `-- name: GetTaskByNumber :one
-SELECT t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable, t.blast_radius, t.touches, t.refined_at, t.approval_required, t.approved_at, t.approved_by FROM tasks t
+SELECT t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable, t.blast_radius, t.touches, t.refined_at, t.approval_required, t.approved_at, t.approved_by, t.parent_id FROM tasks t
 JOIN projects p ON p.id = t.project_id
 WHERE t.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2) AND t.number = $3
 `
@@ -467,6 +472,7 @@ func (q *Queries) GetTaskByNumber(ctx context.Context, arg GetTaskByNumberParams
 		&i.ApprovalRequired,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.ParentID,
 	)
 	return i, err
 }
@@ -498,16 +504,23 @@ const listBoardTasks = `-- name: ListBoardTasks :many
 SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
        t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
-       t.created_at, t.updated_at,
+       t.created_at, t.updated_at, t.parent_id,
+       COALESCE(st.total, 0)::int AS subtask_total, COALESCE(st.done, 0)::int AS subtask_done,
        COALESCE(array_agg(DISTINCT tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids,
        COALESCE(array_agg(DISTINCT ta.user_id) FILTER (WHERE ta.user_id IS NOT NULL), '{}')::uuid[] AS assignee_ids
 FROM tasks t
 JOIN projects p ON p.id = t.project_id
 LEFT JOIN task_tags tt ON tt.task_id = t.id
 LEFT JOIN task_assignees ta ON ta.task_id = t.id
+LEFT JOIN (
+    SELECT c.parent_id, count(*) AS total, count(c.completed_at) AS done
+    FROM tasks c
+    WHERE c.project_id = $1 AND c.parent_id IS NOT NULL AND c.archived_at IS NULL
+    GROUP BY c.parent_id
+) st ON st.parent_id = t.id
 WHERE t.project_id = $1 AND p.id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = $2)
   AND ($3::bool OR t.archived_at IS NULL)
-GROUP BY t.id
+GROUP BY t.id, st.total, st.done
 ORDER BY t.status_id, t.position
 LIMIT $4
 `
@@ -536,6 +549,9 @@ type ListBoardTasksRow struct {
 	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ParentID         pgtype.UUID        `json:"parent_id"`
+	SubtaskTotal     int32              `json:"subtask_total"`
+	SubtaskDone      int32              `json:"subtask_done"`
 	TagIds           []pgtype.UUID      `json:"tag_ids"`
 	AssigneeIds      []pgtype.UUID      `json:"assignee_ids"`
 }
@@ -573,6 +589,9 @@ func (q *Queries) ListBoardTasks(ctx context.Context, arg ListBoardTasksParams) 
 			&i.CompletedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ParentID,
+			&i.SubtaskTotal,
+			&i.SubtaskDone,
 			&i.TagIds,
 			&i.AssigneeIds,
 		); err != nil {
@@ -619,6 +638,53 @@ func (q *Queries) ListStatuses(ctx context.Context, arg ListStatusesParams) ([]B
 			&i.Position,
 			&i.TriageHint,
 			&i.AgentRole,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubtasks = `-- name: ListSubtasks :many
+SELECT id, number, title, status_id, completed_at
+FROM tasks
+WHERE project_id = $1 AND parent_id = $2 AND archived_at IS NULL
+ORDER BY number
+`
+
+type ListSubtasksParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	ParentID  pgtype.UUID `json:"parent_id"`
+}
+
+type ListSubtasksRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	Number      int32              `json:"number"`
+	Title       string             `json:"title"`
+	StatusID    pgtype.UUID        `json:"status_id"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+}
+
+// Children for the task sheet; archived subtasks are hidden like on the board.
+func (q *Queries) ListSubtasks(ctx context.Context, arg ListSubtasksParams) ([]ListSubtasksRow, error) {
+	rows, err := q.db.Query(ctx, listSubtasks, arg.ProjectID, arg.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSubtasksRow
+	for rows.Next() {
+		var i ListSubtasksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Title,
+			&i.StatusID,
+			&i.CompletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -800,7 +866,7 @@ UPDATE tasks t SET status_id = s.id, position = $1, updated_at = now(),
 FROM board_statuses s
 WHERE t.id = $2 AND t.project_id = $3
   AND s.id = $4 AND s.project_id = t.project_id
-RETURNING t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable, t.blast_radius, t.touches, t.refined_at, t.approval_required, t.approved_at, t.approved_by
+RETURNING t.id, t.project_id, t.number, t.status_id, t.position, t.title, t.description, t.priority, t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at, t.created_at, t.updated_at, t.actionable, t.blast_radius, t.touches, t.refined_at, t.approval_required, t.approved_at, t.approved_by, t.parent_id
 `
 
 type MoveTaskParams struct {
@@ -843,6 +909,7 @@ func (q *Queries) MoveTask(ctx context.Context, arg MoveTaskParams) (Task, error
 		&i.ApprovalRequired,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.ParentID,
 	)
 	return i, err
 }
@@ -967,6 +1034,26 @@ func (q *Queries) SyncCompleted(ctx context.Context, arg SyncCompletedParams) er
 	return err
 }
 
+const taskHasChildren = `-- name: TaskHasChildren :one
+SELECT EXISTS (
+    SELECT 1 FROM tasks WHERE project_id = $1 AND parent_id = $2
+)
+`
+
+type TaskHasChildrenParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	ParentID  pgtype.UUID `json:"parent_id"`
+}
+
+// Used before reparenting: any child (archived included) blocks becoming a subtask,
+// matching the tasks_one_level trigger.
+func (q *Queries) TaskHasChildren(ctx context.Context, arg TaskHasChildrenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskHasChildren, arg.ProjectID, arg.ParentID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const taskPosition = `-- name: TaskPosition :one
 SELECT position FROM tasks WHERE id = $1 AND project_id = $2 AND status_id = $3
 `
@@ -1063,9 +1150,10 @@ func (q *Queries) UpdateTag(ctx context.Context, arg UpdateTagParams) (Tag, erro
 
 const updateTask = `-- name: UpdateTask :one
 UPDATE tasks SET title = $3, description = $4, priority = $5, start_at = $6,
-                 due_at = $7, estimate_min = $8, archived_at = $9, actionable = $10, updated_at = now()
+                 due_at = $7, estimate_min = $8, archived_at = $9, actionable = $10,
+                 parent_id = $11, updated_at = now()
 WHERE id = $1 AND project_id = $2
-RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by
+RETURNING id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by, parent_id
 `
 
 type UpdateTaskParams struct {
@@ -1079,6 +1167,7 @@ type UpdateTaskParams struct {
 	EstimateMin pgtype.Int4        `json:"estimate_min"`
 	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
 	Actionable  pgtype.Bool        `json:"actionable"`
+	ParentID    pgtype.UUID        `json:"parent_id"`
 }
 
 // Full-row write; the handler merges a PATCH onto GetTask first.
@@ -1094,6 +1183,7 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		arg.EstimateMin,
 		arg.ArchivedAt,
 		arg.Actionable,
+		arg.ParentID,
 	)
 	var i Task
 	err := row.Scan(
@@ -1119,6 +1209,7 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Task, e
 		&i.ApprovalRequired,
 		&i.ApprovedAt,
 		&i.ApprovedBy,
+		&i.ParentID,
 	)
 	return i, err
 }

@@ -627,3 +627,222 @@ func TestBoardBulk(t *testing.T) {
 	must("DELETE", P, "", 204)
 	must("DELETE", OP, "", 204)
 }
+
+// Subtasks, one level deep: API checks, DB trigger, board totals, delete
+// promotion. Runs against the real dev Postgres like TestBoardFlow.
+func TestBoardSubtasks(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	var alice, bob string
+	for _, u := range []*string{&alice, &bob} {
+		if err := pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(u); err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", *u)
+	}
+
+	h := (&Server{Q: store.New(pool), DB: pool}).Routes()
+	do := func(user, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-User-Id", user)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	must := func(rec *httptest.ResponseRecorder, code int, what string, out ...any) {
+		t.Helper()
+		if rec.Code != code {
+			t.Fatalf("%s: got %d %q, want %d", what, rec.Code, rec.Body.String(), code)
+		}
+		if len(out) > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), out[0]); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+	}
+	type status struct{ ID, Name, Category, Position string }
+	type subtask struct {
+		ID          string
+		Number      int
+		Title       string
+		StatusID    string  `json:"status_id"`
+		CompletedAt *string `json:"completed_at"`
+	}
+	type task struct {
+		ID       string
+		Number   int
+		Title    string
+		StatusID string    `json:"status_id"`
+		ParentID *string   `json:"parent_id"`
+		Subtasks []subtask `json:"subtasks"`
+		Parent   *struct {
+			Number int
+			Title  string
+		} `json:"parent"`
+	}
+	type boardResp struct {
+		Project  struct{ Key string }
+		Statuses []status
+		Tasks    []struct {
+			ID           string
+			Number       int
+			StatusID     string  `json:"status_id"`
+			ParentID     *string `json:"parent_id"`
+			SubtaskTotal int     `json:"subtask_total"`
+			SubtaskDone  int     `json:"subtask_done"`
+		}
+	}
+
+	var proj, bobProj struct{ ID string }
+	must(do(alice, "POST", "/projects", `{"name":"Subtasks"}`), 201, "create project", &proj)
+	must(do(bob, "POST", "/projects", `{"name":"Bob"}`), 201, "bob project", &bobProj)
+	P, BP := "/projects/"+proj.ID, "/projects/"+bobProj.ID
+	var b boardResp
+	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
+	todo, done := b.Statuses[0], b.Statuses[3]
+	var bb boardResp
+	must(do(bob, "GET", BP+"/board", ""), 200, "bob board", &bb)
+	bobStatus := bb.Statuses[0].ID
+	var bobTask task
+	must(do(bob, "POST", BP+"/tasks", `{"title":"bob","status_id":"`+bobStatus+`"}`), 201, "bob task", &bobTask)
+
+	var parent, other, child task
+	must(do(alice, "POST", P+"/tasks", `{"title":"Parent","status_id":"`+todo.ID+`"}`), 201, "parent", &parent)
+	must(do(alice, "POST", P+"/tasks", `{"title":"Other","status_id":"`+todo.ID+`"}`), 201, "other", &other)
+	must(do(alice, "POST", P+"/tasks", `{"title":"Child","status_id":"`+todo.ID+`","parent_id":"`+parent.ID+`"}`), 201, "child", &child)
+	if child.ParentID == nil || *child.ParentID != parent.ID {
+		t.Fatalf("create child parent_id: %+v", child)
+	}
+
+	// GET task: parent lists subtasks; subtask links back to parent.
+	var got task
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(parent.Number), ""), 200, "get parent", &got)
+	if len(got.Subtasks) != 1 || got.Subtasks[0].ID != child.ID || got.Subtasks[0].Number != child.Number ||
+		got.Subtasks[0].Title != "Child" || got.Subtasks[0].StatusID != todo.ID || got.Subtasks[0].CompletedAt != nil {
+		t.Fatalf("parent subtasks: %+v", got.Subtasks)
+	}
+	if got.Parent != nil {
+		t.Fatalf("parent has parent: %+v", got.Parent)
+	}
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(child.Number), ""), 200, "get child", &got)
+	if got.Parent == nil || got.Parent.Number != parent.Number || got.Parent.Title != "Parent" {
+		t.Fatalf("child parent ref: %+v", got.Parent)
+	}
+	if len(got.Subtasks) != 0 {
+		t.Fatalf("child subtasks/totals: %+v", got)
+	}
+
+	// GET board: subtasks stay ordinary cards; aggregates flow through.
+	boardTask := func(id string) (id2 string, parentID *string, total, done int, ok bool) {
+		for _, x := range b.Tasks {
+			if x.ID == id {
+				return x.ID, x.ParentID, x.SubtaskTotal, x.SubtaskDone, true
+			}
+		}
+		return "", nil, 0, 0, false
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
+	if _, pid, total, done, ok := boardTask(parent.ID); !ok || pid != nil || total != 1 || done != 0 {
+		t.Fatalf("board parent: ok=%v parent=%v total=%d done=%d", ok, pid, total, done)
+	}
+	if _, pid, total, done, ok := boardTask(child.ID); !ok || pid == nil || *pid != parent.ID || total != 0 || done != 0 {
+		t.Fatalf("board child: ok=%v parent=%v total=%d done=%d", ok, pid, total, done)
+	}
+
+	// Completing a subtask updates parent totals; archiving excludes it.
+	must(do(alice, "POST", P+"/tasks/"+child.ID+"/move", `{"status_id":"`+done.ID+`"}`), 200, "complete child", &got)
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(parent.Number), ""), 200, "get parent after done", &got)
+	if len(got.Subtasks) != 1 || got.Subtasks[0].CompletedAt == nil {
+		t.Fatalf("done totals: %+v", got)
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board after done", &b)
+	if _, _, total, done, ok := boardTask(parent.ID); !ok || total != 1 || done != 1 {
+		t.Fatalf("board done parent: ok=%v total=%d done=%d", ok, total, done)
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+child.ID, `{"archived":true}`), 200, "archive child", &got)
+	if got.ParentID == nil || *got.ParentID != parent.ID {
+		t.Fatalf("archive cleared parent_id: %+v", got.ParentID)
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board archived child", &b)
+	if _, _, total, done, ok := boardTask(parent.ID); !ok || total != 0 || done != 0 {
+		t.Fatalf("archived child counted: ok=%v total=%d done=%d", ok, total, done)
+	}
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(parent.Number), ""), 200, "get parent archived child", &got)
+	if len(got.Subtasks) != 0 {
+		t.Fatalf("archived child in task: %+v", got)
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+child.ID, `{"archived":false}`), 200, "unarchive child", &got)
+	if got.ParentID == nil || *got.ParentID != parent.ID {
+		t.Fatalf("unarchive lost parent_id: %+v", got.ParentID)
+	}
+
+	// DB trigger backs the one-level rule even if the API check is bypassed.
+	triggerErr := func(sql, what string, args ...any) {
+		t.Helper()
+		_, err := pool.Exec(ctx, sql, args...)
+		if !isPg(err, "23514") {
+			t.Fatalf("trigger %s: got %v, want check_violation", what, err)
+		}
+	}
+	triggerErr(`UPDATE tasks SET parent_id = id WHERE id = $1`, "self-parent", child.ID)
+	triggerErr(`UPDATE tasks SET parent_id = $1 WHERE id = $2`, "parent is a subtask", child.ID, parent.ID)
+	triggerErr(`UPDATE tasks SET parent_id = $1 WHERE id = $2`, "parent with children becomes subtask", other.ID, parent.ID)
+
+	// API rejects self-parent, grandchild, task-with-children, foreign parent.
+	must(do(alice, "PATCH", P+"/tasks/"+child.ID, `{"parent_id":"`+child.ID+`"}`), 400, "self parent")
+	must(do(alice, "POST", P+"/tasks", `{"title":"Grandchild","status_id":"`+todo.ID+`","parent_id":"`+child.ID+`"}`), 400, "grandchild")
+	must(do(alice, "PATCH", P+"/tasks/"+parent.ID, `{"parent_id":"`+other.ID+`"}`), 400, "parent with children")
+	must(do(alice, "POST", P+"/tasks", `{"title":"Foreign parent","status_id":"`+todo.ID+`","parent_id":"`+bobTask.ID+`"}`), 400, "foreign parent on create")
+	must(do(alice, "PATCH", P+"/tasks/"+child.ID, `{"parent_id":"`+bobTask.ID+`"}`), 400, "foreign parent on patch")
+	must(do(alice, "PATCH", P+"/tasks/"+child.ID, `{"parent_id":"00000000-0000-0000-0000-000000000000"}`), 400, "missing parent")
+
+	// Unrelated PATCH preserves parent_id; parent_id can be reparented/cleared.
+	must(do(alice, "PATCH", P+"/tasks/"+child.ID, `{"title":"Child renamed"}`), 200, "unrelated patch", &got)
+	if got.ParentID == nil || *got.ParentID != parent.ID {
+		t.Fatalf("unrelated patch lost parent_id: %+v", got.ParentID)
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+child.ID, `{"parent_id":"`+other.ID+`"}`), 200, "reparent", &got)
+	if got.ParentID == nil || *got.ParentID != other.ID {
+		t.Fatalf("reparent: %+v", got.ParentID)
+	}
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(other.Number), ""), 200, "get new parent", &got)
+	if len(got.Subtasks) != 1 || got.Subtasks[0].ID != child.ID {
+		t.Fatalf("new parent subtasks: %+v", got.Subtasks)
+	}
+	must(do(alice, "PATCH", P+"/tasks/"+child.ID, `{"parent_id":null}`), 200, "clear parent", &got)
+	if got.ParentID != nil {
+		t.Fatalf("clear parent: %+v", got.ParentID)
+	}
+	got = task{}
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(child.Number), ""), 200, "get cleared child", &got)
+	if got.Parent != nil {
+		t.Fatalf("cleared child still has parent: %+v", got.Parent)
+	}
+
+	// Deleting a parent promotes its subtasks instead of deleting them.
+	var p2, c2 task
+	must(do(alice, "POST", P+"/tasks", `{"title":"Parent 2","status_id":"`+todo.ID+`"}`), 201, "parent 2", &p2)
+	must(do(alice, "POST", P+"/tasks", `{"title":"Child 2","status_id":"`+todo.ID+`","parent_id":"`+p2.ID+`"}`), 201, "child 2", &c2)
+	must(do(alice, "DELETE", P+"/tasks/"+p2.ID, ""), 204, "delete parent")
+	got = task{}
+	must(do(alice, "GET", P+"/tasks/"+fmt.Sprint(c2.Number), ""), 200, "child survives parent delete", &got)
+	if got.ParentID != nil || got.Parent != nil {
+		t.Fatalf("promoted child still parented: %+v", got)
+	}
+	must(do(alice, "GET", P+"/board", ""), 200, "board after parent delete", &b)
+	if _, _, _, _, ok := boardTask(c2.ID); !ok {
+		t.Fatal("promoted child missing from board")
+	}
+
+	must(do(alice, "DELETE", P, ""), 204, "delete project")
+}

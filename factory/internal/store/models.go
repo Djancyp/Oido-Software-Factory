@@ -472,6 +472,7 @@ type Task struct {
 	ApprovalRequired bool               `json:"approval_required"`
 	ApprovedAt       pgtype.Timestamptz `json:"approved_at"`
 	ApprovedBy       pgtype.UUID        `json:"approved_by"`
+	ParentID         pgtype.UUID        `json:"parent_id"`
 }
 
 type TaskAssignee struct {

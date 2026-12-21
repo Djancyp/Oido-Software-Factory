@@ -430,6 +430,7 @@ type taskBody struct {
 	EstimateMin opt[int32]              `json:"estimate_min"`
 	Archived    opt[bool]               `json:"archived"`   // update only
 	Actionable  opt[bool]               `json:"actionable"` // update only; null = not judged
+	ParentID    opt[pgtype.UUID]        `json:"parent_id"`
 }
 
 func (b taskBody) apply(t *store.Task) string {
@@ -459,6 +460,9 @@ func (b taskBody) apply(t *store.Task) string {
 	if b.Actionable.set {
 		t.Actionable = pgtype.Bool{Bool: b.Actionable.or(false), Valid: b.Actionable.v != nil}
 	}
+	if b.ParentID.set {
+		t.ParentID = b.ParentID.or(pgtype.UUID{})
+	}
 	if b.Archived.set {
 		switch archived := b.Archived.or(false); {
 		case archived && !t.ArchivedAt.Valid:
@@ -480,6 +484,36 @@ func (b taskBody) apply(t *store.Task) string {
 		return "estimate_min must be positive or null"
 	}
 	return ""
+}
+
+// checkParent enforces one subtask level under the caller's project-row lock.
+// A parent from another project is rejected like a foreign status_id.
+func checkParent(ctx context.Context, q *store.Queries, pid, taskID, parentID pgtype.UUID) (string, error) {
+	if !parentID.Valid {
+		return "", nil
+	}
+	if taskID.Valid && parentID == taskID {
+		return "a task cannot be its own parent", nil
+	}
+	parent, err := q.GetTask(ctx, store.GetTaskParams{ID: parentID, ProjectID: pid})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "parent_id is not a task of this project", nil
+	} else if err != nil {
+		return "", err
+	}
+	if parent.ParentID.Valid {
+		return "a subtask cannot have subtasks (one level only)", nil
+	}
+	if taskID.Valid {
+		hasChildren, err := q.TaskHasChildren(ctx, store.TaskHasChildrenParams{ProjectID: pid, ParentID: taskID})
+		if err != nil {
+			return "", err
+		}
+		if hasChildren {
+			return "a task with subtasks cannot become a subtask", nil
+		}
+	}
+	return "", nil
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -514,6 +548,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		} else if err != nil {
 			return err
 		}
+		if msg, err := checkParent(ctx, q, pid, pgtype.UUID{}, t.ParentID); err != nil {
+			return err
+		} else if msg != "" {
+			invalid = msg
+			return errRollback
+		}
 		last, err := q.LastTaskPosition(ctx, statusID)
 		if err != nil {
 			return err
@@ -525,7 +565,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		t, err = q.CreateTask(ctx, store.CreateTaskParams{
 			ProjectID: pid, Number: num, StatusID: statusID, Position: pos,
 			Title: t.Title, Description: t.Description, Priority: t.Priority,
-			StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin,
+			StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin, ParentID: t.ParentID,
 		})
 		if err != nil {
 			return err
@@ -536,6 +576,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, taskJSON{TagIDs: []pgtype.UUID{}, Task: t})
+}
+
+type parentJSON struct {
+	Number int32  `json:"number"`
+	Title  string `json:"title"`
 }
 
 type taskJSON struct {
@@ -549,6 +594,8 @@ type taskJSON struct {
 	Comments    []store.ListTaskCommentsRow    `json:"comments,omitempty"`     // only in GET responses, oldest first
 	AssigneeIDs []pgtype.UUID                  `json:"assignee_ids,omitzero"`  // only in GET responses; [] none
 	WatcherIDs  []pgtype.UUID                  `json:"watcher_ids,omitzero"`   // only in GET responses; [] none
+	Subtasks    []store.ListSubtasksRow        `json:"subtasks,omitzero"`      // only in GET responses; [] none
+	Parent      *parentJSON                    `json:"parent,omitempty"`       // only in GET responses, when a subtask
 }
 
 // getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
@@ -605,7 +652,21 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist), discussion, orEmpty(assignees), orEmpty(watchers)})
+	subtasks, err := s.Q.ListSubtasks(ctx, store.ListSubtasksParams{ProjectID: pid, ParentID: t.ID})
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	var parent *parentJSON
+	if t.ParentID.Valid {
+		// ErrNoRows: the parent was deleted since; the FK has already promoted t.
+		if p, err := s.Q.GetTask(ctx, store.GetTaskParams{ID: t.ParentID, ProjectID: pid}); err == nil {
+			parent = &parentJSON{Number: p.Number, Title: p.Title}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			s.boardErr(w, r, err, "")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist), discussion, orEmpty(assignees), orEmpty(watchers), orEmpty(subtasks), parent})
 }
 
 // updateTask: partial; absent fields kept, null clears.
@@ -633,6 +694,14 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		if invalid = b.apply(&t); invalid != "" {
 			return errRollback
 		}
+		if b.ParentID.set && t.ParentID.Valid {
+			if msg, err := checkParent(ctx, q, pid, tid, t.ParentID); err != nil {
+				return err
+			} else if msg != "" {
+				invalid = msg
+				return errRollback
+			}
+		}
 		if linked, err := q.TaskLinked(ctx, tid); err != nil {
 			return err
 		} else if linked && (utf8.RuneCountInString(t.Title) > 256 || utf8.RuneCountInString(t.Description) > 65536) {
@@ -642,6 +711,7 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		t, err = q.UpdateTask(ctx, store.UpdateTaskParams{
 			ID: tid, ProjectID: pid, Title: t.Title, Description: t.Description, Priority: t.Priority,
 			StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin, ArchivedAt: t.ArchivedAt, Actionable: t.Actionable,
+			ParentID: t.ParentID,
 		})
 		if err != nil {
 			return err
