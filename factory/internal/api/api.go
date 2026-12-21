@@ -54,6 +54,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PATCH /projects/{id}", requireUser(s.renameProject))
 	mux.Handle("DELETE /projects/{id}", requireUser(s.deleteProject))
 	mux.Handle("PUT /projects/{id}/protected-paths", requireUser(s.setProtectedPaths))
+	mux.Handle("PUT /projects/{id}/check-categories", requireUser(s.setCheckCategories))
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.allocateRepo)))
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
 	s.boardRoutes(mux)
@@ -199,6 +200,53 @@ func (s *Server) setProtectedPaths(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		return record(r, q, id, noTask, "project.protected_paths", map[string]any{"paths": paths})
+	})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// setCheckCategories: {"categories": {"check run name": "static" | "dynamic"
+// | "other"}} (owner). Overrides the name-keyword default the quality stage
+// sorts CI check runs by (pipeline.md section 5). Replaces the map.
+func (s *Server) setCheckCategories(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		Categories map[string]string `json:"categories"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&b) != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	cats := map[string]string{}
+	for name, c := range b.Categories {
+		if name = strings.ToLower(strings.TrimSpace(name)); name == "" || utf8.RuneCountInString(name) > 200 {
+			http.Error(w, "check names must be 1-200 characters", http.StatusBadRequest)
+			return
+		}
+		if c != "static" && c != "dynamic" && c != "other" {
+			http.Error(w, "category must be static, dynamic or other", http.StatusBadRequest)
+			return
+		}
+		cats[name] = c
+	}
+	if len(cats) > 100 {
+		http.Error(w, "at most 100 check categories", http.StatusBadRequest)
+		return
+	}
+	raw, _ := json.Marshal(cats)
+	var p store.Project
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if p, err = q.SetCheckCategories(r.Context(), store.SetCheckCategoriesParams{ID: id, OwnerID: userID(r.Context()), CheckCategories: raw}); err != nil {
+			return err
+		}
+		return record(r, q, id, noTask, "project.check_categories", map[string]any{"categories": cats})
 	})
 	if s.writeErr(w, r, err) {
 		return

@@ -61,7 +61,7 @@ func Declare(ch *amqp.Channel) error {
 	if _, err := ch.QueueDeclare(ParkedQueue, true, false, false, false, nil); err != nil {
 		return err
 	}
-	for _, key := range []string{"issues.*", "label.*", "pull_request.*", "check_suite.*", "pull_request_review.*"} {
+	for _, key := range []string{"issues.*", "label.*", "pull_request.*", "check_suite.*", "check_run.*", "pull_request_review.*"} {
 		if err := ch.QueueBind(Queue, key, Exchange, false, nil); err != nil {
 			return err
 		}
@@ -150,6 +150,7 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 		Issue       *github.Issue       `json:"issue"`
 		PullRequest *github.PullRequest `json:"pull_request"`
 		CheckSuite  *github.CheckSuite  `json:"check_suite"`
+		CheckRun    *github.CheckRun    `json:"check_run"`
 		Review      *github.Review      `json:"review"`
 		Repository  struct {
 			ID int64 `json:"id"`
@@ -175,6 +176,11 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 			return nil
 		}
 		return s.ApplyCheckSuite(ctx, p.Repository.ID, *p.CheckSuite)
+	case "check_run":
+		if p.CheckRun == nil || action != "created" && action != "completed" && action != "rerequested" {
+			return nil
+		}
+		return s.ApplyCheckRun(ctx, p.Repository.ID, *p.CheckRun)
 	case "pull_request_review":
 		if p.Review == nil || p.PullRequest == nil || action != "submitted" {
 			return nil

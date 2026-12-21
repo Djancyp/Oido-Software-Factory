@@ -90,6 +90,7 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "project.create": (d) => `created the project${d?.name ? ` “${d.name}”` : ""}`,
   "project.rename": (d) => `renamed the project to “${d?.name}”`,
   "project.protected_paths": () => "changed the protected paths",
+  "project.check_categories": () => "changed the check categories",
   "status.create": (d) => `added the column ${d?.name}`,
   "status.update": (d) => `changed the column ${d?.name}${fields(d)}`,
   "status.move": (d) => `moved the column ${d?.name}`,

@@ -63,7 +63,12 @@ export type PullRequest = {
   url: string;
   state: string;
   review_state: string;
-  checks: string;
+  // CI on the newest push (pipeline.md section 5): success | failure | pending, "" = no runs.
+  checks: string; // every check, "other" ones included
+  static_checks: string; // lint, typecheck, SAST
+  static_url: string; // the worst static run
+  dynamic_checks: string; // tests, coverage, DAST
+  dynamic_url: string;
 };
 
 export type ChecklistCount = { done: number; total: number };

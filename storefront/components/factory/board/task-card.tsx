@@ -46,18 +46,34 @@ export function IssueRef({ github }: { github: IssueLink }) {
 }
 
 // Open PR first, else merged, else the latest closed one.
-// CI state of a PR (pipeline.md step 6): failing checks send the task back to coding agents.
+// CI state of a PR (pipeline.md section 5): failing checks send the task back to coding agents.
 const CI: Record<string, { mark: string; label: string; tone: string }> = {
-  success: { mark: "✓", label: "checks passed", tone: "text-green-600 dark:text-green-400" },
-  failure: { mark: "✗", label: "checks failed", tone: "text-destructive" },
-  pending: { mark: "…", label: "checks running", tone: "text-muted-foreground" },
+  success: { mark: "✓", label: "passed", tone: "text-green-600 dark:text-green-400" },
+  failure: { mark: "✗", label: "failed", tone: "text-destructive" },
+  pending: { mark: "…", label: "running", tone: "text-muted-foreground" },
+  "": { mark: "–", label: "none", tone: "text-muted-foreground" },
 };
+
+// One mark per check category; "" = the repo's CI runs none of that kind.
+function CheckMark({ letter, kind, state }: { letter: string; kind: string; state: string }) {
+  const ci = CI[state] ?? CI.success;
+  const label = state ? `${kind} checks ${ci.label}` : `no ${kind} checks`;
+  return (
+    <span className={ci.tone} title={label}>
+      <span aria-hidden>
+        {letter}
+        {ci.mark}
+      </span>
+      <span className="sr-only">, {label}</span>
+    </span>
+  );
+}
 
 function PullRequestRef({ prs }: { prs: PullRequest[] }) {
   const pr = prs.find((p) => p.state === "open") ?? prs.find((p) => p.state === "merged") ?? prs[0];
   const Icon = pr.state === "merged" ? GitMergeIcon : GitPullRequestIcon;
   const tone = ({ open: "text-green-600 dark:text-green-400", merged: "text-purple-600 dark:text-purple-400" } as Record<string, string>)[pr.state];
-  const ci = pr.state === "open" && CI[pr.checks];
+  const ci = pr.state === "open" && pr.checks !== "" && CI[pr.checks];
   const changes = pr.state === "open" && pr.review_state === "changes_requested";
   return (
     <span className={cn("inline-flex items-center gap-1", tone)}>
@@ -66,10 +82,14 @@ function PullRequestRef({ prs }: { prs: PullRequest[] }) {
         <span className="sr-only">Pull request, {pr.state}: </span>#{pr.number}
       </span>
       {ci && (
-        <span className={ci.tone} title={ci.label}>
-          <span aria-hidden>{ci.mark}</span>
-          <span className="sr-only">, {ci.label}</span>
-        </span>
+        <>
+          <span className={ci.tone} title={`checks ${ci.label}`}>
+            <span aria-hidden>{ci.mark}</span>
+            <span className="sr-only">, checks {ci.label}</span>
+          </span>
+          <CheckMark letter="S" kind="static" state={pr.static_checks} />
+          <CheckMark letter="D" kind="dynamic" state={pr.dynamic_checks} />
+        </>
       )}
       {changes && <span className="font-medium text-orange-600 dark:text-orange-400">changes requested</span>}
     </span>
