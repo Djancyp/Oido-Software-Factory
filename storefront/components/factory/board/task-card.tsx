@@ -25,6 +25,7 @@ import { cn } from "cn";
 import type { ComponentProps } from "react";
 import type { Member } from "@/lib/types";
 
+import { shouldOpenTaskCard } from "./task-card-events";
 import { PRIORITY, holdText, isOverdue, subtaskProgress, type ChecklistCount, type Claim, type IssueLink, type PullRequest, type Ready, type Status, type Tag, type Task } from "./model";
 
 export const fmtDate =(d: string) =>
@@ -194,15 +195,24 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
                 />
               }
               aria-label={`Actions for ${task.title}`}
+              data-task-card-actions=""
               onPointerDown={(e) => e.stopPropagation()} // don't start a drag
               onKeyDown={(e) => e.stopPropagation()}
             >
               <EllipsisIcon />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-44">
+            <DropdownMenuContent
+              align="end"
+              className="min-w-44"
+              data-task-card-actions=""
+              onPointerDown={(e) => e.stopPropagation()}
+            >
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>Move to</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
+                <DropdownMenuSubContent
+                  data-task-card-actions=""
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>Status</DropdownMenuLabel>
                     {statuses.map((s) => (
@@ -381,6 +391,7 @@ export function SortableTaskCard({ task, ...props }: CardProps & { task: Task })
         // click (a drag needs 5px of movement first) or Enter opens; space picks up.
         // Ctrl/Cmd or Shift click selects; so does a plain click once selecting.
         onClick={(e) => {
+          if (!shouldOpenTaskCard(e.target as Element)) return;
           if (!pending && props.onSelect && (props.selecting || e.shiftKey || e.ctrlKey || e.metaKey)) props.onSelect(e);
           else props.onOpen();
         }}
