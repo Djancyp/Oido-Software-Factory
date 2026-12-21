@@ -272,6 +272,7 @@ export function Board({
     queue: board.ready?.[t.id],
     claim: board.claims?.[t.id],
     prs: board.prs?.[t.id],
+    checklist: board.checklist?.[t.id],
     projectKey: view.project.key,
     tags,
     statuses: view.statuses,

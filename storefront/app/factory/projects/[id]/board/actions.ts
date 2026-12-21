@@ -88,6 +88,28 @@ export async function setTaskTag(projectId: Id, taskId: Id, tagId: Id, on: boole
   return call(`${p(projectId)}/tasks/${seg(taskId)}/tags/${seg(tagId)}`, on ? "PUT" : "DELETE");
 }
 
+// ---- checklist items (board.md phase 2)
+
+const checklist = (projectId: Id, taskId: Id) => `${p(projectId)}/tasks/${seg(taskId)}/checklist`;
+
+export async function addChecklistItem(projectId: Id, taskId: Id, text: string) {
+  return call(checklist(projectId, taskId), "POST", { text: String(text) });
+}
+
+export async function updateChecklistItem(projectId: Id, taskId: Id, itemId: Id, patch: { text?: string; done?: boolean }) {
+  const body = Object.fromEntries(Object.entries(patch ?? {}).filter(([k]) => ["text", "done"].includes(k)));
+  return call(`${checklist(projectId, taskId)}/${seg(itemId)}`, "PATCH", body);
+}
+
+// afterId: the item it lands after; null = first.
+export async function moveChecklistItem(projectId: Id, taskId: Id, itemId: Id, afterId: Id | null) {
+  return call(`${checklist(projectId, taskId)}/${seg(itemId)}/move`, "POST", { after_id: afterId ? String(afterId) : null });
+}
+
+export async function deleteChecklistItem(projectId: Id, taskId: Id, itemId: Id) {
+  return call(`${checklist(projectId, taskId)}/${seg(itemId)}`, "DELETE");
+}
+
 // Creates a tag and attaches it to the task in one go.
 export async function createTagOnTask(projectId: Id, taskId: Id, name: string, color: string) {
   let res;

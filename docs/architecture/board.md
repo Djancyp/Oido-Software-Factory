@@ -28,7 +28,9 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 - Archive task (soft) and delete task (hard).
 
 **Phase 2 — Depth**
-- Subtasks (one level, like ClickUp default), checklists with items.
+- Subtasks (one level, like ClickUp default).
+- ✅ Checklists: one list per task, up to 200 items of 1–500 characters. The sheet adds, checks off,
+  renames, reorders (up/down buttons) and deletes them; cards show `done/total`.
 - Comments (markdown) and an activity log (status changes, field edits).
 - List view (table grouped by status) — **Built** (2026-12-21, OSF-14): `?view=list`, read-only, same
   URL filters as the board; empty statuses keep their header, and counts read `n of total` while filtering.
@@ -98,6 +100,9 @@ sequenceDiagram
 | DELETE | `/projects/{id}/tasks/{tid}` | 204 |
 | POST/PATCH/DELETE | `/projects/{id}/tags[/{tag_id}]` | tag CRUD |
 | PUT/DELETE | `/projects/{id}/tasks/{tid}/tags/{tag_id}` | attach / detach, idempotent |
+| POST | `/projects/{id}/tasks/{tid}/checklist` | `{text, after_id?}` → 201; no `after_id` = last |
+| PATCH/DELETE | `/projects/{id}/tasks/{tid}/checklist/{item_id}` | `{text?, done?}` / 204 |
+| POST | `/projects/{id}/tasks/{tid}/checklist/{item_id}/move` | `{after_id}` (null = top) |
 | GET | `/projects/{id}/events` | `text/event-stream`: `change` (no data) on any board write; see ADR-B05 |
 
 Validation at the boundary: title 1–500 chars, description ≤ 100 KB, colour `#rrggbb`, priority/category
@@ -170,7 +175,11 @@ CREATE TABLE task_tags (
 
 - Composite FKs make the DB reject a task in another project's status, or another project's tag —
   same "DB enforces the boundary" approach as `project_repos`.
-- Phase 2 adds `tasks.parent_id` (FK, CHECK one level via trigger or app), `checklist_items`,
+- `checklist_items` (migration 000025): `text`, `done` and a `position` ordered like tasks (ADR-B02),
+  `UNIQUE (task_id, position)`, composite FK to `tasks`. `GET /board` carries `checklist`
+  (task id → `{done, total}`); the items come with the task detail. Writes are audited as
+  `task.checklist_add`, `_update`, `_move` and `_delete`.
+- Phase 2 still to add: `tasks.parent_id` (FK, CHECK one level via trigger or app),
   `task_comments`, `task_events` (activity, append-only JSONB `change`).
 
 ## Security
