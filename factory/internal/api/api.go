@@ -56,6 +56,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /projects/{id}/protected-paths", requireUser(s.setProtectedPaths))
 	mux.Handle("PUT /projects/{id}/check-categories", requireUser(s.setCheckCategories))
 	mux.Handle("PUT /projects/{id}/auto-merge", requireUser(s.setAutoMerge))
+	mux.Handle("PUT /projects/{id}/filing-caps", requireUser(s.setFilingCaps))
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.allocateRepo)))
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
 	s.boardRoutes(mux)
@@ -291,6 +292,45 @@ func (s *Server) setAutoMerge(w http.ResponseWriter, r *http.Request) {
 				"require_approval": p.AutoMergeRequireApproval, "method": p.AutoMergeMethod}
 		}
 		return record(r, q, id, noTask, "project.auto_merge", map[string]any{"old": settings(old), "new": settings(p)})
+	})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// setFilingCaps: {"per_token", "per_project"} (owner). Follow-ups agents may
+// file per 24 hours, per token and across the project (agent-queue.md
+// ADR-Q06); 1 <= per_token <= per_project <= 2000.
+func (s *Server) setFilingCaps(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		PerToken   int32 `json:"per_token"`
+		PerProject int32 `json:"per_project"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&b) != nil || b.PerToken < 1 || b.PerToken > b.PerProject || b.PerProject > 2000 {
+		http.Error(w, "need per_token and per_project with 1 <= per_token <= per_project <= 2000", http.StatusBadRequest)
+		return
+	}
+	uid := userID(r.Context())
+	var p store.Project
+	err := s.tx(r.Context(), func(q *store.Queries) error {
+		old, err := q.GetProject(r.Context(), store.GetProjectParams{ID: id, UserID: uid})
+		if err != nil {
+			return err
+		}
+		if p, err = q.SetFilingCaps(r.Context(), store.SetFilingCapsParams{ID: id, OwnerID: uid, FilingPerToken: b.PerToken, FilingPerProject: b.PerProject}); err != nil {
+			return err
+		}
+		caps := func(p store.Project) map[string]any {
+			return map[string]any{"per_token": p.FilingPerToken, "per_project": p.FilingPerProject}
+		}
+		return record(r, q, id, noTask, "project.filing_caps", map[string]any{"old": caps(old), "new": caps(p)})
 	})
 	if s.writeErr(w, r, err) {
 		return

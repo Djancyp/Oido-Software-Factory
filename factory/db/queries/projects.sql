@@ -48,6 +48,11 @@ UPDATE projects SET auto_merge_enabled = $3, auto_merge_max_blast = $4, auto_mer
 WHERE id = $1 AND owner_id = $2
 RETURNING *;
 
+-- name: SetFilingCaps :one
+UPDATE projects SET filing_per_token = $3, filing_per_project = $4, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING *;
+
 -- name: DeleteProject :execrows
 DELETE FROM projects WHERE id = $1 AND owner_id = $2;
 

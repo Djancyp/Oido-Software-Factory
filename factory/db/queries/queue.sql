@@ -201,9 +201,19 @@ SELECT key FROM projects WHERE id = $1;
 
 -- ---------- follow-ups (POST /agent/tasks) ----------
 
--- name: CountTokenFiled :one
-SELECT count(*) FROM audit_events
-WHERE actor_id = $1 AND action = 'agent.file' AND created_at > now() - interval '24 hours';
+-- Follow-ups filed in the last 24 h by the token and by the whole project,
+-- with each window's oldest event (its expiry frees the next slot), against
+-- the project's caps (agent-queue.md ADR-Q06).
+-- name: FilingWindow :one
+SELECT p.filing_per_token, p.filing_per_project,
+       count(e.id) FILTER (WHERE e.actor_id = sqlc.arg(token_id)) AS token_filed,
+       count(e.id) AS project_filed,
+       (min(e.created_at) FILTER (WHERE e.actor_id = sqlc.arg(token_id)))::timestamptz AS token_oldest,
+       min(e.created_at)::timestamptz AS project_oldest
+FROM projects p
+LEFT JOIN audit_events e ON e.project_id = p.id AND e.action = 'agent.file' AND e.created_at > now() - interval '24 hours'
+WHERE p.id = sqlc.arg(project_id)
+GROUP BY p.id;
 
 -- name: ProjectTask :one
 SELECT id FROM tasks WHERE id = $1 AND project_id = $2;

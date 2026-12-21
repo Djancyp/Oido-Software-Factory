@@ -633,10 +633,8 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 		blockers = append(blockers, id)
 	}
 	if len(b.Split) > 0 {
-		if n, err := q.CountTokenFiled(ctx, c.TokenID); err != nil {
+		if err := checkFilingCaps(ctx, q, c.ProjectID, c.TokenID, int64(len(b.Split))); err != nil {
 			return err
-		} else if n+int64(len(b.Split)) > maxFiledPerDay {
-			return errLimited
 		}
 	}
 	if err := q.DeleteClaim(ctx, c.TaskID); err != nil {
@@ -745,9 +743,45 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// maxFiledPerDay caps follow-ups per token: a looping agent can't flood the
-// board. ponytail: fixed cap; make it per token if one agent needs more.
-const maxFiledPerDay = 20
+// filingCapErr: filing would pass a project's cap (agent-queue.md ADR-Q06);
+// 429 with the time the next slot frees.
+type filingCapErr struct {
+	msg   string
+	retry time.Time
+}
+
+func (e filingCapErr) Error() string { return e.msg }
+
+// checkFilingCaps: filingCapErr when filing n more follow-ups would pass the
+// per-token or the project-wide cap over the last 24 hours. Callers hold the
+// project lock, which serialises the check.
+func checkFilingCaps(ctx context.Context, q *store.Queries, pid, tok pgtype.UUID, n int64) error {
+	f, err := q.FilingWindow(ctx, store.FilingWindowParams{TokenID: tok, ProjectID: pid})
+	if err != nil {
+		return err
+	}
+	// ponytail: retry = when the window's oldest event expires, i.e. one slot
+	// frees; a split needing k slots may have to wait longer. Track the k-th
+	// oldest if agents retry too early.
+	switch {
+	case f.TokenFiled+n > int64(f.FilingPerToken):
+		return filingCapErr{fmt.Sprintf("this token filed %d tasks in the last 24 hours; the project allows %d per token", f.TokenFiled, f.FilingPerToken), f.TokenOldest.Time.Add(24 * time.Hour)}
+	case f.ProjectFiled+n > int64(f.FilingPerProject):
+		return filingCapErr{fmt.Sprintf("this project's agents filed %d tasks in the last 24 hours; the project allows %d", f.ProjectFiled, f.FilingPerProject), f.ProjectOldest.Time.Add(24 * time.Hour)}
+	}
+	return nil
+}
+
+// writeFilingCap: 429, Retry-After in seconds and the time in the body, so
+// osf and its MCP tools show it as-is.
+func writeFilingCap(w http.ResponseWriter, e filingCapErr) {
+	if e.retry.Before(time.Now()) { // empty window: n alone passes the cap
+		http.Error(w, e.msg+"; that is more than the cap allows at once", http.StatusTooManyRequests)
+		return
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(int(time.Until(e.retry).Seconds())+1))
+	http.Error(w, e.msg+"; try again after "+e.retry.UTC().Format(time.RFC3339), http.StatusTooManyRequests)
+}
 
 // fileTask: {title, description?, from?}. A follow-up an agent found while
 // working (from = the task it was on). It lands like a new board task: end
@@ -774,16 +808,12 @@ func (s *Server) fileTask(w http.ResponseWriter, r *http.Request) {
 	}
 	var invalid, key string
 	var t store.Task
-	var limited bool
 	err := s.tx(ctx, func(q *store.Queries) (err error) {
 		if _, err := q.LockProjectByID(ctx, ag.ProjectID); err != nil { // serialises the cap check too
 			return err
 		}
-		if n, err := q.CountTokenFiled(ctx, ag.ID); err != nil {
+		if err := checkFilingCaps(ctx, q, ag.ProjectID, ag.ID, 1); err != nil {
 			return err
-		} else if n >= maxFiledPerDay {
-			limited = true
-			return errRollback
 		}
 		detail := map[string]any{}
 		if b.From.Valid {
@@ -801,9 +831,10 @@ func (s *Server) fileTask(w http.ResponseWriter, r *http.Request) {
 		key, err = q.ProjectKeyByID(ctx, ag.ProjectID)
 		return err
 	})
+	var capped filingCapErr
 	switch {
-	case limited:
-		http.Error(w, fmt.Sprintf("this token filed %d tasks in the last 24 hours, the limit", maxFiledPerDay), http.StatusTooManyRequests)
+	case errors.As(err, &capped):
+		writeFilingCap(w, capped)
 	case badRequest(w, invalid):
 	case errors.Is(err, pgx.ErrNoRows):
 		http.Error(w, "this project has no open column to file into", http.StatusConflict)
@@ -831,6 +862,7 @@ func (s *Server) withClaim(w http.ResponseWriter, r *http.Request, tid pgtype.UU
 		return fn(ctx, q, c)
 	})
 	var bad invalidErr
+	var capped filingCapErr
 	switch {
 	case errors.Is(err, errGone):
 		gone(w)
@@ -838,8 +870,8 @@ func (s *Server) withClaim(w http.ResponseWriter, r *http.Request, tid pgtype.UU
 		badRequest(w, string(bad))
 	case errors.Is(err, errCommentCap):
 		http.Error(w, fmt.Sprintf("this token wrote %d comments in the last 24 hours, the limit", maxCommentsPerDay), http.StatusTooManyRequests)
-	case errors.Is(err, errLimited):
-		http.Error(w, fmt.Sprintf("this token filed %d tasks in the last 24 hours, the limit", maxFiledPerDay), http.StatusTooManyRequests)
+	case errors.As(err, &capped):
+		writeFilingCap(w, capped)
 	case err != nil:
 		s.fail(w, r, err)
 	default:
@@ -851,8 +883,6 @@ func (s *Server) withClaim(w http.ResponseWriter, r *http.Request, tid pgtype.UU
 type invalidErr string
 
 func (e invalidErr) Error() string { return string(e) }
-
-var errLimited = errors.New("daily filing cap")
 
 func gone(w http.ResponseWriter) {
 	http.Error(w, "you no longer hold this task: the lease ran out, it was moved on the board, or the token was revoked", http.StatusGone)

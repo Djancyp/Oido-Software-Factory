@@ -139,20 +139,6 @@ func (q *Queries) ClaimTask(ctx context.Context, id pgtype.UUID) (ClaimTaskRow, 
 	return i, err
 }
 
-const countTokenFiled = `-- name: CountTokenFiled :one
-
-SELECT count(*) FROM audit_events
-WHERE actor_id = $1 AND action = 'agent.file' AND created_at > now() - interval '24 hours'
-`
-
-// ---------- follow-ups (POST /agent/tasks) ----------
-func (q *Queries) CountTokenFiled(ctx context.Context, actorID pgtype.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countTokenFiled, actorID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createAgentToken = `-- name: CreateAgentToken :one
 
 INSERT INTO agent_tokens (project_id, user_id, name, hash)
@@ -301,6 +287,51 @@ func (q *Queries) ExpiredClaims(ctx context.Context) ([]TaskClaim, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const filingWindow = `-- name: FilingWindow :one
+
+SELECT p.filing_per_token, p.filing_per_project,
+       count(e.id) FILTER (WHERE e.actor_id = $1) AS token_filed,
+       count(e.id) AS project_filed,
+       (min(e.created_at) FILTER (WHERE e.actor_id = $1))::timestamptz AS token_oldest,
+       min(e.created_at)::timestamptz AS project_oldest
+FROM projects p
+LEFT JOIN audit_events e ON e.project_id = p.id AND e.action = 'agent.file' AND e.created_at > now() - interval '24 hours'
+WHERE p.id = $2
+GROUP BY p.id
+`
+
+type FilingWindowParams struct {
+	TokenID   pgtype.UUID `json:"token_id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+}
+
+type FilingWindowRow struct {
+	FilingPerToken   int32              `json:"filing_per_token"`
+	FilingPerProject int32              `json:"filing_per_project"`
+	TokenFiled       int64              `json:"token_filed"`
+	ProjectFiled     int64              `json:"project_filed"`
+	TokenOldest      pgtype.Timestamptz `json:"token_oldest"`
+	ProjectOldest    pgtype.Timestamptz `json:"project_oldest"`
+}
+
+// ---------- follow-ups (POST /agent/tasks) ----------
+// Follow-ups filed in the last 24 h by the token and by the whole project,
+// with each window's oldest event (its expiry frees the next slot), against
+// the project's caps (agent-queue.md ADR-Q06).
+func (q *Queries) FilingWindow(ctx context.Context, arg FilingWindowParams) (FilingWindowRow, error) {
+	row := q.db.QueryRow(ctx, filingWindow, arg.TokenID, arg.ProjectID)
+	var i FilingWindowRow
+	err := row.Scan(
+		&i.FilingPerToken,
+		&i.FilingPerProject,
+		&i.TokenFiled,
+		&i.ProjectFiled,
+		&i.TokenOldest,
+		&i.ProjectOldest,
+	)
+	return i, err
 }
 
 const fillTaskPriority = `-- name: FillTaskPriority :exec
