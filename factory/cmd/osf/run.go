@@ -460,7 +460,9 @@ func runPrompt(cl claim, fetch string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s: %s\n\n", cl.Task.Key, cl.Task.Title)
 	b.WriteString("You are an unattended agent run by `osf run`: nobody is watching, so don't ask questions. " +
-		"Don't push, open PRs or run osf: the runner does that from your final answer.\n")
+		"Don't push, open PRs or run osf: the runner does that from your final answer.\n" +
+		"Be terse: no narration, plans or recaps between tool calls, nobody reads them. " +
+		"Code, commit messages and the final JSON stay normal, clear prose (the summary becomes the PR description).\n")
 	if cl.Role == "refine" {
 		b.WriteString("You are REFINING this ticket, not implementing it. Read the code, change nothing. " +
 			"Your final answer is ONLY this JSON object:\n" +
