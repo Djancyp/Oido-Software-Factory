@@ -30,7 +30,7 @@ const usage = `osf: claim and work factory tickets
   osf file --title "…" [--description "…"]   file a follow-up ticket
   osf attachment <path>                      download a file attached to the claimed ticket into .osf/attachments/
   osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
-  osf run [--slots 3] [--poll 2m] [--timeout 45m] [--max N] [--model-code M] [--model-refine M] [--no-notify]
+  osf run [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--no-notify]
                                              daemon: claim refine + code tickets by rank, one worktree
                                              and headless claude each, push + PR + hand back itself;
                                              a desktop notification (notify-send) per outcome unless --no-notify
@@ -250,7 +250,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 		o := runOpts{model: map[string]string{}}
 		fs.IntVar(&o.slots, "slots", 3, "tickets worked at once")
 		fs.DurationVar(&o.poll, "poll", 2*time.Minute, "how often to look for work when the board is empty")
-		fs.DurationVar(&o.timeout, "timeout", 45*time.Minute, "per ticket; the agent is stopped and the ticket released after it")
+		fs.DurationVar(&o.timeout, "timeout", 45*time.Minute, "per agent run; the agent is stopped and the ticket released after it")
+		fs.IntVar(&o.retries, "retries", 1, "extra agent runs after a failed one, before the ticket is released")
 		fs.IntVar(&o.max, "max", 0, "stop after starting this many tickets (0 = keep going)")
 		fs.BoolVar(&o.noNotify, "no-notify", false, "no desktop notification when a ticket is done or released")
 		code := fs.String("model-code", "", "claude model for coding (default: claude's)")
@@ -258,8 +259,8 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		if o.slots < 1 || o.poll <= 0 || o.timeout <= 0 || o.max < 0 {
-			return errors.New("--slots, --poll and --timeout must be positive, --max not negative")
+		if o.slots < 1 || o.poll <= 0 || o.timeout <= 0 || o.retries < 0 || o.max < 0 {
+			return errors.New("--slots, --poll and --timeout must be positive, --retries and --max not negative")
 		}
 		if _, err := exec.LookPath("claude"); err != nil {
 			return errors.New("osf run needs Claude Code (`claude`) on PATH")

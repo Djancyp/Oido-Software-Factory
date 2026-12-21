@@ -1,6 +1,6 @@
 # Agent Work Queue: Dependencies, Ranking, Ready Gate, Claims — Design
 
-Status: **Proposed** (2026-12-20). `agent_ready` is now `agent_role` (pipeline.md step 2). Built: steps 1–5 (dependencies, ready gate and rank, triage questions, tokens and claims, GitHub link-up).
+Status: **Accepted** (2026-12-20). `agent_ready` is now `agent_role` (pipeline.md step 2). Built: steps 1–5 (dependencies, ready gate and rank, triage questions, tokens and claims, GitHub link-up).
 Builds on board.md (tasks, statuses), triage.md (Jev, job and run tables) and github-issues.md.
 
 Goal: an LLM coding agent asks the factory "what next?", gets exactly one task that is unblocked,

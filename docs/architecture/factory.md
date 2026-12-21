@@ -156,4 +156,4 @@ CREATE TABLE project_repos (
 2. ✅ Migrations (`factory-migrate`, table `factory_schema_migrations`) + sqlc for `projects`, `project_repos`; gateway `installation_repos`.
 3. ✅ Projects CRUD + repo allocation (`factory/internal/api/api_test.go` covers authz, suspension, cascade).
 4. ✅ Gateway fills `installation_repos` (login sync + webhook) — auth.md step 4.
-5. Storefront `/factory` page calls `/api/factory/*`.
+5. ✅ Storefront `/factory` page calls `/api/factory/*`.

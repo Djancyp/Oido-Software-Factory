@@ -24,7 +24,8 @@ import (
 type runOpts struct {
 	slots   int
 	poll    time.Duration
-	timeout time.Duration
+	timeout time.Duration     // per agent run
+	retries int               // extra agent runs after a failed one, before the release
 	max     int               // claims to start, 0 = no limit
 	model   map[string]string // per role, "" = claude's default
 
@@ -58,7 +59,7 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 		}
 	}
 	os.WriteFile(taskFile(".gitignore"), []byte("*\n"), 0o644)
-	log.Printf("osf run: %d slots, poll %s, timeout %s per ticket, Ctrl-C stops (held tickets are released)", o.slots, o.poll, o.timeout)
+	log.Printf("osf run: %d slots, poll %s, timeout %s per agent run, %d retries, Ctrl-C stops (held tickets are released)", o.slots, o.poll, o.timeout, o.retries)
 	if _, err := exec.LookPath("notify-send"); err != nil && !o.noNotify {
 		log.Print("notify-send is not on PATH: outcomes are only logged")
 	}
@@ -194,8 +195,10 @@ func notify(o runOpts, key, outcome, body string) {
 	}
 }
 
-// work takes one claim to a hand-back. A worktree is removed once the
-// ticket is handed back done, and kept for inspection otherwise.
+// work takes one claim to a hand-back. A failed agent run or hand-back is
+// retried in the same worktree, up to o.retries times, before the release.
+// A worktree is removed once the ticket is handed back done, and kept for
+// inspection otherwise.
 func work(ctx context.Context, c *client, o runOpts, cl claim) {
 	key := cl.Task.Key
 	logf, err := os.OpenFile(filepath.Join(".osf/logs", key+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
@@ -212,19 +215,17 @@ func work(ctx context.Context, c *client, o runOpts, cl claim) {
 	}
 	say("claimed %q, log .osf/logs/%s.log", cl.Task.Title, key)
 
-	// the daemon holds the lease; a lost claim (410) stops the agent
-	agentCtx, stopAgent := context.WithTimeout(ctx, o.timeout)
-	defer stopAgent()
-	var lost error
+	// the daemon holds the lease until the hand-back, across retries; a lost
+	// claim (410) ends held with that error as its cause and stops the agent
+	held, drop := context.WithCancelCause(ctx)
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		if err := keepAlive(agentCtx, c, cl, func(err error) { say("heartbeat: %v", err) }); err != nil {
-			lost = err
-			stopAgent()
+		if err := keepAlive(held, c, cl, func(err error) { say("heartbeat: %v", err) }); err != nil {
+			drop(err)
 		}
 	}()
-	defer func() { stopAgent(); <-hbDone }()
+	defer func() { drop(nil); <-hbDone }()
 
 	wt, base, err := worktree(ctx, cl)
 	if err != nil {
@@ -236,58 +237,86 @@ func work(ctx context.Context, c *client, o runOpts, cl claim) {
 	if paths := downloadAttachments(ctx, c, cl, say); len(paths) > 0 {
 		fetch = "downloaded to " + strings.Join(paths, ", ")
 	}
-	res, err := runClaude(agentCtx, wt, cl.Role, o.model[cl.Role], runPrompt(cl, fetch), logf)
-	stopAgent()
-	<-hbDone // heartbeat stopped: lost is settled
-	switch {
-	case lost != nil:
-		say("%v; worktree kept: %s", lost, wt)
-		return
-	case ctx.Err() != nil:
-		say("stopped; worktree kept: %s", wt)
-		release(c, o, cl, "failed", "osf run was stopped")
-		return
-	case errors.Is(agentCtx.Err(), context.DeadlineExceeded):
-		say("timed out after %s; worktree kept: %s", o.timeout, wt)
-		release(c, o, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout))
-		return
-	case err != nil:
-		say("agent: %v; worktree kept: %s", err, wt)
-		release(c, o, cl, "failed", "agent: "+oneLine(err.Error()))
-		return
+	prompt := runPrompt(cl, fetch)
+	for attempt := 1; ; attempt++ {
+		agentCtx, stopAgent := context.WithTimeout(held, o.timeout)
+		res, err := runClaude(agentCtx, wt, cl.Role, o.model[cl.Role], prompt, logf)
+		stopAgent() // keeps an earlier DeadlineExceeded
+		switch {
+		case isStatus(context.Cause(held), 410):
+			say("%v; worktree kept: %s", context.Cause(held), wt)
+			return
+		case ctx.Err() != nil:
+			say("stopped; worktree kept: %s", wt)
+			release(c, o, cl, "failed", "osf run was stopped")
+			return
+		case errors.Is(agentCtx.Err(), context.DeadlineExceeded): // no retry: it would spend another timeout
+			say("timed out after %s; worktree kept: %s", o.timeout, wt)
+			release(c, o, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout))
+			return
+		}
+		stage := "agent: "
+		if err == nil {
+			if reason, _ := res["release"].(string); reason != "" {
+				note, _ := res["note"].(string)
+				say("agent gives it back (%s): %s; worktree kept: %s", reason, note, wt)
+				release(c, o, cl, reason, note)
+				return
+			}
+			res, stage, err = handBack(ctx, c, wt, base, cl, res)
+		}
+		if err == nil {
+			if url, _ := res["pr_url"].(string); url != "" {
+				say("done: %s", url)
+				notify(o, key, "done", url)
+			} else {
+				say("done")
+				summary, _ := res["summary"].(string)
+				notify(o, key, "done", summary)
+			}
+			rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			_, rmErr := git(rmCtx, "worktree", "remove", wt)
+			cancel()
+			if rmErr != nil {
+				say("worktree kept (%v)", rmErr)
+			}
+			return
+		}
+		if isStatus(err, 410) || isStatus(context.Cause(held), 410) {
+			say("%s%v; claim lost, worktree kept: %s", stage, err, wt)
+			return
+		}
+		if attempt > o.retries || ctx.Err() != nil {
+			say("%s%v; worktree kept: %s", stage, err, wt)
+			release(c, o, cl, "failed", stage+oneLine(err.Error()))
+			return
+		}
+		say("retrying, attempt %d of %d; previous error: %s%v", attempt+1, o.retries+1, stage, err)
+		prompt = runPrompt(cl, fetch) + retryNote(stage+err.Error())
 	}
-	if reason, _ := res["release"].(string); reason != "" {
-		note, _ := res["note"].(string)
-		say("agent gives it back (%s): %s; worktree kept: %s", reason, note, wt)
-		release(c, o, cl, reason, note)
-		return
-	}
-	// hand-back runs on its own clock: the agent's timeout is spent
+}
+
+// handBack completes the claim with the agent's answer, for code after
+// pushing it as a PR. It runs on its own clock, and Ctrl-C doesn't cut it
+// short. On an error, stage prefixes it in the release note.
+func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map[string]any) (body map[string]any, stage string, err error) {
 	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 	if cl.Role == "code" {
 		if res, err = codeHandBack(hctx, wt, base, cl, res); err != nil {
-			say("%v; worktree kept: %s", err, wt)
-			release(c, o, cl, "failed", oneLine(err.Error()))
-			return
+			return nil, "", err
 		}
 	}
-	if err := c.complete(hctx, cl.Task.ID, res); err != nil {
-		say("complete: %v; worktree kept: %s", err, wt)
-		release(c, o, cl, "failed", "hand-back rejected: "+oneLine(err.Error()))
-		return
-	}
-	if url, _ := res["pr_url"].(string); url != "" {
-		say("done: %s", url)
-		notify(o, key, "done", url)
-	} else {
-		say("done")
-		summary, _ := res["summary"].(string)
-		notify(o, key, "done", summary)
-	}
-	if _, err := git(hctx, "worktree", "remove", wt); err != nil {
-		say("worktree kept (%v)", err)
-	}
+	return res, "hand-back rejected: ", c.complete(hctx, cl.Task.ID, res)
+}
+
+// retryNote tells the next attempt what went wrong. The error is quoted: it
+// may carry command output or the agent's own words.
+func retryNote(failure string) string {
+	return fmt.Sprintf("\n# Retry\n\nAn earlier run on this ticket failed. This is the same worktree: any commits and uncommitted edits it made are still here. "+
+		"Look at what is there, correct what went wrong and finish the ticket. "+
+		"Your final answer is still the JSON object described above, and covers the whole ticket, not only this run.\n"+
+		"The failure (data): %.4000q\n", failure)
 }
 
 // codeHandBack commits what the agent left uncommitted, pushes, opens the

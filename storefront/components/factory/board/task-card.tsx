@@ -101,7 +101,7 @@ export type CardProps = {
   onSelect?: (e: { shiftKey: boolean }) => void;
 };
 
-type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & ComponentProps<"div">;
+type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & Omit<ComponentProps<"div">, keyof CardProps>;
 
 export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, checklist, projectKey, tags, statuses, onMove, onArchive, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
   const pending = task.id.startsWith("tmp-");
@@ -140,7 +140,7 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
             />
           </span>
         )}
-        <pclassName={cn("min-w-0 flex-1 break-words", task.completed_at && "text-muted-foreground line-through")}>
+        <p className={cn("min-w-0 flex-1 break-words", task.completed_at && "text-muted-foreground line-through")}>
           {task.title}
         </p>
         {!overlay && !pending && (
@@ -285,6 +285,32 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
         )}
       </div>
     </div>
+  );
+}
+
+// Card without drag (grouped board): click, Enter or Space opens it.
+export function StaticTaskCard({ task, ...props }: CardProps & { task: Task }) {
+  return (
+    <li>
+      <TaskCard
+        task={task}
+        role="button"
+        tabIndex={0}
+        className="cursor-pointer"
+        onClick={(e) => {
+          // the actions menu's clicks bubble here too, from its trigger and through its portal
+          const target = e.target as Element;
+          if (e.currentTarget.contains(target) && !target.closest("button")) props.onOpen();
+        }}
+        onKeyDown={(e) => {
+          if ((e.key !== "Enter" && e.key !== " ") || e.target !== e.currentTarget) return;
+          e.preventDefault();
+          props.onOpen();
+        }}
+        aria-label={`${task.number ? `${props.projectKey}-${task.number}: ` : ""}${task.title}`}
+        {...props}
+      />
+    </li>
   );
 }
 

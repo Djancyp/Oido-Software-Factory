@@ -78,7 +78,7 @@ test("afterIdOf and isOverdue", () => {
   assert.equal(isOverdue({ due_at: null }, "2026-01-02"), false);
 });
 
-import { matches, parseFilters, stepAfterId } from "./model.ts";
+import { groupTasks, matches, parseFilters, parseGroup, stepAfterId, type Tag, type Task, type TaskGroup } from "./model.ts";
 
 test("stepAfterId: one place up or down, undefined at the ends", () => {
   const ids = ["a", "b", "c"];
@@ -131,6 +131,46 @@ test("groupByStatus: status and task order, empty statuses, filters", async () =
     ["review", [], 0],
     ["done", [], 1],
   ]);
+});
+
+test("parseGroup: known values, anything else is status", () => {
+  const g = (qs: string) => parseGroup(new URLSearchParams(qs));
+  assert.equal(g("group=priority"), "priority");
+  assert.equal(g("group=tag"), "tag");
+  for (const qs of ["", "group=status", "group=", "group=bogus", "group=constructor"]) assert.equal(g(qs), "status");
+});
+
+test("groupTasks: priority order with empty groups; tags in board order, multi-tag, No tag last", () => {
+  const tasks = [
+    { id: "a", priority: "none", tag_ids: ["t1", "t2"] },
+    { id: "b", priority: "urgent", tag_ids: [] },
+    { id: "c", priority: "low", tag_ids: ["t1"] },
+    { id: "d", priority: "urgent", tag_ids: ["deleted"] },
+  ] as unknown as Task[];
+  const tags = [
+    { id: "t2", name: "UI", color: "#111" },
+    { id: "t3", name: "Unused", color: "#222" },
+    { id: "t1", name: "Bug", color: "#333" },
+  ] as Tag[];
+  const ids = (gs: TaskGroup[]) => gs.map((g) => [g.key, g.tasks.map((t) => t.id)]);
+
+  assert.deepEqual(ids(groupTasks(tasks, "priority", tags)), [
+    ["urgent", ["b", "d"]],
+    ["high", []],
+    ["normal", []],
+    ["low", ["c"]],
+    ["none", ["a"]],
+  ]);
+  const byTag = groupTasks(tasks, "tag", tags);
+  assert.deepEqual(ids(byTag), [
+    ["t2", ["a"]],
+    ["t3", []],
+    ["t1", ["a", "c"]],
+    ["none", ["b", "d"]],
+  ]);
+  assert.deepEqual(byTag.map((g) => g.label), ["UI", "Unused", "Bug", "No tag"]);
+  assert.equal(byTag[0].color, "#111");
+  assert.deepEqual(ids(groupTasks(tasks, "tag", [])), [["none", ["a", "b", "c", "d"]]]);
 });
 
 test("dependencyIndex: open blockers, reverse edges, missing counts as open", async () => {
