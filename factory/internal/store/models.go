@@ -474,6 +474,12 @@ type Task struct {
 	ApprovedBy       pgtype.UUID        `json:"approved_by"`
 }
 
+type TaskAssignee struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	TaskID    pgtype.UUID `json:"task_id"`
+	UserID    pgtype.UUID `json:"user_id"`
+}
+
 type TaskAttachment struct {
 	ProjectID pgtype.UUID        `json:"project_id"`
 	TaskID    pgtype.UUID        `json:"task_id"`
@@ -542,6 +548,12 @@ type TaskTag struct {
 	ProjectID pgtype.UUID `json:"project_id"`
 	TaskID    pgtype.UUID `json:"task_id"`
 	TagID     pgtype.UUID `json:"tag_id"`
+}
+
+type TaskWatcher struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	TaskID    pgtype.UUID `json:"task_id"`
+	UserID    pgtype.UUID `json:"user_id"`
 }
 
 type TriageJob struct {

@@ -53,11 +53,13 @@ SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionabl
        t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
        t.created_at, t.updated_at,
-       COALESCE(array_agg(tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids
+       COALESCE(array_agg(DISTINCT tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids,
+       COALESCE(array_agg(DISTINCT ta.user_id) FILTER (WHERE ta.user_id IS NOT NULL), '{}')::uuid[] AS assignee_ids
 FROM tasks t
 JOIN projects p ON p.id = t.project_id
 LEFT JOIN task_tags tt ON tt.task_id = t.id
-WHERE t.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
+LEFT JOIN task_assignees ta ON ta.task_id = t.id
+WHERE t.project_id = $1 AND p.id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = $2)
   AND (sqlc.arg(include_archived)::bool OR t.archived_at IS NULL)
 GROUP BY t.id
 ORDER BY t.status_id, t.position
@@ -176,3 +178,27 @@ ON CONFLICT (task_id, tag_id) DO NOTHING;
 -- name: DetachTag :execrows
 DELETE FROM task_tags tt USING projects p
 WHERE tt.project_id = p.id AND tt.task_id = $1 AND tt.tag_id = $2 AND p.id = $3 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $4);
+
+-- ---------- assignees & watchers (board.md phase 3) ----------
+-- The caller holds the project lock and has checked the task; the composite
+-- FK to project_members rejects a non-member (23503 → 422). Idempotent.
+
+-- name: AddAssignee :exec
+INSERT INTO task_assignees (project_id, task_id, user_id) VALUES ($1, $2, $3)
+ON CONFLICT (task_id, user_id) DO NOTHING;
+
+-- name: RemoveAssignee :exec
+DELETE FROM task_assignees WHERE project_id = $1 AND task_id = $2 AND user_id = $3;
+
+-- name: AddWatcher :exec
+INSERT INTO task_watchers (project_id, task_id, user_id) VALUES ($1, $2, $3)
+ON CONFLICT (task_id, user_id) DO NOTHING;
+
+-- name: RemoveWatcher :exec
+DELETE FROM task_watchers WHERE project_id = $1 AND task_id = $2 AND user_id = $3;
+
+-- name: ListTaskAssigneeIDs :many
+SELECT user_id FROM task_assignees WHERE task_id = $1 ORDER BY user_id;
+
+-- name: ListTaskWatcherIDs :many
+SELECT user_id FROM task_watchers WHERE task_id = $1 ORDER BY user_id;
