@@ -1,0 +1,57 @@
+# Agent runner (`osf run`)
+
+Status: **Built** (2026-12-21). Code: `factory/cmd/osf/run.go`, test `TestRunDaemon`.
+
+`osf next` / MCP make a developer pick each ticket by hand. `osf run` works the board unattended:
+refine and code tickets, by rank, several at once, each in its own git worktree with a headless
+`claude -p`.
+
+## Decisions
+
+- **One rank, both roles.** `POST /agent/claim?role=any` hands out the first ready entry of
+  `queue.Rank`'s single order (priority → due → unblocks → blast radius → board position), chosen
+  under the project lock like any claim. The daemon never merges queues client-side.
+- **The daemon holds the claim, the agent does the work.** osf heartbeats every lease, and pushes,
+  opens the PR, then completes or releases. The agent only reads, edits and commits, then answers
+  with one JSON object. A crashed agent can't leave a claim half-handed-back.
+- **A worktree per ticket**, `.osf/wt/{KEY}` (ignored via `.osf/.gitignore`):
+  - code: on the claim's branch, reused if a failed run left it, from `origin/{branch}` for a
+    feedback round, else from the remote's default branch;
+  - refine: detached at the default branch, so the spec reads the code as merged, not your checkout.
+  `git fetch origin` runs before each claim. Removed once handed back done, kept on failure.
+- **Parallelism** `--slots 3`. The server's overlap gate already holds a coding ticket whose
+  `touches` overlap a held one, so slots don't collide in files. One token holds all leases.
+- **Stops at the PR.** CI failures and review requests come back as feedback through the factory
+  and the ticket is claimed again (same branch).
+- **Permissions.** `claude -p --permission-mode dontAsk --strict-mcp-config --setting-sources
+  project,local`: anything not allowed is denied, no MCP servers (the agent can't claim tickets
+  itself), and no user settings, whose hooks may rewrite Bash commands so they stop matching the
+  allow list. Rules match plain commands only (no `cd … &&`), so the prompt asks for
+  `go -C factory …` / `npm --prefix storefront …`. Code may Read/Edit/Write and run
+  `git add|commit|status|diff|log|show`; the daemon commits whatever is left. Refine is read-only. Both are denied `git push`, `gh` and
+  `osf`. Project test and lint commands come from the repo's `.claude/settings.json` allow list
+  (worktrees read the committed copy).
+- **Failure = release and move on.** The agent's `{"release": "needs_info|blocked|failed", "note"}`,
+  a non-zero exit, an unparsable answer, no commits, a push/PR error or a rejected hand-back each
+  release with that reason and note. A lost lease (410) stops the agent; nothing is released.
+  Ctrl-C releases every held ticket ("osf run was stopped").
+- **Guardrails.** `--timeout 45m` per ticket (agent killed, ticket released), `--max N` claims per
+  run, `--model-code` / `--model-refine`.
+- **Idle.** Polls every `--poll 2m`; a finished slot claims again at once.
+- **Logs.** `.osf/logs/{KEY}.log`: the agent's stream-json transcript plus osf's own lines; one
+  status line per event on stderr.
+
+## Agent contract
+
+The prompt is the unattended instructions, then the ticket fenced as data (as in the MCP brief).
+Final answer, one JSON object:
+
+- code: `{"summary": "… (PR description)", "checks": ["go test ./...: pass"]}` after editing
+  (committing is optional: the daemon commits the rest);
+- refine: the refinement body (`summary`, `blast_radius`, `acceptance`, `touches`, `blockers`,
+  `priority`, `split`), validated by the factory as for `osf done --refine`;
+- either: `{"release": "needs_info", "note": "the question"}`.
+
+## Not built
+
+Retry before release, a pause and notify switch, several repos per daemon. Add them when needed.

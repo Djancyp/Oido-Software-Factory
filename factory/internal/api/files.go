@@ -3,12 +3,12 @@ package api
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"mime"
 	"net/http"
 	pathpkg "path"
-	"strconv"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -18,8 +18,9 @@ import (
 )
 
 // Project files (docs/architecture/files.md): every member can list, create
-// folders, upload, download and delete. The factory proxies all of it, so the
-// storage keys never leave this service.
+// folders, upload, download, preview, move and delete, and attach files to
+// tasks. The factory proxies all of it, so the storage keys never leave this
+// service.
 
 // ponytail: fixed per-file cap, no per-project quota; make it a setting once
 // someone needs bigger files or a storage budget.
@@ -31,6 +32,10 @@ func (s *Server) fileRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /projects/{id}/files", requireUser(s.uploadFile))
 	mux.Handle("DELETE /projects/{id}/files", requireUser(s.deleteFile))
 	mux.Handle("POST /projects/{id}/folders", requireUser(s.createFolder))
+	mux.Handle("POST /projects/{id}/files/move", requireUser(s.moveFile))
+	mux.Handle("GET /projects/{id}/files/stat", requireUser(s.statFile))
+	mux.Handle("POST /projects/{id}/tasks/{tid}/attachments", requireUser(s.attachFile))
+	mux.Handle("DELETE /projects/{id}/tasks/{tid}/attachments", requireUser(s.detachFile))
 }
 
 // fileProject: 503 without storage, 404 unless the user is a member.
@@ -163,8 +168,7 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if size < 0 { // chunked: ask storage what arrived
-		if rc, n, err := s.Files.Open(ctx, project, p); err == nil {
-			rc.Close()
+		if n, err := s.Files.Stat(ctx, project, p); err == nil {
 			size = n
 		}
 	}
@@ -182,9 +186,30 @@ func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, files.Entry{Name: pathpkg.Base(p), Path: p, Size: size, Modified: &now})
 }
 
-// downloadFile: ?path=… as an attachment. Files come from the app's own
-// origin, so nothing uploaded may ever render as a page (stored XSS):
-// generic type, nosniff, attachment, and a sandbox CSP as the backstop.
+// previewTypes: what ?inline=1 may serve, chosen by extension, never by the
+// type the uploader sent (stored XSS, files.md ADR-F3). No SVG, no HTML.
+var previewTypes = map[string]string{
+	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+	".webp": "image/webp", ".avif": "image/avif",
+	".mp4": "video/mp4", ".webm": "video/webm",
+	".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav",
+	".pdf": "application/pdf",
+}
+
+var textExts = strings.Fields(".txt .md .log .csv .json .yaml .yml .toml .go .js .ts .py .rs .sql .sh")
+
+func previewType(p string) string {
+	ext := strings.ToLower(pathpkg.Ext(p))
+	if slices.Contains(textExts, ext) {
+		return "text/plain; charset=utf-8"
+	}
+	return previewTypes[ext]
+}
+
+// downloadFile: ?path=… as an attachment; ?inline=1 previews it when its
+// extension allows (previewType). Files come from the app's own origin, so
+// nothing uploaded may ever render as a page: nosniff, and a sandbox CSP as
+// the backstop.
 func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request) {
 	pid, ok := s.fileProject(w, r)
 	if !ok {
@@ -194,7 +219,13 @@ func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rc, size, err := s.Files.Open(r.Context(), pid.String(), p)
+	s.serveFile(w, r, pid.String(), p, r.URL.Query().Get("inline") == "1")
+}
+
+// serveFile streams a stored file, with Range support (video seeking,
+// resumed downloads).
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, project, p string, inline bool) {
+	obj, _, mod, err := s.Files.Open(r.Context(), project, p)
 	if errors.Is(err, files.ErrNotFound) {
 		http.NotFound(w, r)
 		return
@@ -203,20 +234,23 @@ func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	defer rc.Close()
+	defer obj.Close()
+	ct, disp := "application/octet-stream", "attachment"
+	if t := previewType(p); inline && t != "" {
+		ct, disp = t, "inline"
+	}
 	h := w.Header()
-	h.Set("Content-Type", "application/octet-stream")
-	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": pathpkg.Base(p)}))
+	h.Set("Content-Type", ct)
+	h.Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": pathpkg.Base(p)}))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "sandbox")
 	h.Set("Cache-Control", "private, no-store")
-	h.Set("Content-Length", strconv.FormatInt(size, 10))
-	if _, err := io.Copy(w, rc); err != nil {
-		slog.Warn("download interrupted", "path", r.URL.Path, "err", err)
-	}
+	http.ServeContent(w, r, "", mod, obj)
 }
 
-// deleteFile: ?path=… a file, or an empty folder (409 when not empty).
+// deleteFile: ?path=… a file, or an empty folder (409 when not empty);
+// &recursive=1 deletes the folder with everything in it. Attachments of what
+// was deleted go with it.
 func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 	pid, ok := s.fileProject(w, r)
 	if !ok {
@@ -226,11 +260,25 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := s.tx(r.Context(), func(q *store.Queries) error {
+	ctx, project := r.Context(), pid.String()
+	err := s.tx(ctx, func(q *store.Queries) error {
+		if r.URL.Query().Get("recursive") == "1" {
+			if _, err := q.DetachUnder(ctx, store.DetachUnderParams{ProjectID: pid, Path: p}); err != nil {
+				return err
+			}
+			n, err := s.Files.DeleteTree(ctx, project, p)
+			if err != nil {
+				return err
+			}
+			return record(r, q, pid, noTask, "folder.delete", map[string]any{"path": p, "files": n})
+		}
 		if err := record(r, q, pid, noTask, "file.delete", map[string]any{"path": p}); err != nil {
 			return err
 		}
-		_, err := s.Files.Delete(r.Context(), pid.String(), p)
+		if _, err := q.DetachPath(ctx, store.DetachPathParams{ProjectID: pid, Path: p}); err != nil {
+			return err
+		}
+		_, err := s.Files.Delete(ctx, project, p)
 		return err
 	})
 	switch {
@@ -238,11 +286,194 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	case errors.Is(err, files.ErrNotEmpty):
 		http.Error(w, "folder is not empty", http.StatusConflict)
+	case errors.Is(err, files.ErrTooMany):
+		http.Error(w, "the folder holds more than 10,000 files: delete subfolders first", http.StatusConflict)
 	case err != nil:
 		s.fail(w, r, err)
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// statFile: ?path=… → {files, attached, too_many}: what a recursive delete
+// would take, for its confirmation.
+func (s *Server) statFile(w http.ResponseWriter, r *http.Request) {
+	pid, ok := s.fileProject(w, r)
+	if !ok {
+		return
+	}
+	p, ok := cleanPath(w, r.URL.Query().Get("path"))
+	if !ok {
+		return
+	}
+	_, n, err := s.Files.Tree(r.Context(), pid.String(), p)
+	tooMany := errors.Is(err, files.ErrTooMany)
+	switch {
+	case errors.Is(err, files.ErrNotFound):
+		http.NotFound(w, r)
+		return
+	case err != nil && !tooMany:
+		s.fail(w, r, err)
+		return
+	}
+	attached, err := s.Q.CountAttachedUnder(r.Context(), store.CountAttachedUnderParams{ProjectID: pid, Path: p})
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": n, "attached": attached, "too_many": tooMany})
+}
+
+// moveFile: {"from","to"} renames or moves a file or a folder. Attachments
+// follow in the commit step (files.md ADR-F1).
+func (s *Server) moveFile(w http.ResponseWriter, r *http.Request) {
+	pid, ok := s.fileProject(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	from, ok := cleanPath(w, b.From)
+	if !ok {
+		return
+	}
+	to, ok := cleanPath(w, b.To)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	n, err := s.Files.Move(ctx, pid.String(), from, to, func(n int) error {
+		return s.tx(ctx, func(q *store.Queries) error {
+			if err := record(r, q, pid, noTask, "file.move", map[string]any{"from": from, "to": to, "files": n}); err != nil {
+				return err
+			}
+			if _, err := q.DetachUnder(ctx, store.DetachUnderParams{ProjectID: pid, Path: to}); err != nil {
+				return err
+			}
+			_, err := q.MoveAttachments(ctx, store.MoveAttachmentsParams{ProjectID: pid, FromPath: from, ToPath: to})
+			return err
+		})
+	})
+	switch {
+	case errors.Is(err, files.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, files.ErrExists):
+		http.Error(w, "something with that name already exists", http.StatusConflict)
+	case errors.Is(err, files.ErrTooMany):
+		http.Error(w, "the folder holds more than 10,000 files: move subfolders first", http.StatusConflict)
+	case errors.Is(err, files.ErrInto), errors.Is(err, files.ErrTooLong):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case err != nil:
+		s.fail(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"path": to, "files": n})
+	}
+}
+
+// ---- task attachments (files.md ADR-F2)
+
+type attachmentJSON struct {
+	Path     string             `json:"path"`
+	Name     string             `json:"name"`
+	Size     int64              `json:"size"`
+	Missing  bool               `json:"missing,omitempty"` // removed behind the API's back
+	Attached pgtype.Timestamptz `json:"attached_at"`
+}
+
+// attachments lists a task's files with their sizes; nil without storage.
+// ponytail: one stat per attachment; batch them if tasks grow long lists.
+func (s *Server) attachments(ctx context.Context, project string, tid pgtype.UUID) ([]attachmentJSON, error) {
+	if s.Files == nil {
+		return nil, nil
+	}
+	rows, err := s.Q.ListTaskAttachments(ctx, tid)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]attachmentJSON, len(rows))
+	for i, a := range rows {
+		out[i] = attachmentJSON{Path: a.Path, Name: pathpkg.Base(a.Path), Attached: a.CreatedAt}
+		size, err := s.Files.Stat(ctx, project, a.Path)
+		switch {
+		case errors.Is(err, files.ErrNotFound):
+			out[i].Missing = true
+		case err != nil:
+			return nil, err
+		}
+		out[i].Size = size
+	}
+	return out, nil
+}
+
+// attachFile: {"path"} attaches an existing project file. 409 if attached.
+func (s *Server) attachFile(w http.ResponseWriter, r *http.Request) {
+	pid, ok := s.fileProject(w, r)
+	if !ok {
+		return
+	}
+	tid, ok := pathID(w, r, "tid")
+	if !ok {
+		return
+	}
+	var b struct {
+		Path string `json:"path"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	p, ok := cleanPath(w, b.Path)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	if _, err := s.Q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); s.boardErr(w, r, err, "") {
+		return
+	}
+	size, err := s.Files.Stat(ctx, pid.String(), p)
+	if errors.Is(err, files.ErrNotFound) {
+		http.Error(w, "no such file", http.StatusNotFound)
+		return
+	} else if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	n, err := s.recordedRows(r, pid, tid, "task.attach", map[string]any{"path": p}, func(q *store.Queries) (int64, error) {
+		return q.AttachFile(ctx, store.AttachFileParams{ProjectID: pid, TaskID: tid, Path: p})
+	})
+	switch {
+	case err != nil:
+		s.boardErr(w, r, err, "")
+	case n == 0:
+		http.Error(w, "already attached", http.StatusConflict)
+	default:
+		writeJSON(w, http.StatusCreated, attachmentJSON{Path: p, Name: pathpkg.Base(p), Size: size,
+			Attached: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}})
+	}
+}
+
+// detachFile: ?path=… detaches; the file itself stays.
+func (s *Server) detachFile(w http.ResponseWriter, r *http.Request) {
+	pid, ok := s.fileProject(w, r)
+	if !ok {
+		return
+	}
+	tid, ok := pathID(w, r, "tid")
+	if !ok {
+		return
+	}
+	p, ok := cleanPath(w, r.URL.Query().Get("path"))
+	if !ok {
+		return
+	}
+	n, err := s.recordedRows(r, pid, tid, "task.detach", map[string]any{"path": p}, func(q *store.Queries) (int64, error) {
+		return q.DetachFile(r.Context(), store.DetachFileParams{ProjectID: pid, TaskID: tid, Path: p})
+	})
+	s.writeRows(w, r, n, err)
 }
 
 // removeProjectFiles runs after a project is deleted; best effort.

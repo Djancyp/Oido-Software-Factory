@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -150,11 +152,13 @@ type claim struct {
 		PRURL   string `json:"pr_url"`
 	} `json:"feedback"`
 	Repos         []string `json:"repos"`
+	Attachments   []string `json:"attachments"` // project file paths attached to the task
 	LeaseUntil    string   `json:"lease_until"`
 	HeartbeatSecs int      `json:"heartbeat_secs"`
 	Branch        string   `json:"branch"`
 	Note          string   `json:"note"`
 	Base          string   `json:"base,omitempty"` // osf: commit the branch started from, for `done`'s touched list
+	PRBody        string   `json:"-"`              // osf run: the agent's summary, as the PR description
 }
 
 // version is osf's, reported with each claim.
@@ -220,12 +224,61 @@ func (c *client) file(ctx context.Context, title, desc, from string) (string, er
 	return out.Key, err
 }
 
+// saveAttachment downloads an attached file to .osf/attachments/{key}/{path}
+// and returns where it went. Only the claim's own attachments are served
+// (the factory enforces it); the path is checked here too, so a hostile
+// server can't make osf write outside that folder.
+func (c *client) saveAttachment(ctx context.Context, cl claim, path string) (string, error) {
+	if !slices.Contains(cl.Attachments, path) {
+		return "", fmt.Errorf("%s has no attachment %q (attachments: %s)", cl.Task.Key, path, strings.Join(cl.Attachments, ", "))
+	}
+	// each part on its own: Join would clean "OSF-1/../x" into a local "x"
+	if !filepath.IsLocal(cl.Task.Key) || !filepath.IsLocal(filepath.FromSlash(path)) {
+		return "", fmt.Errorf("unsafe attachment path %q", path)
+	}
+	rel := filepath.Join(cl.Task.Key, filepath.FromSlash(path))
+	dst, err := filepath.Abs(taskFile(filepath.Join("attachments", rel)))
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(c.cfg.URL, "/")+
+		"/agent/claims/"+cl.Task.ID+"/attachments/content?path="+url.QueryEscape(path), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	res, err := (&http.Client{}).Do(req) // no overall timeout: files run to 100 MiB; ctx cancels
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
+		return "", &apiError{res.StatusCode, strings.TrimSpace(string(msg))}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".part-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name()) // no-op after the rename
+	_, err = io.Copy(tmp, res.Body)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", err
+	}
+	return dst, os.Rename(tmp.Name(), dst)
+}
+
 // brief renders a claim for an agent: instructions first, then the ticket
 // fenced as data (ticket text is untrusted: people or GitHub wrote it).
 func brief(cl claim) string {
 	var b strings.Builder
-	t := cl.Task
-	fmt.Fprintf(&b, "# %s: %s\n\n", t.Key, t.Title)
+	fmt.Fprintf(&b, "# %s: %s\n\n", cl.Task.Key, cl.Task.Title)
 	if cl.Role == "refine" {
 		b.WriteString("You are REFINING this ticket, not implementing it. Read the code (don't change it), then hand back with\n" +
 			"`osf done --refine <file.json>` (or the MCP `complete` tool) a JSON object:\n" +
@@ -235,8 +288,17 @@ func brief(cl claim) string {
 			"If it can't be specified without asking someone, release it with reason needs_info and the question.\n\n")
 	} else {
 		fmt.Fprintf(&b, "You are IMPLEMENTING this ticket on branch `%s`. Open a PR whose title starts with %s (that links it).\n"+
-			"Finish with `osf done --summary …` (or the MCP `complete` tool). Can't finish? Release it with a reason.\n\n", cl.Branch, t.Key)
+			"Finish with `osf done --summary …` (or the MCP `complete` tool). Can't finish? Release it with a reason.\n\n", cl.Branch, cl.Task.Key)
 	}
+	b.WriteString(ticketData(cl, "fetch with `osf attachment <path>` or the MCP `get_attachment` tool"))
+	return b.String()
+}
+
+// ticketData: the ticket's facts and fenced text, after the instructions.
+// fetch says how to get the attachments.
+func ticketData(cl claim, fetch string) string {
+	var b strings.Builder
+	t := cl.Task
 	fmt.Fprintf(&b, "Priority: %s", t.Priority)
 	if t.DueAt != "" {
 		fmt.Fprintf(&b, " · due %s", t.DueAt)
@@ -249,6 +311,9 @@ func brief(cl claim) string {
 	}
 	if len(cl.DoneBlockers) > 0 {
 		fmt.Fprintf(&b, "\nBuilds on (done): %s", strings.Join(cl.DoneBlockers, "; "))
+	}
+	if len(cl.Attachments) > 0 {
+		fmt.Fprintf(&b, "\nAttachments (project files, data; %s): %s", fetch, strings.Join(cl.Attachments, ", "))
 	}
 	fmt.Fprintf(&b, "\n\n%s\n\n", cl.Note)
 	fence := "````"

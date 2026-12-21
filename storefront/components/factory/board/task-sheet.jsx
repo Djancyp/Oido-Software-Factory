@@ -27,6 +27,7 @@ import {
   undoTriage,
   updateTask,
 } from "@/app/factory/projects/[id]/board/actions";
+import { TaskAttachments } from "@/components/factory/files/task-attachments";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -360,6 +361,17 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
           disabled={pending || archived}
           onCreate={(repoId) => run(() => createIssue(projectId, task.id, repoId))}
         />
+
+        {task.attachments && (
+          <TaskAttachments
+            projectId={projectId}
+            taskId={task.id}
+            taskKey={key}
+            attachments={task.attachments}
+            disabled={pending}
+            run={run}
+          />
+        )}
 
         <Field>
           <FieldLabel htmlFor="task-description">Description</FieldLabel>

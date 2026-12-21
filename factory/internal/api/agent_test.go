@@ -322,7 +322,7 @@ func TestAgentFlow(t *testing.T) {
 		claimResp
 		Role, Refinement string
 	}
-	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "code claim", &cc)
+	must(ag(tok2.Token, "POST", "/agent/claim?role=any", ""), 200, "any claim: the urgent code task", &cc)
 	if cc.Task.ID != vague.ID || cc.Role != "code" || !strings.HasPrefix(cc.Refinement, "Spec: cache") {
 		t.Fatalf("code claim: %+v", cc)
 	}

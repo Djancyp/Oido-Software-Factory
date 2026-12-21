@@ -120,6 +120,9 @@ osf done --summary …      # push, open the PR, complete the claim
 osf release --reason …    # hand it back
 ```
 
+`osf run` works the board unattended: both roles by rank, a worktree and headless `claude -p` per
+ticket, several at once (agent-runner.md).
+
 The same commands are exposed as an MCP server (`osf mcp`), so Claude Code can claim, heartbeat and
 complete by itself and the developer only starts it. The developer's own git credentials push the
 branch and open the PR. The factory never holds them.

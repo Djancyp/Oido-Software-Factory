@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -134,3 +135,186 @@ func TestFilesFlow(t *testing.T) {
 type zeros struct{}
 
 func (zeros) Read(b []byte) (int, error) { clear(b); return len(b), nil }
+
+// Phase 2: move, recursive delete, previews, attachments, agent download.
+// Same env as TestFilesFlow.
+func TestFilesPhase2(t *testing.T) {
+	dbURL, endpoint := os.Getenv("DATABASE_URL"), os.Getenv("S3_ENDPOINT")
+	if dbURL == "" || endpoint == "" {
+		t.Skip("DATABASE_URL or S3_ENDPOINT not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	fs, err := files.New(ctx, endpoint, os.Getenv("S3_ACCESS_KEY"), os.Getenv("S3_SECRET_KEY"), "oido-files-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owner, stranger string
+	for _, u := range []*string{&owner, &stranger} {
+		if err := pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(u); err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", *u)
+	}
+	srv := &Server{Q: store.New(pool), DB: pool, Files: fs}
+	h, agentAPI := srv.Routes(), srv.AgentRoutes()
+	do := func(user, method, path, body string, hdr ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-User-Id", user)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		for i := 0; i+1 < len(hdr); i += 2 {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	ag := func(token, path string, body ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, strings.NewReader(strings.Join(body, "")))
+		if !strings.Contains(path, "/content") {
+			req.Method = "POST"
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		agentAPI.ServeHTTP(rec, req)
+		return rec
+	}
+	expect := func(rec *httptest.ResponseRecorder, code int, what string, out ...any) *httptest.ResponseRecorder {
+		t.Helper()
+		if rec.Code != code {
+			t.Fatalf("%s: got %d %s, want %d", what, rec.Code, rec.Body, code)
+		}
+		if len(out) > 0 {
+			if err := json.Unmarshal(rec.Body.Bytes(), out[0]); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		return rec
+	}
+	type taskAtts struct {
+		Attachments []struct {
+			Path    string
+			Size    int64
+			Missing bool
+		}
+	}
+	var p struct{ ID string }
+	expect(do(owner, "POST", "/projects", `{"name":"Files2"}`), 201, "project", &p)
+	defer pool.Exec(ctx, "DELETE FROM projects WHERE id = $1", p.ID)
+	base := "/projects/" + p.ID
+	attPaths := func(what string) string {
+		t.Helper()
+		var tk taskAtts
+		expect(do(owner, "GET", base+"/tasks/1", ""), 200, what, &tk)
+		var ps []string
+		for _, a := range tk.Attachments {
+			ps = append(ps, fmt.Sprintf("%s:%d:%v", a.Path, a.Size, a.Missing))
+		}
+		return strings.Join(ps, ",")
+	}
+
+	var ready struct{ ID string }
+	expect(do(owner, "POST", base+"/statuses", `{"name":"Ready","category":"todo"}`), 201, "ready col", &ready)
+	expect(do(owner, "PATCH", base+"/statuses/"+ready.ID, `{"agent_role":"code"}`), 200, "flag ready")
+	var tk struct{ ID string }
+	expect(do(owner, "POST", base+"/tasks", `{"title":"t","status_id":"`+ready.ID+`","priority":"normal"}`), 201, "task", &tk)
+	expect(do(owner, "PATCH", base+"/tasks/"+tk.ID, `{"actionable":true}`), 200, "actionable")
+	att := base + "/tasks/" + tk.ID + "/attachments"
+
+	expect(do(owner, "PUT", base+"/files?path=docs/a.txt", "hello"), 201, "upload a")
+	expect(do(owner, "PUT", base+"/files?path=docs/sub/b%25_.png", "png!"), 201, "upload b") // % and _ in a name
+	expect(do(owner, "PUT", base+"/files?path=img.svg", "<svg/>"), 201, "upload svg")
+
+	// previews: allow-listed by extension; everything else stays a download
+	pv := expect(do(owner, "GET", base+"/files/content?path=docs/a.txt&inline=1", ""), 200, "inline text")
+	if pv.Header().Get("Content-Type") != "text/plain; charset=utf-8" || !strings.HasPrefix(pv.Header().Get("Content-Disposition"), "inline") ||
+		pv.Header().Get("Content-Security-Policy") != "sandbox" || pv.Body.String() != "hello" {
+		t.Fatalf("inline text: %v %q", pv.Header(), pv.Body)
+	}
+	sv := expect(do(owner, "GET", base+"/files/content?path=img.svg&inline=1", ""), 200, "inline svg")
+	if sv.Header().Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(sv.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("svg must not render: %v", sv.Header())
+	}
+	rg := expect(do(owner, "GET", base+"/files/content?path=docs/a.txt", "", "Range", "bytes=1-2"), 206, "range")
+	if rg.Body.String() != "el" {
+		t.Fatalf("range body %q", rg.Body)
+	}
+
+	// attachments
+	expect(do(owner, "POST", att, `{"path":"docs/a.txt"}`), 201, "attach a")
+	expect(do(owner, "POST", att, `{"path":"docs/a.txt"}`), 409, "attach a again")
+	expect(do(owner, "POST", att, `{"path":"docs/sub/b%_.png"}`), 201, "attach b")
+	expect(do(owner, "POST", att, `{"path":"nope.txt"}`), 404, "attach missing file")
+	expect(do(stranger, "POST", att, `{"path":"docs/a.txt"}`), 404, "stranger attaches")
+	expect(do(stranger, "DELETE", att+"?path=docs/a.txt", ""), 404, "stranger detaches")
+	if got := attPaths("task"); got != "docs/a.txt:5:false,docs/sub/b%_.png:4:false" {
+		t.Fatalf("attachments: %s", got)
+	}
+
+	var st struct {
+		Files, Attached int
+	}
+	expect(do(owner, "GET", base+"/files/stat?path=docs", ""), 200, "stat", &st)
+	if st.Files != 2 || st.Attached != 2 {
+		t.Fatalf("stat: %+v", st)
+	}
+
+	// move: a folder, then a file; attachments follow
+	expect(do(owner, "POST", base+"/files/move", `{"from":"docs","to":"docs/inner"}`), 400, "into itself")
+	expect(do(owner, "POST", base+"/files/move", `{"from":"docs","to":"img.svg"}`), 409, "onto a file")
+	expect(do(owner, "POST", base+"/files/move", `{"from":"ghost","to":"x"}`), 404, "missing source")
+	expect(do(owner, "POST", base+"/files/move", `{"from":"docs","to":"../x"}`), 400, "bad target")
+	expect(do(stranger, "POST", base+"/files/move", `{"from":"docs","to":"x"}`), 404, "stranger moves")
+	expect(do(owner, "POST", base+"/files/move", `{"from":"docs","to":"archive"}`), 200, "move folder")
+	expect(do(owner, "POST", base+"/files/move", `{"from":"archive/a.txt","to":"archive/renamed.txt"}`), 200, "rename file")
+	if got := attPaths("after move"); got != "archive/renamed.txt:5:false,archive/sub/b%_.png:4:false" {
+		t.Fatalf("attachments after move: %s", got)
+	}
+	var top struct{ Folders, Files []files.Entry }
+	expect(do(owner, "GET", base+"/files", ""), 200, "list", &top)
+	if len(top.Folders) != 1 || top.Folders[0].Path != "archive" || len(top.Files) != 1 {
+		t.Fatalf("after move: %+v", top)
+	}
+
+	// agent: claim lists attachments; download only those, only while claimed
+	var tok, tok2 struct{ Token string }
+	expect(do(owner, "POST", base+"/agent-tokens", `{"name":"a1"}`), 201, "token", &tok)
+	expect(do(owner, "POST", base+"/agent-tokens", `{"name":"a2"}`), 201, "token 2", &tok2)
+	var claim struct{ Attachments []string }
+	expect(ag(tok.Token, "/agent/claim"), 200, "claim", &claim)
+	if strings.Join(claim.Attachments, ",") != "archive/renamed.txt,archive/sub/b%_.png" {
+		t.Fatalf("claim attachments: %v", claim.Attachments)
+	}
+	ac := "/agent/claims/" + tk.ID + "/attachments/content?path="
+	if b := expect(ag(tok.Token, ac+"archive/renamed.txt"), 200, "agent download").Body.String(); b != "hello" {
+		t.Fatalf("agent download %q", b)
+	}
+	expect(ag(tok.Token, ac+"img.svg"), 404, "agent: not attached")
+	expect(ag(tok2.Token, ac+"archive/renamed.txt"), 404, "agent: no claim")
+	expect(ag(tok.Token, "/agent/claims/"+tk.ID+"/release", `{"reason":"failed","note":"test"}`), 204, "release")
+	expect(ag(tok.Token, ac+"archive/renamed.txt"), 404, "agent: released")
+
+	// recursive delete takes the attachments along; detach
+	expect(do(owner, "DELETE", base+"/files?path=archive", ""), 409, "not recursive")
+	expect(do(owner, "DELETE", base+"/files?path=archive&recursive=1", ""), 204, "recursive")
+	expect(do(owner, "DELETE", base+"/files?path=archive&recursive=1", ""), 404, "recursive again")
+	if got := attPaths("after delete"); got != "" {
+		t.Fatalf("attachments after delete: %s", got)
+	}
+	expect(do(owner, "POST", att, `{"path":"img.svg"}`), 201, "attach svg")
+	expect(do(owner, "DELETE", att+"?path=img.svg", ""), 204, "detach")
+	expect(do(owner, "DELETE", att+"?path=img.svg", ""), 404, "detach again")
+	if ok, _ := fs.FileExists(ctx, p.ID, "img.svg"); !ok {
+		t.Fatal("detach removed the file")
+	}
+
+	var actions string
+	pool.QueryRow(ctx, "SELECT string_agg(action, ',' ORDER BY id) FROM audit_events WHERE project_id = $1 AND action ~ '^(file|folder|task\\.(at|de)tach)'", p.ID).Scan(&actions)
+	if actions != "file.upload,file.upload,file.upload,task.attach,task.attach,file.move,file.move,folder.delete,task.attach,task.detach" {
+		t.Fatalf("audit: %q", actions)
+	}
+}

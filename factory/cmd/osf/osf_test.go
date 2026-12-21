@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -191,16 +192,16 @@ func TestChangedFiles(t *testing.T) {
 	if err := checkout(ctx, "osf-1-x"); err != nil {
 		t.Fatal(err)
 	}
-	base := mergeBase(ctx)
+	base := mergeBase(ctx, "")
 	os.MkdirAll("src", 0o755)
 	os.WriteFile("src/b.js", []byte("2"), 0o644)
 	os.WriteFile("a.js", []byte("3"), 0o644)
 	git(ctx, "add", ".")
 	git(ctx, "commit", "-qm", "work")
-	if got := strings.Join(changedFiles(ctx, base), ","); got != "a.js,src/b.js" {
+	if got := strings.Join(changedFiles(ctx, "", base), ","); got != "a.js,src/b.js" {
 		t.Fatalf("changed: %q", got)
 	}
-	if changedFiles(ctx, "") != nil {
+	if changedFiles(ctx, "", "") != nil {
 		t.Fatal("no base → nil")
 	}
 }
@@ -281,5 +282,40 @@ func TestDeviceLogin(t *testing.T) {
 	s := &mcpServer{ctx: ctx, notReady: errors.New("not logged in")}
 	if _, err := s.call("claim_next", nil); err == nil || !strings.Contains(err.Error(), "osf login") {
 		t.Fatalf("mcp not logged in: %v", err)
+	}
+}
+
+// saveAttachment: only the claim's attachments, never outside .osf/attachments.
+func TestSaveAttachment(t *testing.T) {
+	t.Chdir(t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer osf_x" || r.URL.Path != "/agent/claims/T1/attachments/content" {
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, "data:"+r.URL.Query().Get("path"))
+	}))
+	defer srv.Close()
+	c := newClient(config{URL: srv.URL, Token: "osf_x"})
+	var cl claim
+	cl.Task.ID, cl.Task.Key = "T1", "OSF-1"
+	cl.Attachments = []string{"specs/a b.md", "../evil", "gone.txt"}
+
+	dst, err := c.saveAttachment(context.Background(), cl, "specs/a b.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "data:specs/a b.md" || !strings.HasSuffix(dst, ".osf/attachments/OSF-1/specs/a b.md") {
+		t.Fatalf("saved %s: %q", dst, b)
+	}
+	if _, err := c.saveAttachment(context.Background(), cl, "other.txt"); err == nil {
+		t.Fatal("not attached: want error")
+	}
+	if _, err := c.saveAttachment(context.Background(), cl, "../evil"); err == nil || !strings.Contains(err.Error(), "unsafe") {
+		t.Fatalf("escape: %v", err)
+	}
+	cl.Task.ID = "T2" // server 404s
+	if _, err := c.saveAttachment(context.Background(), cl, "gone.txt"); !isStatus(err, 404) {
+		t.Fatalf("404: %v", err)
 	}
 }

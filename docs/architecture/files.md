@@ -1,8 +1,8 @@
 # Project Files — Design
 
-Status: **Built** (2026-12-20, OSF-5). Builds on OSF-4 (RustFS in the dev stack).
+Status: **Built** (2026-12-20, OSF-5); phase 2 **Built** (2026-12-21). Builds on OSF-4 (RustFS in the dev stack).
 
-Each project has a file area that every member can use: browse, create folders, upload, download and delete.
+Each project has a file area that every member can use: browse, create folders, upload, download, preview, rename/move and delete, and attach files to tasks.
 
 ## Storage layout
 
@@ -45,6 +45,101 @@ No storage configured (`S3_ENDPOINT` unset) → 503, and the page says so.
   - a fixed 100 MiB per-file cap and no quota
   - check-then-put for name conflicts, so two simultaneous uploads of one new name both succeed and the last one stays
 
+## Phase 2 — rename/move, recursive delete, previews, task attachments
+
+Status: **Built** (2026-12-21).
+
+### Requirements
+
+Functional:
+- **Rename / move** a file or a folder (with everything in it) to a new path in the same project. 409 if the target exists. A folder can't move into itself.
+- **Recursive delete**: delete a folder and everything under it. The UI shows how many files will go and how many are attached to tasks, and asks for confirmation.
+- **Previews**: images, video, audio, PDF and plain text open in a dialog on the Files page and in the task sheet. Everything else stays download-only.
+- **Task attachments**: a task lists project files. In the task sheet you can attach an existing file (picker), upload and attach (stored under `tasks/{KEY}-{n}/`), detach, preview and download. A coding agent's claim lists the attachments and can download them.
+
+Non-functional:
+- No new service or infra. Same proxy and auth path as phase 1.
+- Security: previews must not open a stored-XSS hole (see ADR-F3). Agents read only the attachments of a task they hold a claim on.
+- No data loss on partial failure. A failed move may leave duplicate objects, never missing ones.
+- Moves and recursive deletes are capped at 10 000 objects per request (`ponytail:`), so one request stays bounded.
+
+```mermaid
+graph TD
+    B["Browser: Files page / task sheet"] -- "server actions: move, delete, attach" --> SF["Storefront"]
+    B -- "PUT upload, GET content?inline=1 (Traefik session)" --> F["factory"]
+    SF --> F
+    A["osf agent (token)"] -- "GET /agent/claims/{tid}/attachments/content?path=" --> F
+    F --> S3[("RustFS<br/>projects/{id}/…")]
+    F --> PG[("Postgres<br/>task_attachments, audit")]
+```
+
+### API additions
+
+| Route | Does |
+|---|---|
+| `POST /projects/{id}/files/move` `{from, to}` | Moves a file or folder; attachment paths follow. 409 if `to` exists, 400 for a move into itself, 409 over 10 000 objects |
+| `DELETE /projects/{id}/files?path=…&recursive=1` | Deletes the folder and everything under it, and drops attachments under it |
+| `GET /projects/{id}/files/stat?path=…` | `{files, attached, too_many}`: what a delete would take, for its confirmation |
+| `GET /projects/{id}/files/content?path=…&inline=1` | Inline with an allow-listed type when the extension is previewable (ADR-F3), else attachment as before. Range requests work for both (`http.ServeContent`) |
+| task GET gains `attachments: [{path, name, size, missing, attached_at}]` | `[]` when there are none, `null` without file storage |
+| `POST /projects/{id}/tasks/{tid}/attachments` `{path}` | Attaches an existing file. 404 if the file doesn't exist, 409 if it is already attached |
+| `DELETE /projects/{id}/tasks/{tid}/attachments?path=…` | Detaches the file. The file itself stays |
+| agent: claim JSON gains `attachments: [path]` | Lists the claimed task's attachments |
+| agent: `GET /agent/claims/{tid}/attachments/content?path=…` | Downloads an attachment. Only while the token holds the claim, and only paths attached to that task |
+
+`task_attachments (project_id, task_id, path, created_at, PRIMARY KEY (task_id, path))`, with FK `(project_id, task_id) → tasks ON DELETE CASCADE` and an index on `(project_id, path)`. Prefix matches use `starts_with`, not `LIKE`: paths may hold `%` and `_`.
+
+### ADR-F1: Move = copy, commit, then delete the sources
+
+- **Context.** S3 has no rename. A folder is N keys, and attachments point at paths in Postgres. Neither S3 nor the DB can join one transaction.
+- **Decision.**
+  1. List the source keys (cap 10 000) and check that the target prefix is empty.
+  2. `CopyObject` each key to the target. Server-side, so the bytes don't pass through the factory.
+  3. In one transaction, record `file.move`, drop stale attachment rows at the target, and rewrite `task_attachments.path` at `from` or under `from/`.
+  4. After the commit, `RemoveObjects` the sources.
+  - If step 2 or 3 fails, the copies are deleted (best effort). If step 4 fails, the error is logged and the duplicates stay.
+- **Alternatives.**
+  - *A DB file index with immutable object keys* (path only in Postgres): rename becomes an `UPDATE` and is atomic. But it re-platforms phase 1 (migrate every object, and the DB becomes the listing source). Too much for this need. Revisit it with versioning or search.
+  - *Delete before commit*: a DB failure would lose data. Rejected.
+- **Consequences.** A crash between commit and cleanup leaves duplicate files at the old path. They are visible, so a user can delete them, and nothing is lost. An upload into a folder that is moving at that moment can land at the old path. That is acceptable and documented.
+
+### ADR-F2: Attachments reference paths, not copies
+
+- **Decision.** An attachment is a row `(task, path)`. Moves rewrite it (F1) and deletes drop it in the same transaction as the audit record. If a file is removed outside the API (for example in the RustFS console), the row stays and the UI shows *missing*.
+- **Alternatives.** *Copy the file into a task-owned area*: no coupling, but storage doubles and edits don't follow. *An FK to a file table*: needs F1's rejected index.
+- **Consequences.** Deleting an attached file needs a warning, which the stat route gives. A file attached to several tasks has one copy.
+
+### ADR-F3: Previews by an extension allow-list, never by the stored Content-Type
+
+- **Context.** Files are served from the app's own origin. The uploader chooses the Content-Type, so trusting it is stored XSS.
+- **Decision.** With `inline=1`, the factory maps the **extension** through a fixed table:
+  - images: `png jpg jpeg gif webp avif`
+  - video: `mp4 webm`
+  - audio: `mp3 ogg wav`
+  - PDF: `pdf`
+  - text: `txt md log csv json yaml yml toml go js ts py rs sql sh` → `text/plain; charset=utf-8`
+
+  It sends `inline` with that type, plus `nosniff` and `CSP: sandbox`. Anything else, including SVG and HTML, falls back to the phase-1 attachment response. The UI renders images and media with `<img>`/`<video>`/`<audio>` and text by fetching the first 1 MiB into a `<pre>`. PDF opens in a new tab.
+- **Alternatives.**
+  - *A separate preview origin* (`files.` subdomain): the strongest isolation, but it needs a new route, cookies and DNS.
+  - *Server-side thumbnails*: needs an image pipeline. Neither is needed yet.
+- **Verified.** Chrome's PDF viewer renders under `CSP: sandbox` (2026-12-21). If a browser refuses it, PDF falls back to download; the sandbox is never dropped. The UI keeps a copy of the extension table (`file-preview.jsx`) to decide what to offer: change both together.
+
+### ADR-F4: Agents read attachments through their claim
+
+- **Decision.** The download route is on the agent port and is keyed by claim. The token must hold a live claim on `{tid}`, and the path must be in that task's `task_attachments`. The brief lists the attachments. `osf attachment <path>` and the MCP tool `get_attachment` save one to `.osf/attachments/{KEY}/{path}`, and refuse paths that would leave that folder.
+- **Alternative.** *Full project file read for any token*: simpler, but it widens a stolen token's blast radius from one task to the whole project's files.
+
+### Risks
+
+| Risk | Mitigation |
+|---|---|
+| Partial move leaves duplicates | Sources are deleted only after the commit. Logged. Visible to the user |
+| A large folder move ties up a request | 10 000-object cap. Server-side copy |
+| Preview XSS | Extension allow-list, never the stored type. Sandbox CSP and nosniff kept |
+| Concurrent move and upload | Documented: the upload lands at the old path |
+| Agent exfiltration | Claim-scoped, attachment-only route |
+
 ## Not built
 
-Rename/move, recursive folder delete, previews, quotas, versioning, search, task attachments.
+Quotas, versioning, search, thumbnails, drag-and-drop move.

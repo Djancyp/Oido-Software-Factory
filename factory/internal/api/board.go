@@ -509,10 +509,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 
 type taskJSON struct {
 	store.Task
-	TagIDs     []pgtype.UUID                  `json:"tag_ids"`
-	GitHub     *linkJSON                      `json:"github,omitempty"`       // only in GET responses
-	BlockerIDs []pgtype.UUID                  `json:"blocker_ids,omitempty"`  // only in GET responses
-	Agent      []store.ListTaskAgentEventsRow `json:"agent_events,omitempty"` // only in GET responses, newest first
+	TagIDs      []pgtype.UUID                  `json:"tag_ids"`
+	GitHub      *linkJSON                      `json:"github,omitempty"`       // only in GET responses
+	BlockerIDs  []pgtype.UUID                  `json:"blocker_ids,omitempty"`  // only in GET responses
+	Agent       []store.ListTaskAgentEventsRow `json:"agent_events,omitempty"` // only in GET responses, newest first
+	Attachments []attachmentJSON               `json:"attachments"`            // GET responses: [] none, null = no file storage
 }
 
 // getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
@@ -549,7 +550,11 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events})
+	att, err := s.attachments(ctx, pid.String(), t.ID)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att})
 }
 
 // updateTask: partial; absent fields kept, null clears.
