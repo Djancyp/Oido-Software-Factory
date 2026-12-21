@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { afterIdOf, extendSelection, isOverdue, pruneSelection, reduce, toggleSelection, toView, unpredicted, type Board, type Status } from "./model.ts";
+import { afterIdOf, extendSelection, isOverdue, pruneSelection, reduce, subtaskProgress, toggleSelection, toView, unpredicted, type Board, type Status } from "./model.ts";
 
 test("selection: ids that left the screen are pruned, order kept", () => {
   const sel = ["c", "a", "b"];
@@ -68,6 +68,13 @@ test("statuses: add, move, rename, delete only when empty", () => {
   v = reduce(v, { type: "deleteStatus", statusId: "rev" });
   assert.deepEqual(v.statuses.map((s) => s.id), ["todo", "done"]);
   assert.equal(v.columns.rev, undefined);
+});
+
+test("subtaskProgress: done/total label, clamped, zero-safe", () => {
+  assert.deepEqual(subtaskProgress({ subtask_total: 3, subtask_done: 1 }), { done: 1, total: 3, label: "1/3" });
+  assert.deepEqual(subtaskProgress({ subtask_total: 0, subtask_done: 0 }), { done: 0, total: 0, label: "0/0" });
+  assert.deepEqual(subtaskProgress({ subtask_total: 2, subtask_done: 5 }), { done: 2, total: 2, label: "2/2" });
+  assert.deepEqual(subtaskProgress({}), { done: 0, total: 0, label: "0/0" });
 });
 
 test("afterIdOf and isOverdue", () => {

@@ -2,7 +2,7 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, ListChecksIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
+import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, CheckIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, ListChecksIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarGroup, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -25,7 +25,7 @@ import { cn } from "cn";
 import type { ComponentProps } from "react";
 import type { Member } from "@/lib/types";
 
-import { PRIORITY, holdText, isOverdue, type ChecklistCount, type Claim, type IssueLink, type PullRequest, type Ready, type Status, type Tag, type Task } from "./model";
+import { PRIORITY, holdText, isOverdue, subtaskProgress, type ChecklistCount, type Claim, type IssueLink, type PullRequest, type Ready, type Status, type Tag, type Task } from "./model";
 
 export const fmtDate =(d: string) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
@@ -147,6 +147,7 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
   const taskTags = (task.tag_ids ?? []).map((id) => tags[id]).filter(Boolean);
+  const subtasks = subtaskProgress(task);
 
   return (
     <div
@@ -239,6 +240,15 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <TaskKey projectKey={projectKey} number={task.number} />
         <Assignees ids={task.assignee_ids} members={members} />
+        {subtasks.total > 0 && (
+          <span className="inline-flex items-center gap-1" title={`${subtasks.done} of ${subtasks.total} subtasks done`}>
+            <CheckIcon className="size-3" aria-hidden />
+            <span>
+              {subtasks.label}
+              <span className="sr-only"> subtasks done</span>
+            </span>
+          </span>
+        )}
         {github && <IssueRef github={github} />}
         {(suggestions ?? 0) > 0 && (
           <span className="inline-flex items-center gap-1 text-primary">

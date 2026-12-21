@@ -42,7 +42,20 @@ export type Task = {
   updated_at: string;
   tag_ids: string[];
   assignee_ids: string[]; // member user ids
+  parent_id: string | null;
+  subtask_total: number;
+  subtask_done: number;
 };
+
+export type Subtask = {
+  id: string;
+  number: number;
+  title: string;
+  status_id: string;
+  completed_at: string | null;
+};
+
+export type ParentRef = { number: number; title: string };
 
 export type IssueLink = { repo: string; number: number; url: string; push_error?: string };
 export type Dependency = { task_id: string; blocker_id: string };
@@ -224,6 +237,13 @@ export function isOverdue(task: Pick<Task, "due_at"> & Partial<Pick<Task, "compl
   return Boolean(task.due_at) && !task.completed_at && task.due_at! < today;
 }
 
+// done/total for the card chip and the task sheet; clamped to sane bounds.
+export function subtaskProgress(task: { subtask_total?: number | null; subtask_done?: number | null }) {
+  const total = Math.max(0, task.subtask_total ?? 0);
+  const done = Math.min(total, Math.max(0, task.subtask_done ?? 0));
+  return { done, total, label: `${done}/${total}` };
+}
+
 // ---- filters (state lives in the URL: q, priority, tag, assignee, due; archived is server-side)
 
 export const DUE_FILTERS: Record<string, string> = { overdue: "Overdue", week: "Due in 7 days", none: "No due date" };
@@ -395,6 +415,8 @@ export type TaskDetail = Task & {
   comments?: Comment[]; // absent = none
   watcher_ids?: string[];
   triage: TaskTriage | null;
+  subtasks?: Subtask[];
+  parent?: ParentRef | null;
 };
 
 export function unpredicted(touches: string[] | null | undefined, events: Pick<AgentEvent, "kind" | "detail">[] | null | undefined) {

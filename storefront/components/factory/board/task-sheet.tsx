@@ -15,6 +15,7 @@ import {
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
+import Link from "next/link";
 import { useState, useTransition } from "react";
 
 import {
@@ -22,6 +23,7 @@ import {
   approveTask,
   createIssue,
   createTagOnTask,
+  createTask,
   deleteTask,
   setBlocker,
   setTaskAssignee,
@@ -61,6 +63,7 @@ import { markdown } from "./markdown";
 import {
   PRIORITY,
   holdText,
+  subtaskProgress,
   unpredicted,
   type AgentEvent,
   type DepInfo,
@@ -69,6 +72,7 @@ import {
   type PullRequest,
   type Ready,
   type Status,
+  type Subtask,
   type SyncedRepo,
   type Tag,
   type Task,
@@ -91,6 +95,7 @@ type SheetProps = {
   queue?: Ready;
   prs?: PullRequest[];
   allTasks: Task[];
+  taskHref: (number: number) => string;
   onMove: (statusId: string) => void;
   onClose: () => void;
 };
@@ -100,7 +105,7 @@ export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6"
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
-export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
+export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="right" className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
@@ -126,6 +131,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, m
               queue={queue}
               prs={prs}
               allTasks={allTasks}
+              taskHref={taskHref}
               onMove={onMove}
               onClose={onClose}
             />
@@ -136,7 +142,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, m
   );
 }
 
-function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }: SheetProps & { task: TaskDetail }) {
+function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, onMove, onClose }: SheetProps & { task: TaskDetail }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const run = (fn: () => Promise<Result | undefined>) =>
@@ -156,6 +162,12 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
   const watching = (task.watcher_ids ?? []).includes(me);
   const archived = Boolean(task.archived_at);
   const gh = task.github;
+  const subtasks = task.subtasks ?? [];
+  const progress = subtaskProgress({
+    subtask_total: task.subtask_total ?? subtasks.length,
+    subtask_done: task.subtask_done ?? subtasks.filter((s) => s.completed_at).length,
+  });
+  const statusName = (sid: string) => statuses.find((s) => s.id === sid)?.name ?? "…";
 
   return (
     <>
@@ -281,6 +293,18 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
             />
           </div>
         </Field>
+
+        <SubtasksSection
+          task={task}
+          projectKey={projectKey}
+          subtasks={subtasks}
+          progress={progress}
+          statusName={statusName}
+          taskHref={taskHref}
+          disabled={pending}
+          onAdd={(title) => run(() => createTask(projectId, task.status_id, title, task.id))}
+          onClearParent={() => run(() => updateTask(projectId, task.id, { parent_id: null }))}
+        />
 
         <Field>
           <FieldLabel id="task-assignees-label">Assignees</FieldLabel>
@@ -662,6 +686,116 @@ function TagPicker({
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+// One level of subtasks. A parent lists its subtasks and can add one (title
+// only, in the parent's status); a subtask links back to its parent and has
+// no add control.
+function SubtasksSection({
+  task,
+  projectKey,
+  subtasks,
+  progress,
+  statusName,
+  taskHref,
+  disabled,
+  onAdd,
+  onClearParent,
+}: {
+  task: TaskDetail;
+  projectKey: string;
+  subtasks: Subtask[];
+  progress: { done: number; total: number; label: string };
+  statusName: (statusId: string) => string;
+  taskHref: (number: number) => string;
+  disabled: boolean;
+  onAdd: (title: string) => void;
+  onClearParent: () => void;
+}) {
+  const [title, setTitle] = useState("");
+  const submit = () => {
+    const v = title.trim();
+    if (!v) return;
+    onAdd(v);
+    setTitle("");
+  };
+
+  if (task.parent_id) {
+    return (
+      <Field>
+        <FieldLabel>Parent task</FieldLabel>
+        <div className="flex items-center gap-2 text-sm">
+          {task.parent ? (
+            <Link
+              href={taskHref(task.parent.number)}
+              className="min-w-0 flex-1 truncate text-primary underline-offset-4 hover:underline"
+            >
+              {projectKey}-{task.parent.number} {task.parent.title}
+            </Link>
+          ) : (
+            <span className="min-w-0 flex-1 text-muted-foreground">Parent task</span>
+          )}
+          <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label="Remove parent task" onClick={onClearParent}>
+            <XIcon />
+          </Button>
+        </div>
+        <FieldDescription>This is a subtask. Subtasks are one level deep.</FieldDescription>
+      </Field>
+    );
+  }
+
+  return (
+    <Field>
+      <FieldLabel id="task-subtasks-label">Subtasks</FieldLabel>
+      <div role="group" aria-labelledby="task-subtasks-label" className="flex flex-col gap-2 text-sm">
+        {subtasks.length > 0 ? (
+          <>
+            <p className="text-muted-foreground" role="status">
+              {progress.label} done
+            </p>
+            <ul className="flex flex-col gap-1" aria-label="Subtasks">
+              {subtasks.map((s) => (
+                <li key={s.id} className="flex items-center gap-2">
+                  <Link
+                    href={taskHref(s.number)}
+                    className={cn(
+                      "min-w-0 flex-1 truncate text-primary underline-offset-4 hover:underline",
+                      s.completed_at && "text-muted-foreground line-through",
+                    )}
+                  >
+                    {projectKey}-{s.number} {s.title}
+                  </Link>
+                  <span className="shrink-0 text-xs text-muted-foreground">{statusName(s.status_id)}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p className="text-muted-foreground">No subtasks yet.</p>
+        )}
+        <div className="flex items-center gap-2">
+          <Input
+            aria-label="Add subtask"
+            placeholder="Add subtask, Enter to add"
+            maxLength={500}
+            value={title}
+            disabled={disabled}
+            onChange={(e) => setTitle(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <Button size="sm" variant="outline" disabled={disabled || !title.trim()} onClick={submit}>
+            <PlusIcon data-icon="inline-start" />
+            Add
+          </Button>
+        </div>
+      </div>
+    </Field>
   );
 }
 

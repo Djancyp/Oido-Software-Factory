@@ -214,7 +214,8 @@ export function Board({
     const qs = next.toString();
     return qs ? `${pathname}?${qs}` : pathname;
   };
-  const openTaskKey = (t: Pick<Task, "number">) => router.push(withParams({ task: `${view.project.key}-${t.number}` }), { scroll: false });
+  const taskHref = (number: number) => withParams({ task: `${view.project.key}-${number}` });
+  const openTaskKey = (t: Pick<Task, "number">) => router.push(taskHref(t.number), { scroll: false });
   const closeTask = () => router.push(withParams({ task: null }), { scroll: false });
   const setFilter = (patch: FilterPatch) => window.history.replaceState(null, "", withParams(patch));
   const setListView = (on: boolean) => window.history.replaceState(null, "", withParams({ view: on ? "list" : null }));
@@ -575,6 +576,7 @@ export function Board({
         queue={openId ? board.ready?.[openId] : undefined}
         prs={openId ? board.prs?.[openId] : undefined}
         allTasks={board.tasks}
+        taskHref={taskHref}
         onMove={(sid: string) => openId && moveToEnd(openId, sid)}
         onClose={closeTask}
       />
