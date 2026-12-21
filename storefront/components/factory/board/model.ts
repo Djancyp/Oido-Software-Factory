@@ -349,6 +349,9 @@ export type AgentEvent = {
   } | null;
 };
 
+// GET /projects/{id}/tasks/{tid} .comments, oldest first. body is markdown.
+export type Comment = { id: string; author_kind: "user" | "agent"; author_name: string; body: string; created_at: string };
+
 // One triage decision (factory internal/triage Action). p = Jev's probability.
 // ?task=KEY on the board: the task, "not found", or nothing open.
 export type OpenTask = TaskDetail | { notFound: string } | null;
@@ -378,6 +381,7 @@ export type TaskDetail = Task & {
   agent_events?: AgentEvent[];
   attachments: Attachment[] | null; // null = no file storage
   checklist?: ChecklistItem[];
+  comments?: Comment[]; // absent = none
   triage: TaskTriage | null;
 };
 

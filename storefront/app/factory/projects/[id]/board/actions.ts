@@ -181,6 +181,10 @@ export async function createIssue(projectId: Id, taskId: Id, repoId: Id) {
   return { error: detail ? cap(detail) : "Couldn't create the issue." };
 }
 
+export async function addComment(projectId: Id, taskId: Id, body: string) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/comments`, "POST", { body: String(body) });
+}
+
 // ---- triage (docs/architecture/triage.md)
 
 // The key goes to the factory once, is checked with TypeSafe and stored

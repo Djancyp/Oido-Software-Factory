@@ -50,6 +50,7 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /projects/{id}/tasks/{tid}/approve", requireUser(s.approveTask))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.addBlocker))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.removeBlocker))
+	mux.Handle("POST /projects/{id}/tasks/{tid}/comments", requireUser(s.createComment))
 	mux.Handle("GET /projects/{id}/ready", requireUser(s.getReady))
 
 	mux.Handle("POST /projects/{id}/tasks/{tid}/checklist", requireUser(s.addChecklistItem))
@@ -530,6 +531,7 @@ type taskJSON struct {
 	Agent       []store.ListTaskAgentEventsRow `json:"agent_events,omitempty"` // only in GET responses, newest first
 	Attachments []attachmentJSON               `json:"attachments"`            // GET responses: [] none, null = no file storage
 	Checklist   []store.ChecklistItem          `json:"checklist,omitzero"`     // only in GET responses, in order; [] none
+	Comments    []store.ListTaskCommentsRow    `json:"comments,omitempty"`     // only in GET responses, oldest first
 }
 
 // getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
@@ -574,7 +576,11 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist)})
+	discussion, err := comments(ctx, s.Q, t.ID, sheetComments)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist), discussion})
 }
 
 // updateTask: partial; absent fields kept, null clears.

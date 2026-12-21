@@ -516,7 +516,7 @@ func (q *Queries) ListClaims(ctx context.Context, projectID pgtype.UUID) ([]List
 
 const listTaskAgentEvents = `-- name: ListTaskAgentEvents :many
 SELECT split_part(e.action, '.', 2)::text AS kind, e.detail, e.created_at, e.actor_name::text AS agent FROM audit_events e
-WHERE e.task_id = $1 AND (e.actor_kind = 'agent' OR e.action = 'pr.feedback') ORDER BY e.id DESC LIMIT 10
+WHERE e.task_id = $1 AND (e.actor_kind = 'agent' OR e.action = 'pr.feedback') AND e.action <> 'task.comment' ORDER BY e.id DESC LIMIT 10
 `
 
 type ListTaskAgentEventsRow struct {

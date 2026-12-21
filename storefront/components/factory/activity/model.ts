@@ -71,6 +71,7 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "task.bulk_archive": (d) => `archived ${tickets(d)}`,
   "task.tag": (_, t) => `tagged ${t}`,
   "task.untag": (_, t) => `untagged ${t}`,
+  "task.comment": (_, t) => `commented on ${t}`,
   "task.block": (_, t) => `marked ${t} as blocked`,
   "task.unblock": (_, t) => `removed a blocker from ${t}`,
   "task.checklist_add": (_, t) => `added a checklist item to ${t}`,
@@ -114,9 +115,14 @@ export function describe(e: Described) {
   return f ? f(e.detail ?? {}, e.task_key ?? "a deleted task") : e.action;
 }
 
-// The agent's own words worth showing under the line (summary, note), as data.
+// Words worth showing under the line (an agent's summary or note, the start of
+// a comment), as data.
 export const quote = (e: Described) =>
-  e.action.startsWith("agent.") || e.action === "pr.feedback" ? (e.detail?.note || e.detail?.summary || "") : "";
+  e.action === "task.comment"
+    ? String(e.detail?.excerpt ?? "")
+    : e.action.startsWith("agent.") || e.action === "pr.feedback"
+      ? e.detail?.note || e.detail?.summary || ""
+      : "";
 
 // merge newer events onto a newest-first list, without duplicates.
 export function merge<E extends { id: number }>(list: E[], newer: E[]) {

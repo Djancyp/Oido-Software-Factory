@@ -189,7 +189,7 @@ WHERE c.project_id = $1;
 -- Agent work and PR feedback on a task, newest first ("Agent activity").
 -- name: ListTaskAgentEvents :many
 SELECT split_part(e.action, '.', 2)::text AS kind, e.detail, e.created_at, e.actor_name::text AS agent FROM audit_events e
-WHERE e.task_id = $1 AND (e.actor_kind = 'agent' OR e.action = 'pr.feedback') ORDER BY e.id DESC LIMIT 10;
+WHERE e.task_id = $1 AND (e.actor_kind = 'agent' OR e.action = 'pr.feedback') AND e.action <> 'task.comment' ORDER BY e.id DESC LIMIT 10;
 
 -- name: ProjectKeyByID :one
 SELECT key FROM projects WHERE id = $1;

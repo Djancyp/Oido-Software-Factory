@@ -53,6 +53,7 @@ import type { ReactNode } from "react";
 
 import type { Result } from "@/app/factory/projects/[id]/board/actions";
 
+import { Comments } from "./comments";
 import {
   PRIORITY,
   holdText,
@@ -444,6 +445,8 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
             onBlur={(e) => save("description", e.currentTarget.value)}
           />
         </Field>
+
+        <Comments projectId={projectId} taskId={task.id} comments={task.comments ?? []} />
       </FieldGroup>
 
       <SheetFooter className="mt-auto flex-row justify-between border-t">

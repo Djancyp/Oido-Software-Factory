@@ -22,6 +22,7 @@ Any MCP client that launches stdio servers works the same way: command `osf`, ar
 | `current_task` | — | Returns the brief of the ticket held now |
 | `report_progress` | `note` | One-line status shown on the dashboard, e.g. "writing tests". Call it when the phase of work changes |
 | `complete` | Code: `summary`, `branch`, `pr_url`, `touched`, `commits`, `checks`. Refine: `summary`, `blast_radius`, `acceptance`, `touches`, `blockers`, `priority`, `split` | Hands the ticket back |
+| `add_comment` | `body` | Comments on the held ticket (Markdown) |
 | `release` | `reason`: `needs_info`, `blocked` or `failed`; `note` | Gives the ticket back unfinished |
 | `file_task` | `title`, `description` | Files a follow-up (goes through triage) |
 

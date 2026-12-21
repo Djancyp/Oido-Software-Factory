@@ -132,6 +132,23 @@
     @apply font-sans;
     }
 }
+/* Rendered markdown (task comments): preflight strips the element styles. */
+.markdown {
+  overflow-wrap: anywhere;
+  & > * + * { margin-top: 0.5rem; }
+  & :is(h1, h2, h3, h4, h5, h6) { font-weight: 600; }
+  & ul { list-style: disc; padding-left: 1.25rem; }
+  & ol { list-style: decimal; padding-left: 1.25rem; }
+  & li.task-list-item { list-style: none; }
+  & a { text-decoration: underline; text-underline-offset: 4px; }
+  & code { font-family: var(--font-mono); font-size: 0.85em; background: var(--muted); border-radius: 4px; padding: 0.1em 0.3em; }
+  & pre { overflow-x: auto; background: var(--muted); border-radius: var(--radius); padding: 0.75rem; }
+  & pre code { padding: 0; }
+  & blockquote { border-left: 2px solid var(--border); padding-left: 0.75rem; color: var(--muted-foreground); }
+  & table { display: block; overflow-x: auto; border-collapse: collapse; }
+  & :is(th, td) { border: 1px solid var(--border); padding: 0.25rem 0.5rem; }
+}
+
 /* Run log: rows stamp in once, in order. */
 @keyframes stamp {
   from { opacity: 0; }
