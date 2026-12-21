@@ -31,10 +31,11 @@ const usage = `osf: claim and work factory tickets
   osf file --title "…" [--description "…"]   file a follow-up ticket
   osf attachment <path>                      download a file attached to the claimed ticket into .osf/attachments/
   osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
-  osf run [--agent claude|opencode] [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--no-notify]
+  osf run [--agent claude|opencode] [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--repo DIR]… [--no-notify]
                                              daemon: claim refine + code tickets by rank, one worktree
                                              and headless agent each (claude -p or opencode run), push + PR + hand back itself;
                                              a desktop notification (notify-send) per outcome unless --no-notify
+                                             --repo: another project repo's checkout; its GitHub-issue tasks run there
   osf pause                                  osf run in this repo claims nothing new; held tickets keep running
   osf resume                                 osf run claims again
 
@@ -114,7 +115,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		cl, err := c.claim(ctx, *role, clientInfo(""))
+		cl, err := c.claim(ctx, *role, clientInfo(""), nil)
 		if errors.Is(err, errNothing) {
 			fmt.Println("nothing ready for", *role)
 			return nil
@@ -271,6 +272,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		fs.StringVar(&o.agent, "agent", "claude", "agent CLI that works tickets: claude or opencode")
 		code := fs.String("model-code", "", "model for coding (Claude model, or OpenCode provider/model; default: agent's)")
 		refine := fs.String("model-refine", "", "model for refining (Claude model, or OpenCode provider/model; default: agent's)")
+		fs.Var((*multi)(&o.repos), "repo", "another project repo's checkout: its GitHub-issue tasks run there (repeatable)")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}

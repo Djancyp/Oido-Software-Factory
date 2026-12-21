@@ -175,7 +175,7 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 		if role == "" {
 			role = "code"
 		}
-		cl, err := s.c.claim(ctx, role, clientInfo(s.runtime))
+		cl, err := s.c.claim(ctx, role, clientInfo(s.runtime), nil)
 		if errors.Is(err, errNothing) {
 			return "Nothing is ready for " + role + " right now.", nil
 		} else if err != nil {

@@ -22,6 +22,14 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
     feedback round, else from the remote's default branch;
   - refine: detached at the default branch, so the spec reads the code as merged, not your checkout.
   `git fetch origin` runs before each claim. Removed once handed back done, kept on failure.
+- **Several repos per daemon.** `osf run --repo ../other` (repeatable) adds checkouts of the
+  project's other repos, each mapped by its `origin` remote's owner/name. A GitHub-issue task runs
+  in its repo's checkout (`{checkout}/.osf/wt/{KEY}`; push and `gh pr create` from there); a board
+  task, the logs and the pause flag stay in the checkout `osf run` started in (the primary). Every
+  claim sends `?repos=` with the mapped repos, a single checkout too, so the factory never hands out
+  an issue of a repo with no checkout here. A `--repo` that isn't a checkout or repeats a repo is
+  logged and skipped; one the factory says isn't the project's is dropped at the first claim.
+  Board tasks don't name a repo: in a multi-repo project they always go to the primary.
 - **Parallelism** `--slots 3`. The server's overlap gate already holds a coding ticket whose
   `touches` overlap a held one, so slots don't collide in files. One token holds all leases.
 - **Stops at the PR.** CI failures and review requests come back as feedback through the factory
@@ -80,4 +88,5 @@ Final answer, one JSON object:
 
 ## Not built
 
-Webhook or email notifications, several repos per daemon. Add them when needed.
+Webhook or email notifications; a repo per board task (board tasks go to the primary checkout);
+one daemon across several projects (one token = one project). Add them when needed.

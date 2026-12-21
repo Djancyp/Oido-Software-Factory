@@ -49,8 +49,9 @@ Non-functional
 - Tokens: shown once, stored hashed, never logged. A token never reaches other projects or owner
   endpoints.
 
-Out of scope: running the agents (the factory only hands out work), multi-repo task routing,
-cost budgets per agent, assignees for humans.
+Out of scope: running the agents (the factory only hands out work; `osf run` routes each claim to
+a checkout, agent-runner.md), cost budgets per agent, assignees for humans. A claim can say which
+repos it has checkouts of (`?repos=`), and issue tasks of other repos are skipped.
 
 ## Architecture
 
@@ -186,7 +187,7 @@ Agent (Bearer token) endpoints, the token fixes the project:
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/agent/claim` | 200 task + description + blocker summaries + repos, or 204 nothing ready |
+| POST | `/agent/claim` | 200 task + description + blocker summaries + repos, or 204 nothing ready. `?repos=a/x,b/y`: only board tasks and issues of these repos (empty: board tasks only; not a project repo → 400) |
 | POST | `/agent/claims/{tid}/heartbeat` | renew lease; 410 if expired/stolen |
 | POST | `/agent/claims/{tid}/complete` | `{branch?, pr_url?, summary}` → review column |
 | POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note}` |

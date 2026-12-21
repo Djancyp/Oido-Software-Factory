@@ -13,9 +13,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,7 @@ type runOpts struct {
 	max     int               // claims to start, 0 = no limit
 	agent   string            // "claude" (default) or "opencode"
 	model   map[string]string // per role, "" = agent's default
+	repos   []string          // --repo: more checkouts, for tasks of their repos
 
 	noNotify bool // no desktop notification per outcome
 }
@@ -55,15 +58,25 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 	if err != nil {
 		return fmt.Errorf("osf run works inside the project's git repo: %w", err)
 	}
-	if err := os.Chdir(root); err != nil { // .osf/ paths below are relative to the repo root
-		return err
-	}
-	for _, d := range []string{".osf/logs", ".osf/wt"} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+	dirs := make([]string, len(o.repos))
+	for i, d := range o.repos { // before the chdir: relative to where osf run was started
+		if dirs[i], err = filepath.Abs(d); err != nil {
 			return err
 		}
 	}
-	os.WriteFile(taskFile(".gitignore"), []byte("*\n"), 0o644)
+	if err := os.Chdir(root); err != nil { // .osf/ paths below are relative to the primary checkout
+		return err
+	}
+	if err := os.MkdirAll(".osf/logs", 0o755); err != nil {
+		return err
+	}
+	k := findCheckouts(ctx, root, dirs)
+	for _, r := range k.roots() {
+		if err := os.MkdirAll(filepath.Join(r, ".osf/wt"), 0o755); err != nil {
+			return err
+		}
+		os.WriteFile(filepath.Join(r, ".osf/.gitignore"), []byte("*\n"), 0o644)
+	}
 	log.Printf("osf run: %d slots, poll %s, timeout %s per agent run, %d retries, Ctrl-C stops (held tickets are released)", o.slots, o.poll, o.timeout, o.retries)
 	if _, err := exec.LookPath("notify-send"); err != nil && !o.noNotify {
 		log.Print("notify-send is not on PATH: outcomes are only logged")
@@ -87,13 +100,15 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 	}
 	for {
 		for (o.max == 0 || started < o.max) && len(sem) < cap(sem) && ctx.Err() == nil && !checkPause() {
-			if _, err := git(ctx, "fetch", "--quiet", "--no-write-fetch-head", "origin"); err != nil { // FETCH_HEAD is the user's: a pull reads it
-				log.Printf("fetch: %v", err) // work from what's here
+			for _, r := range k.roots() {
+				if _, err := gitIn(ctx, r, "fetch", "--quiet", "--no-write-fetch-head", "origin"); err != nil { // FETCH_HEAD is the user's: a pull reads it
+					log.Printf("fetch %s: %v", r, err) // work from what's here
+				}
 			}
 			if checkPause() { // paused during the fetch
 				break
 			}
-			cl, err := c.claim(ctx, "any", clientInfo(agentLabel(agent)))
+			cl, err := k.claim(ctx, c, clientInfo(agentLabel(agent)))
 			if errors.Is(err, errNothing) {
 				break
 			} else if err != nil {
@@ -101,11 +116,12 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 				break
 			}
 			started++
+			root := k.rootFor(cl) // here: k changes only in this loop
 			sem <- struct{}{}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				work(ctx, c, o, cl)
+				work(ctx, c, o, cl, root)
 				<-sem
 				select { // wake the loop; one pending wake is enough
 				case freed <- struct{}{}:
@@ -200,11 +216,104 @@ func notify(o runOpts, key, outcome, body string) {
 	}
 }
 
-// work takes one claim to a hand-back. A failed agent run or hand-back is
+// checkouts: the git checkouts one daemon works in. primary is the one it
+// runs in: board tasks, logs and the pause flag live there. byRepo maps a
+// project repo's full_name (lowercase) to its checkout; an issue task goes
+// to its repo's.
+type checkouts struct {
+	primary string
+	byRepo  map[string]string
+}
+
+// findCheckouts maps the primary and each --repo dir by its origin remote.
+// A dir that isn't a checkout, has no GitHub-style origin or repeats a repo
+// is logged and not used; one whose repo isn't the project's is dropped at
+// the first claim (the factory says so).
+func findCheckouts(ctx context.Context, primary string, dirs []string) checkouts {
+	k := checkouts{primary: primary, byRepo: map[string]string{}}
+	add := func(what, root string) {
+		n := originRepo(ctx, root)
+		if n == "" {
+			log.Printf("%s: no owner/name origin remote, not used for issue tasks", what)
+		} else if prev, dup := k.byRepo[n]; dup {
+			log.Printf("%s: %s is already served by %s, not used", what, n, prev)
+		} else {
+			k.byRepo[n] = root
+			log.Printf("%s: tasks of %s run in %s", what, n, root)
+		}
+	}
+	add("this checkout", primary)
+	for _, d := range dirs {
+		root, err := gitIn(ctx, d, "rev-parse", "--show-toplevel")
+		if err != nil {
+			log.Printf("--repo %s: not a git checkout, not used", d)
+			continue
+		}
+		add("--repo "+d, root)
+	}
+	return k
+}
+
+// originRepo: owner/name from dir's origin URL (https, ssh or scp-style),
+// lowercase; "" if there is no such remote.
+func originRepo(ctx context.Context, dir string) string {
+	u, err := gitIn(ctx, dir, "remote", "get-url", "origin")
+	if err != nil {
+		return ""
+	}
+	p := strings.FieldsFunc(strings.TrimSuffix(strings.TrimSuffix(u, "/"), ".git"), func(c rune) bool { return c == '/' || c == ':' })
+	if len(p) < 2 {
+		return ""
+	}
+	return strings.ToLower(p[len(p)-2] + "/" + p[len(p)-1])
+}
+
+// roots: every checkout, primary first.
+func (k checkouts) roots() []string {
+	out := []string{k.primary}
+	for _, r := range k.byRepo {
+		if !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// claim asks for a task of any mapped repo (board tasks always pass). A
+// repo the factory says isn't the project's is dropped, and the claim asked
+// again without it.
+func (k checkouts) claim(ctx context.Context, c *client, info map[string]string) (claim, error) {
+	for {
+		names := slices.Sorted(maps.Keys(k.byRepo))
+		cl, err := c.claim(ctx, "any", info, names)
+		var a *apiError
+		if !errors.As(err, &a) || a.Status != 400 {
+			return cl, err
+		}
+		n := strings.TrimSuffix(strings.TrimPrefix(a.Msg, "repos: "), " is not a repo of this project")
+		if _, ok := k.byRepo[n]; !ok {
+			return cl, err
+		}
+		log.Printf("%s (%s) is not a repo of this project, not used", n, k.byRepo[n])
+		delete(k.byRepo, n)
+	}
+}
+
+// rootFor: the checkout a claim is worked in.
+func (k checkouts) rootFor(cl claim) string {
+	if cl.Task.Issue != nil {
+		if r, ok := k.byRepo[strings.ToLower(cl.Task.Issue.Repo)]; ok {
+			return r
+		}
+	}
+	return k.primary
+}
+
+// work takes one claim to a hand-back, in a worktree of root. A failed agent run or hand-back is
 // retried in the same worktree, up to o.retries times, before the release.
 // A worktree is removed once the ticket is handed back done, and kept for
 // inspection otherwise.
-func work(ctx context.Context, c *client, o runOpts, cl claim) {
+func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 	key := cl.Task.Key
 	logf, err := os.OpenFile(filepath.Join(".osf/logs", key+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -232,7 +341,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim) {
 	}()
 	defer func() { drop(nil); <-hbDone }()
 
-	wt, base, err := worktree(ctx, cl)
+	wt, base, err := worktree(ctx, root, cl)
 	if err != nil {
 		say("worktree: %v", err)
 		release(c, o, cl, "failed", "osf run couldn't make a worktree: "+err.Error())
@@ -280,7 +389,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim) {
 				notify(o, key, "done", summary)
 			}
 			rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-			_, rmErr := git(rmCtx, "worktree", "remove", wt)
+			_, rmErr := gitIn(rmCtx, root, "worktree", "remove", wt)
 			cancel()
 			if rmErr != nil {
 				say("worktree kept (%v)", rmErr)
@@ -402,16 +511,16 @@ func release(c *client, o runOpts, cl claim, reason, note string) {
 	notify(o, cl.Task.Key, reason, note)
 }
 
-// worktree: .osf/wt/{key}, on the claim's branch for code (reused if a
+// worktree: {root}/.osf/wt/{key} ("" = the working directory), on the claim's branch for code (reused if a
 // failed run left it, so the work carries on; from origin when the PR came
 // back with feedback), detached at the default branch for refine.
 // base: where the work started, for the commit and touched lists.
-func worktree(ctx context.Context, cl claim) (string, string, error) {
-	wt, err := filepath.Abs(filepath.Join(".osf/wt", cl.Task.Key))
+func worktree(ctx context.Context, root string, cl claim) (string, string, error) {
+	wt, err := filepath.Abs(filepath.Join(root, ".osf/wt", cl.Task.Key))
 	if err != nil || !filepath.IsLocal(cl.Task.Key) {
 		return "", "", fmt.Errorf("bad ticket key %q", cl.Task.Key)
 	}
-	def := defaultBranch(ctx, "")
+	def := defaultBranch(ctx, root)
 	if def == "" {
 		def = "HEAD"
 	}
@@ -420,14 +529,14 @@ func worktree(ctx context.Context, cl claim) (string, string, error) {
 		switch {
 		case cl.Role != "code":
 			args = []string{"--detach", wt, def}
-		case refExists(ctx, "refs/heads/"+cl.Branch):
+		case refExists(ctx, root, "refs/heads/"+cl.Branch):
 			args = []string{wt, cl.Branch}
-		case refExists(ctx, "refs/remotes/origin/"+cl.Branch):
+		case refExists(ctx, root, "refs/remotes/origin/"+cl.Branch):
 			args = []string{"-b", cl.Branch, wt, "origin/" + cl.Branch}
 		default:
 			args = []string{"-b", cl.Branch, wt, def}
 		}
-		if _, err := git(ctx, append([]string{"worktree", "add", "--quiet"}, args...)...); err != nil {
+		if _, err := gitIn(ctx, root, append([]string{"worktree", "add", "--quiet"}, args...)...); err != nil {
 			return "", "", err
 		}
 	} else if cl.Role == "code" {
@@ -436,7 +545,7 @@ func worktree(ctx context.Context, cl claim) (string, string, error) {
 		// commits, or the push has no branch to send.
 		if cur, _ := gitIn(ctx, wt, "branch", "--show-current"); cur != cl.Branch {
 			args := []string{"switch", "--quiet", "-c", cl.Branch}
-			if refExists(ctx, "refs/heads/"+cl.Branch) {
+			if refExists(ctx, root, "refs/heads/"+cl.Branch) {
 				args = []string{"switch", "--quiet", cl.Branch}
 			}
 			if _, err := gitIn(ctx, wt, args...); err != nil {
@@ -447,8 +556,8 @@ func worktree(ctx context.Context, cl claim) (string, string, error) {
 	return wt, mergeBase(ctx, wt), nil
 }
 
-func refExists(ctx context.Context, ref string) bool {
-	_, err := git(ctx, "rev-parse", "--verify", "--quiet", ref)
+func refExists(ctx context.Context, dir, ref string) bool {
+	_, err := gitIn(ctx, dir, "rev-parse", "--verify", "--quiet", ref)
 	return err == nil
 }
 
