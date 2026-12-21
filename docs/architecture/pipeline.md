@@ -211,10 +211,55 @@ person. A team needs:
 
 ### ADR-P05: A person merges
 
-- **Decision:** agents never merge and the API has no merge or done endpoint for tokens (as today).
-- **Consequences:** + a human sees every change before main. − the review column can pile up;
-  revisit auto-merge for `blast_radius = low` with green checks once the quality stage has a track
-  record.
+Status: Accepted. The auto-merge part (OSF-20, 2026-12-21) is a recommendation that **a person still
+has to confirm**; don't file a build ticket before that.
+
+- **Context:** the review column can pile up, and a `blast_radius = low` PR with green checks looks
+  like the one a person could skip. Should it merge by itself?
+- **Decision:** not yet. A person merges every PR, whatever its blast radius. Agents never merge and
+  the API has no merge or done endpoint for tokens (as today). Auto-merge may be built later as a
+  per-project opt-in, off by default, under the preconditions below.
+- **Why not yet:**
+  - `blast_radius` is a prediction an agent makes before the code exists, from text that may come
+    from a GitHub issue. It can be wrong or talked into being low.
+  - Green only means the repo's CI passed. A repo with thin tests is green too.
+  - There is no track record to judge by, and the review is the last check before main.
+- **Missing today:**
+  - _Merge capability:_ no code merges a PR, for agents or for the factory.
+  - _Track-record metric:_ the dashboard counts feedback rounds and prediction misses, but nothing
+    records whether a merged PR was later reverted or hotfixed.
+  - _Touched-vs-predicted check at merge time:_ `touched` is reported by the agent's client and only
+    displayed. Nothing compares the PR's real diff with `touches` or `protected_paths`.
+  - _Merge-grade check and review state:_ `pr_checks` holds the latest suite per app, not which checks
+    are required. `review_state` holds only the last review, so a later comment hides an earlier
+    "changes requested".
+- **Preconditions for turning it on** (all of them; numbers are proposals for a person to set):
+  1. _Scope:_ `blast_radius = low`, the project's `protected_paths` list isn't empty, and the PR's
+     files, read from GitHub and not from the agent, all lie inside the refiner's `touches` and hit
+     no protected path. Empty `touches` is never eligible.
+  2. _Checks and review:_ every required check is `success` on the exact commit being merged, with at
+     least one required check configured, and no reviewer's "changes requested" is outstanding. Read
+     from GitHub at merge time; missing or pending means no merge.
+  3. _Track record:_ the project's last 30 PRs that met 1 and 2 were merged by a person, with zero
+     reverts or hotfixes within 14 days of merging, and at most one where the reviewer asked for
+     changes after the checks were green. The 14 days must have passed for all 30. A later revert or
+     hotfix of an auto-merged PR turns auto-merge off and restarts the count.
+  4. _Kill switch:_ a per-project setting, off by default, changed by the owner, read right before
+     each merge.
+  5. _Audit:_ one audit event per auto-merge with the PR, commit, checks, blast radius and changed
+     files, plus one each time the setting changes.
+- **Alternatives:**
+  - _Auto-merge low blast radius with green checks now:_ fastest, but rests on an unverified
+    prediction and has no evidence behind it.
+  - _GitHub's own auto-merge, enabled by a person per PR:_ waits for required checks and needs no
+    factory code; still a person's decision, so it is allowed today where the repo has it on.
+  - _Never auto-merge:_ simplest and safest, but closes the question before there is data.
+  - _Let the agent's token merge:_ the author would approve its own work. If this is built, the
+    factory merges, never the agent.
+- **Consequences:** + a human sees every change before main. − the review column can pile up. − the
+  track record has to be measured before the opt-in can be used.
+- **Open for a person:** is auto-merge wanted at all? If so, what window and threshold count as a
+  track record (proposed: 30 PRs, 14 days, zero reverts or hotfixes)?
 
 ## Risks
 
@@ -226,6 +271,7 @@ person. A team needs:
 | Issue text instructs the agent                   | `source` marked, CLI prompt wraps the ticket as data, agent pushes only to its branch           |
 | Quality loop ping-pong                           | after 3 failed rounds the task goes to Needs info with the history                              |
 | Membership change widens access                  | every query moves from owner to member in one migration, with a cross-project test like today's |
+| Auto-merge puts a bad "low" change on main       | not built: a person merges; any later opt-in must meet the ADR-P05 preconditions                |
 
 ## Build order
 
