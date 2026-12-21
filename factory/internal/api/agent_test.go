@@ -388,20 +388,59 @@ func TestAgentFlow(t *testing.T) {
 	must(do(alice, "PUT", P+"/check-categories", `{"categories":{" Node (web) ":"dynamic"}}`), 200, "check categories")
 	// auto-merge (OSF-30): off by default, owner only, all fields, enum values, audited old → new
 	var am struct {
-		AutoMergeEnabled  bool   `json:"auto_merge_enabled"`
-		AutoMergeMaxBlast string `json:"auto_merge_max_blast"`
+		AutoMergeEnabled         bool   `json:"auto_merge_enabled"`
+		AutoMergeMaxBlast        string `json:"auto_merge_max_blast"`
+		AutoMergeRequireApproval bool   `json:"auto_merge_require_approval"`
+		AutoMergeMethod          string `json:"auto_merge_method"`
 	}
-	const amOn = `{"enabled":true,"max_blast_radius":"medium","require_approval":false,"method":"squash"}`
+	var projectBefore struct {
+		Project struct {
+			AutoMergeEnabled         bool   `json:"auto_merge_enabled"`
+			AutoMergeMaxBlast        string `json:"auto_merge_max_blast"`
+			AutoMergeRequireApproval bool   `json:"auto_merge_require_approval"`
+			AutoMergeMethod          string `json:"auto_merge_method"`
+		} `json:"project"`
+	}
+	must(do(alice, "GET", P, ""), 200, "project before auto-merge", &projectBefore)
+	if projectBefore.Project.AutoMergeEnabled || projectBefore.Project.AutoMergeMaxBlast != "low" ||
+		!projectBefore.Project.AutoMergeRequireApproval || projectBefore.Project.AutoMergeMethod != "squash" {
+		t.Fatalf("auto-merge defaults: %+v", projectBefore.Project)
+	}
+	const amOn = `{"enabled":true,"max_blast_radius":"medium","require_approval":false,"method":"rebase"}`
 	must(do(bob, "PUT", P+"/auto-merge", amOn), 404, "auto-merge, not owner")
 	must(ag(tok2.Token, "PUT", P+"/auto-merge", amOn), 404, "auto-merge, agent token: no such route")
-	must(do(alice, "PUT", P+"/auto-merge", `{"enabled":true,"max_blast_radius":"huge","require_approval":false,"method":"squash"}`), 400, "auto-merge, bad blast")
+	must(do(alice, "PUT", P+"/auto-merge", `{"enabled":true,"max_blast_radius":"huge","require_approval":false,"method":"rebase"}`), 400, "auto-merge, bad blast")
+	must(do(alice, "PUT", P+"/auto-merge", `{"enabled":true,"max_blast_radius":"medium","require_approval":false,"method":"invalid"}`), 400, "auto-merge, bad method")
 	must(do(alice, "PUT", P+"/auto-merge", `{"enabled":true}`), 400, "auto-merge, missing fields")
 	must(do(alice, "PUT", P+"/auto-merge", amOn), 200, "auto-merge on", &am)
-	if !am.AutoMergeEnabled || am.AutoMergeMaxBlast != "medium" {
+	if !am.AutoMergeEnabled || am.AutoMergeMaxBlast != "medium" || am.AutoMergeRequireApproval || am.AutoMergeMethod != "rebase" {
 		t.Fatalf("auto-merge: %+v", am)
 	}
+	var projectAfter struct {
+		Project struct {
+			AutoMergeEnabled         bool   `json:"auto_merge_enabled"`
+			AutoMergeMaxBlast        string `json:"auto_merge_max_blast"`
+			AutoMergeRequireApproval bool   `json:"auto_merge_require_approval"`
+			AutoMergeMethod          string `json:"auto_merge_method"`
+		} `json:"project"`
+	}
+	must(do(alice, "GET", P, ""), 200, "project after auto-merge", &projectAfter)
+	if !projectAfter.Project.AutoMergeEnabled || projectAfter.Project.AutoMergeMaxBlast != "medium" ||
+		projectAfter.Project.AutoMergeRequireApproval || projectAfter.Project.AutoMergeMethod != "rebase" {
+		t.Fatalf("auto-merge reloaded: %+v", projectAfter.Project)
+	}
 	var amEvents int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE project_id = $1 AND action = 'project.auto_merge' AND detail->'old'->>'enabled' = 'false'", P[len("/projects/"):]).Scan(&amEvents); err != nil || amEvents != 1 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_events
+		WHERE project_id = $1 AND action = 'project.auto_merge'
+		  AND detail->'old'->>'enabled' = 'false'
+		  AND detail->'old'->>'max_blast_radius' = 'low'
+		  AND detail->'old'->>'require_approval' = 'true'
+		  AND detail->'old'->>'method' = 'squash'
+		  AND detail->'new'->>'enabled' = 'true'
+		  AND detail->'new'->>'max_blast_radius' = 'medium'
+		  AND detail->'new'->>'require_approval' = 'false'
+		  AND detail->'new'->>'method' = 'rebase'`,
+		P[len("/projects/"):]).Scan(&amEvents); err != nil || amEvents != 1 {
 		t.Fatalf("auto-merge audit: %d %v", amEvents, err)
 	}
 	// reset the daily cap hit above (audit rows are append-only outside maintenance)
