@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -494,5 +496,92 @@ func TestAgentFlow(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, "DELETE FROM audit_events WHERE project_id = $1", proj.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
 		t.Fatalf("audit delete allowed: %v", err)
+	}
+}
+
+// ?repos= on claim: a daemon with checkouts of some repos never gets an
+// issue task of another; board tasks always pass (agent-runner.md).
+func TestClaimRepos(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var alice string
+	pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(&alice)
+	defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", alice)
+	n := time.Now().UnixNano()
+	inst, ax, by := n, n+1, n+2
+	defer pool.Exec(ctx, "DELETE FROM github_installations WHERE id = $1", inst)
+	exec("INSERT INTO github_installations (id, account_login, account_type) VALUES ($1, 'a', 'User')", inst)
+	exec("INSERT INTO installation_repos (installation_id, repo_id, full_name, private) VALUES ($1, $2, 'a/x', false), ($1, $3, 'b/y', false)", inst, ax, by)
+
+	srv := &Server{Q: store.New(pool), DB: pool}
+	owner, agentAPI := srv.Routes(), srv.AgentRoutes()
+	call := func(h http.Handler, auth func(*http.Request), method, path, body string, out ...any) int {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		auth(req)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if len(out) > 0 && rec.Code < 300 {
+			json.Unmarshal(rec.Body.Bytes(), out[0])
+		}
+		return rec.Code
+	}
+	user := func(r *http.Request) { r.Header.Set("X-User-Id", alice); r.Header.Set("Sec-Fetch-Site", "same-origin") }
+	var proj, ready, tok struct{ ID, Token string }
+	call(owner, user, "POST", "/projects", `{"name":"Repos"}`, &proj)
+	P := "/projects/" + proj.ID
+	defer pool.Exec(ctx, "DELETE FROM projects WHERE id = $1", proj.ID)
+	exec("INSERT INTO project_repos (project_id, installation_id, github_repo_id) VALUES ($1, $2, $3), ($1, $2, $4)", proj.ID, inst, ax, by)
+	call(owner, user, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`, &ready)
+	call(owner, user, "PATCH", P+"/statuses/"+ready.ID, `{"agent_role":"code"}`)
+	call(owner, user, "POST", P+"/agent-tokens", `{"name":"d"}`, &tok)
+	ag := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+tok.Token) }
+
+	ids := map[string]string{}
+	for i, link := range []struct {
+		name string
+		repo int64
+	}{{"of-b", by}, {"board", 0}, {"of-a", ax}} {
+		var x struct{ ID string }
+		call(owner, user, "POST", P+"/tasks", fmt.Sprintf(`{"title":"%s","status_id":"%s","priority":"normal"}`, link.name, ready.ID), &x)
+		call(owner, user, "PATCH", P+"/tasks/"+x.ID, `{"actionable":true}`)
+		if link.repo != 0 {
+			exec(`INSERT INTO task_github (task_id, project_id, github_repo_id, issue_number, issue_node_id, snapshot, remote_updated_at)
+				VALUES ($1, $2, $3, $4, $5, '{"title":"x","body":"","closed":false,"labels":[]}', now())`, x.ID, proj.ID, link.repo, i+1, fmt.Sprint("N", n, i))
+		}
+		ids[x.ID] = link.name
+	}
+	claimed := func(q string, want int) string {
+		t.Helper()
+		var c struct{ Task struct{ ID string } }
+		if code := call(agentAPI, ag, "POST", "/agent/claim"+q, "", &c); code != want {
+			t.Fatalf("claim%s: %d, want %d", q, code, want)
+		}
+		return ids[c.Task.ID]
+	}
+	claimed("?repos=a/x,c/z", 400)
+	if got := claimed("?repos=", 200); got != "board" {
+		t.Fatalf("board-only claim: %q", got)
+	}
+	if got := claimed("?repos=A/X", 200); got != "of-a" {
+		t.Fatalf("a/x claim: %q, want of-a (b/y's rank-1 issue skipped)", got)
+	}
+	claimed("?repos=a/x", 204)
+	if got := claimed("", 200); got != "of-b" {
+		t.Fatalf("unfiltered claim: %q", got)
 	}
 }

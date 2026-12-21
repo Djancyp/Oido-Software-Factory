@@ -478,3 +478,116 @@ exit 1
 		t.Fatalf("err: %v", err)
 	}
 }
+
+// One daemon, several checkouts: each claim asks only for the mapped repos;
+// an issue task of the --repo checkout's repo runs, pushes and opens its PR
+// there, a board task in the daemon's own; a --repo whose repo the factory
+// doesn't know, or that isn't a checkout, is reported and left out.
+func TestRunDaemonMultiRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "bin")
+	os.Mkdir(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
+cat >/dev/null
+echo x > work.txt && git add work.txt && git commit -qm work
+printf '{"type":"result","is_error":false,"result":"{\\"summary\\":\\"did it\\"}"}\n'
+`), 0o755)
+	t.Setenv("GH_LOG", filepath.Join(tmp, "gh.log"))
+	os.WriteFile(filepath.Join(bin, "gh"), []byte(`#!/bin/sh
+[ "$2" = create ] && pwd >> "$GH_LOG" && echo https://github.com/o/r/pull/1 && exit 0
+exit 1
+`), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx := context.Background()
+	checkout := func(name, repo string) (string, string) { // a clone of a fake GitHub origin .../owner/name.git
+		origin, dir := filepath.Join(tmp, "gh", repo+".git"), filepath.Join(tmp, name)
+		for _, args := range [][]string{
+			{"init", "-q", "--bare", "-b", "main", origin},
+			{"init", "-q", "-b", "main", dir},
+			{"-C", dir, "config", "user.email", "t@t"}, {"-C", dir, "config", "user.name", "t"},
+			{"-C", dir, "commit", "-q", "--allow-empty", "-m", "base"},
+			{"-C", dir, "remote", "add", "origin", origin},
+			{"-C", dir, "push", "-q", "origin", "main"},
+		} {
+			if _, err := git(ctx, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir, origin
+	}
+	primary, originA := checkout("repo", "a/x")
+	other, originB := checkout("other", "b/y")
+	stranger, _ := checkout("stranger", "c/z")
+	t.Chdir(primary)
+
+	var mu sync.Mutex
+	var asked []string
+	queue := []map[string]any{
+		{"id": "OSF-1", "key": "OSF-1", "title": "board"},
+		{"id": "OSF-2", "key": "OSF-2", "title": "issue", "issue": map[string]any{"repo": "B/y", "number": 7}},
+	}
+	done := map[string]map[string]any{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		parts := strings.Split(r.URL.Path, "/")
+		switch {
+		case r.URL.Path == "/agent/claim":
+			repos := r.URL.Query().Get("repos")
+			asked = append(asked, repos)
+			if strings.Contains(repos, "c/z") {
+				http.Error(w, "repos: c/z is not a repo of this project", 400)
+				return
+			}
+			if len(queue) == 0 {
+				w.WriteHeader(204)
+				return
+			}
+			task := queue[0]
+			queue = queue[1:]
+			json.NewEncoder(w).Encode(map[string]any{"role": "code", "heartbeat_secs": 30,
+				"branch": strings.ToLower(task["key"].(string)) + "-x", "task": task})
+		case len(parts) == 5 && parts[4] == "heartbeat":
+			w.Write([]byte("{}"))
+		case len(parts) == 5 && parts[4] == "complete":
+			var b map[string]any
+			json.NewDecoder(r.Body).Decode(&b)
+			done[parts[3]] = b
+			w.WriteHeader(204)
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+
+	c := newClient(config{URL: srv.URL, Token: "osf_x"})
+	rel, _ := filepath.Rel(primary, other)
+	o := runOpts{slots: 1, poll: time.Second, timeout: time.Minute, max: 2, noNotify: true, model: map[string]string{},
+		repos: []string{rel, stranger, filepath.Join(tmp, "bin")}}
+	if err := runDaemon(ctx, c, o); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a/x,b/y,c/z", "a/x,b/y", "a/x,b/y"}; !slices.Equal(asked, want) {
+		t.Fatalf("claims asked for %q, want %q", asked, want)
+	}
+	if len(done) != 2 {
+		t.Fatalf("hand-backs: %+v", done)
+	}
+	for _, p := range []struct{ origin, branch string }{{originA, "osf-1-x"}, {originB, "osf-2-x"}} {
+		if _, err := git(ctx, "-C", p.origin, "rev-parse", "--verify", "refs/heads/"+p.branch); err != nil {
+			t.Fatalf("%s not pushed to %s", p.branch, p.origin)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(tmp, "gh.log"))
+	if got := strings.Fields(string(b)); !slices.Equal(got, []string{filepath.Join(primary, ".osf/wt/OSF-1"), filepath.Join(other, ".osf/wt/OSF-2")}) {
+		t.Fatalf("PRs opened from %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(primary, ".osf/logs/OSF-2.log")); err != nil {
+		t.Fatal("logs not in the primary checkout")
+	}
+}

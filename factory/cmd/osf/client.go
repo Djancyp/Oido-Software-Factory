@@ -199,9 +199,15 @@ func oneLine(s string) string {
 	return string([]rune(s)[:min(len([]rune(s)), 100)])
 }
 
-func (c *client) claim(ctx context.Context, role string, info map[string]string) (claim, error) {
+// claim: repos nil = any task; else only board tasks and issues of these
+// repos (osf run's checkouts; empty = board tasks only).
+func (c *client) claim(ctx context.Context, role string, info map[string]string, repos []string) (claim, error) {
 	var cl claim
-	err := c.do(ctx, "/agent/claim?role="+role, map[string]any{"client": info}, &cl)
+	q := url.Values{"role": {role}}
+	if repos != nil {
+		q.Set("repos", strings.Join(repos, ","))
+	}
+	err := c.do(ctx, "/agent/claim?"+q.Encode(), map[string]any{"client": info}, &cl)
 	return cl, err
 }
 

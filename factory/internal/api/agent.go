@@ -197,7 +197,9 @@ type issueRefJSON struct {
 // rank-1 ready task of that role and leases it; any takes the best ready task
 // of either role, in queue.Rank's one order (osf run). A coding claim moves the task to the
 // first active column; a refining claim leaves it where it is (refining is
-// reading, not work in progress). 204 when nothing is ready.
+// reading, not work in progress). ?repos=owner/a,owner/b (the claimer's
+// checkouts) skips GitHub-issue tasks of other repos; board tasks always
+// pass (?repos= empty: board tasks only). 204 when nothing is ready.
 func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	ctx, ag := r.Context(), agentOf(r.Context())
 	role := store.AgentRole(r.URL.Query().Get("role"))
@@ -221,6 +223,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	client, _ := json.Marshal(b.Client)
 	var out map[string]any
 	var noActive bool
+	var badRepos string
 	err := s.tx(ctx, func(q *store.Queries) error {
 		if _, err := q.LockProjectByID(ctx, ag.ProjectID); err != nil {
 			return err
@@ -233,8 +236,27 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		repos, err := q.ProjectRepoNames(ctx, ag.ProjectID)
+		if err != nil {
+			return err
+		}
+		var only []string // ?repos=: the claimer's checkouts; an issue task of another repo is skipped, "" = board tasks only
+		if r.URL.Query().Has("repos") {
+			only = []string{}
+			for _, n := range strings.FieldsFunc(r.URL.Query().Get("repos"), func(c rune) bool { return c == ',' }) {
+				if !slices.ContainsFunc(repos, func(p string) bool { return strings.EqualFold(p, n) }) {
+					badRepos = "repos: " + n + " is not a repo of this project"
+					return errRollback
+				}
+				only = append(only, n)
+			}
+		}
 		ranked := queue.Rank(facts, busy, today())
-		i := slices.IndexFunc(ranked, func(e queue.Entry) bool { return (anyRole || e.Role == role) && e.Rank == 1 })
+		i := slices.IndexFunc(ranked, func(e queue.Entry) bool {
+			// first ready one in rank order: its role's rank 1, unless the repo filter skipped better ones
+			return (anyRole || e.Role == role) && e.Rank > 0 &&
+				(only == nil || e.IssueRepo == "" || slices.ContainsFunc(only, func(n string) bool { return strings.EqualFold(n, e.IssueRepo) }))
+		})
 		if i < 0 {
 			return nil
 		}
@@ -267,10 +289,6 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		blockers, err := q.ClaimBlockers(ctx, t.ID)
-		if err != nil {
-			return err
-		}
-		repos, err := q.ProjectRepoNames(ctx, ag.ProjectID)
 		if err != nil {
 			return err
 		}
@@ -322,6 +340,8 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		return event(ctx, q, ag.ProjectID, t.ID, ag.ID, "claim", map[string]any{"role": role, "priority": top.Priority, "unblocks": top.Unblocks, "client": b.Client})
 	})
 	switch {
+	case badRepos != "":
+		badRequest(w, badRepos)
 	case noActive:
 		http.Error(w, "the board has no active (in progress) column to move claimed tasks to", http.StatusConflict)
 	case err != nil:
