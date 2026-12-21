@@ -223,7 +223,7 @@ services:
       target: dev
     environment:
       API_URL: http://auth-gateway:8080
-      FACTORY_URL: http://factory:8080 # called with a gateway-verified X-User-Id (lib/auth.js)
+      FACTORY_URL: http://factory:8080 # called with a gateway-verified X-User-Id (lib/auth.ts)
       NEXT_PUBLIC_API_URL: https://${DOMAIN}/api
       DOMAIN: ${DOMAIN}
     volumes:
