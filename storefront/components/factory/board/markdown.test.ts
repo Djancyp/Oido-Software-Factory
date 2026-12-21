@@ -14,7 +14,7 @@ test("markdown renders", () => {
 });
 
 test("raw HTML, scripts and unsafe URLs are dropped", () => {
-  assert.doesNotMatch(html('<script>alert(1)</script>\n\nhi <img src=x onerror="alert(1)">'), /<script|<img|onerror/);
+  assert.doesNotMatch(html('<script>alert(1)</script>\n\nhi <img src=x onerror="alert(1)">'), /<script|<img/); // shown as escaped text, never as tags
   assert.doesNotMatch(html("[a](javascript:alert(1)) [b](data:text/html,x) [c](/api/factory)"), /href/);
   assert.doesNotMatch(html("![pixel](https://example.com/p.png)"), /<img/);
 });
