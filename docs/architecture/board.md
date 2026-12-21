@@ -1,6 +1,6 @@
 # Project Board (Kanban) — Design
 
-Status: **Proposed** (2026-12-19). Built: steps 1–4 (schema, ordering keys, board API, board UI, task sheet, tags, filters). Extends the factory service (factory.md).
+Status: **Proposed** (2026-12-19). Built: steps 1–4 (schema, ordering keys, board API, board UI, task sheet, tags, filters); phase 2 list view. Extends the factory service (factory.md).
 
 Goal: every project gets a ClickUp-style board: custom statuses as columns, rich task cards,
 drag-and-drop, task detail panel, filters/grouping, later list/calendar views.
@@ -30,7 +30,9 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 **Phase 2 — Depth**
 - Subtasks (one level, like ClickUp default), checklists with items.
 - Comments (markdown) and an activity log (status changes, field edits).
-- List view (table grouped by status) and group-by on the board (status / priority / tag).
+- List view (table grouped by status) — **Built** (2026-12-21, OSF-14): `?view=list`, read-only, same
+  URL filters as the board; empty statuses keep their header, and counts read `n of total` while filtering.
+- Group-by on the board (status / priority / tag).
 - Link tasks to the project's GitHub repos: branch name / PR url on a task (`OSF-42` in a PR title
   later auto-links via webhook — the factory's own domain hook).
 - Bulk select → move / set priority / tag / archive.

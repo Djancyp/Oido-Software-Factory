@@ -83,6 +83,29 @@ test("filters", () => {
   assert.equal(f("due=bogus").due, "");
 });
 
+test("groupByStatus: status and task order, empty statuses, filters", async () => {
+  const { groupByStatus } = await import("./model.ts");
+  const task = (id: string, status_id: string, position: string, priority: string) => ({ id, status_id, position, priority, title: id, number: 1, tag_ids: [], due_at: null });
+  const view = toView({
+    ...board,
+    statuses: [...board.statuses, { id: "review", position: "a1V", category: "active", name: "Review" }],
+    // bytewise: "Zz" < "a0" < "a0V"
+    tasks: [task("t3", "todo", "a0V", "low"), task("t2", "todo", "a0", "high"), task("t1", "todo", "Zz", "low"), task("t4", "done", "a0", "high")],
+  } as unknown as Board);
+  const groups = (qs: string) =>
+    groupByStatus(view, parseFilters(new URLSearchParams(qs))).map((g) => [g.status.id, g.tasks.map((t) => t.id), g.total]);
+  assert.deepEqual(groups("view=list"), [
+    ["todo", ["t1", "t2", "t3"], 3],
+    ["review", [], 0],
+    ["done", ["t4"], 1],
+  ]);
+  assert.deepEqual(groups("priority=low"), [
+    ["todo", ["t1", "t3"], 3],
+    ["review", [], 0],
+    ["done", [], 1],
+  ]);
+});
+
 test("dependencyIndex: open blockers, reverse edges, missing counts as open", async () => {
   const { dependencyIndex } = await import("./model.ts");
   const idx = dependencyIndex(

@@ -24,10 +24,10 @@ import type { ComponentProps } from "react";
 
 import { PRIORITY, holdText, isOverdue, type Claim, type IssueLink, type PullRequest, type Ready, type Status, type Tag, type Task } from "./model";
 
-const fmtDate = (d: string) =>
+export const fmtDate =(d: string) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
-const fmtEstimate = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`);
+export const fmtEstimate =(m: number) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m`);
 
 // owner/repo#12 with a warning when the last push to GitHub failed. Not a
 // link on the card (the card itself is the click/drag target); the panel links.

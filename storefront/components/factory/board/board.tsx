@@ -27,7 +27,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, EllipsisIcon, PencilIcon, PlusIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, Columns3Icon, EllipsisIcon, ListIcon, PencilIcon, PlusIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { startTransition, useEffect, useMemo, useOptimistic, useRef, useState, type ReactNode } from "react";
 
@@ -56,10 +56,12 @@ import { Input } from "@/components/ui/input";
 import { cn } from "cn";
 
 import { FilterBar, type FilterPatch } from "./filter-bar";
+import { ListView } from "./list-view";
 import {
   afterIdOf,
   dependencyIndex,
   findColumn,
+  groupByStatus,
   hasFilters,
   matches,
   parseFilters,
@@ -103,6 +105,7 @@ export function Board({
   const params = useSearchParams();
   const filters = parseFilters(params);
   const filtering = hasFilters(filters);
+  const listView = params.get("view") === "list";
   const [editing, setEditing] = useState<string | null>(null); // status id in the settings dialog
   const base = useMemo(() => toView(board), [board]);
   const [view, apply] = useOptimistic(base, reduce);
@@ -131,9 +134,11 @@ export function Board({
   );
   const counts = (sid: string) => allColumns[sid]?.length ?? 0;
 
-  // URL state: ?task opens the sheet (server loads it); filters are client-only (replaceState).
+  // URL state: ?task opens the sheet (server loads it); filters and view are client-only (replaceState).
+  // Event handlers only. Reads the live URL: the debounced search calls an older closure,
+  // whose `params` would undo a view switch made in the meantime.
   const withParams = (patch: Record<string, string | null | undefined>) => {
-    const next = new URLSearchParams(params);
+    const next = new URLSearchParams(window.location.search);
     for (const [k, v] of Object.entries(patch)) (v ? next.set(k, v) : next.delete(k));
     const qs = next.toString();
     return qs ? `${pathname}?${qs}` : pathname;
@@ -141,6 +146,7 @@ export function Board({
   const openTaskKey = (t: Pick<Task, "number">) => router.push(withParams({ task: `${view.project.key}-${t.number}` }), { scroll: false });
   const closeTask = () => router.push(withParams({ task: null }), { scroll: false });
   const setFilter = (patch: FilterPatch) => window.history.replaceState(null, "", withParams(patch));
+  const setListView = (on: boolean) => window.history.replaceState(null, "", withParams({ view: on ? "list" : null }));
   const setArchived = (on: boolean) => router.replace(withParams({ archived: on ? "1" : null }), { scroll: false });
   const tags = useMemo(() => Object.fromEntries(view.tags.map((t) => [t.id, t])), [view.tags]);
   const taskById = (id: UniqueIdentifier) => Object.values(columns).flat().find((t) => t.id === id);
@@ -296,6 +302,16 @@ export function Board({
               Triage untriaged
             </Button>
           )}
+          <div role="group" aria-label="View" className="flex rounded-lg border p-0.5">
+            <Button size="sm" variant={listView ? "ghost" : "secondary"} aria-pressed={!listView} onClick={() => setListView(false)}>
+              <Columns3Icon data-icon="inline-start" />
+              Board
+            </Button>
+            <Button size="sm" variant={listView ? "secondary" : "ghost"} aria-pressed={listView} onClick={() => setListView(true)}>
+              <ListIcon data-icon="inline-start" />
+              List
+            </Button>
+          </div>
           <FilterBar
             filters={filters}
             tags={view.tags}
@@ -323,6 +339,17 @@ export function Board({
         </Alert>
       )}
 
+      {listView ? (
+        <ListView
+          groups={groupByStatus(view, filters)}
+          filtering={filtering}
+          label={`${view.project.name} tasks by status`}
+          projectKey={view.project.key}
+          tags={tags}
+          deps={deps}
+          onOpen={(t) => cardProps(t).onOpen()}
+        />
+      ) : (
       <DndContext
         id="board-dnd" // stable ids for SSR hydration
         sensors={sensors}
@@ -407,6 +434,7 @@ export function Board({
           )}
         </DragOverlay>
       </DndContext>
+      )}
 
       <TaskSheet
         open={Boolean(params.get("task"))}
