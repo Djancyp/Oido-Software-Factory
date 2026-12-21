@@ -187,8 +187,7 @@ CREATE TABLE task_tags (
 ## Security
 - Every handler first resolves the project by `(id, owner_id)`; child rows are addressed through that
   project id, so a valid task id from another project is 404.
-- Descriptions/comments are markdown rendered on the client with raw HTML disabled — no
-  `dangerouslySetInnerHTML`; links get `rel="noopener noreferrer"`.
+- Descriptions/comments are markdown rendered on the client with raw HTML disabled (`react-markdown` + `remark-gfm`, no `rehype-raw`) and never via `dangerouslySetInnerHTML`; links get `target="_blank"` and `rel="noopener noreferrer"`, and the default URL transform blocks `javascript:` URLs.
 - Server actions stay the only write path from the browser (existing CSRF/origin model); factory keeps
   `CrossOriginProtection`.
 - Size limits above bound per-request cost; `GET /board` capped at 5 000 tasks (409 → ask to archive).
@@ -272,7 +271,7 @@ CREATE TABLE task_tags (
 | Fractional keys grow unbounded | Rebalance column when any key > 50 chars (one tx). |
 | Scope creep toward full ClickUp | Phases; phase 3 items each need their own decision. |
 | Project-row lock contention once teams exist | Switch to per-status lock or advisory lock keyed by status id. |
-| XSS through markdown | Render with HTML disabled; no raw HTML passthrough. |
+| XSS through markdown | **Mitigated**: rendered with `react-markdown` + `remark-gfm`, raw HTML disabled (no `rehype-raw`, no `dangerouslySetInnerHTML`), default URL transform blocks `javascript:` links, links open with `target="_blank"` and `rel="noopener noreferrer"`. |
 | Status delete with tasks | FK `RESTRICT` + 409 + UI "move tasks to" flow. |
 
 ## Build order
@@ -281,5 +280,5 @@ CREATE TABLE task_tags (
 2. ✅ Board endpoints (statuses, tasks, tags, move) in `internal/api/board.go` + `api_test.go` cases: authz cross-project ids,
    concurrent moves, status delete 409, seeded statuses on project create.
 3. ✅ Storefront `board/page.js` + `components/factory/board/`: columns, cards, quick add, dnd-kit (pointer, touch, keyboard incl. ←/→ across columns), optimistic actions, column add/rename/move/collapse/delete.
-4. ✅ Task detail sheet (`?task=KEY`, fields save on blur/change) + tags (create/attach/detach) + filters in URL (`q`, `priority`, `tag`, `due`; `archived=1` server-side) + column settings dialog (colour, category, WIP). Description is stored Markdown but shown as plain text until a renderer is chosen.
+4. ✅ Task detail sheet (`?task=KEY`, fields save on blur/change) + tags (create/attach/detach) + filters in URL (`q`, `priority`, `tag`, `due`; `archived=1` server-side) + column settings dialog (colour, category, WIP). Description is stored Markdown and rendered in the sheet with `react-markdown` + `remark-gfm` (raw HTML disabled, links open in a new tab with `rel="noopener noreferrer"`).
 5. Phase 2 items, one PR each. Done: ✅ group-by (`?group=`).
