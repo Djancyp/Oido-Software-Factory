@@ -310,6 +310,19 @@ export async function setCheckCategories(projectId: Id, text: string) {
   return call(`${p(projectId)}/check-categories`, "PUT", { categories });
 }
 
+// Auto-merge criteria (OSF-30); the factory validates.
+export async function setAutoMerge(
+  projectId: Id,
+  b: { enabled: boolean; max_blast_radius: string; require_approval: boolean; method: string },
+) {
+  return call(`${p(projectId)}/auto-merge`, "PUT", {
+    enabled: !!b.enabled,
+    max_blast_radius: String(b.max_blast_radius),
+    require_approval: !!b.require_approval,
+    method: String(b.method),
+  });
+}
+
 // ---- members (pipeline.md). Owner adds by GitHub login; anyone can leave.
 
 export async function addMember(projectId: Id, login: string) {

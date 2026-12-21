@@ -42,6 +42,12 @@ UPDATE projects SET check_categories = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 RETURNING *;
 
+-- name: SetAutoMerge :one
+UPDATE projects SET auto_merge_enabled = $3, auto_merge_max_blast = $4, auto_merge_require_approval = $5,
+    auto_merge_method = $6, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING *;
+
 -- name: DeleteProject :execrows
 DELETE FROM projects WHERE id = $1 AND owner_id = $2;
 

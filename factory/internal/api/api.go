@@ -55,6 +55,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("DELETE /projects/{id}", requireUser(s.deleteProject))
 	mux.Handle("PUT /projects/{id}/protected-paths", requireUser(s.setProtectedPaths))
 	mux.Handle("PUT /projects/{id}/check-categories", requireUser(s.setCheckCategories))
+	mux.Handle("PUT /projects/{id}/auto-merge", requireUser(s.setAutoMerge))
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.allocateRepo)))
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
 	s.boardRoutes(mux)
@@ -247,6 +248,49 @@ func (s *Server) setCheckCategories(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		return record(r, q, id, noTask, "project.check_categories", map[string]any{"categories": cats})
+	})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// setAutoMerge: {"enabled", "max_blast_radius", "require_approval", "method"}
+// (owner). With it on, the factory merges a task's PR once every criterion
+// holds (OSF-30, pipeline.md ADR-P05). All four fields are required.
+func (s *Server) setAutoMerge(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		Enabled         *bool             `json:"enabled"`
+		MaxBlastRadius  store.BlastRadius `json:"max_blast_radius"`
+		RequireApproval *bool             `json:"require_approval"`
+		Method          store.MergeMethod `json:"method"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&b) != nil || b.Enabled == nil || b.RequireApproval == nil || !b.MaxBlastRadius.Valid() || !b.Method.Valid() {
+		http.Error(w, "need enabled, require_approval, max_blast_radius (low | medium | high) and method (merge | squash | rebase)", http.StatusBadRequest)
+		return
+	}
+	uid := userID(r.Context())
+	var p store.Project
+	err := s.tx(r.Context(), func(q *store.Queries) error {
+		old, err := q.GetProject(r.Context(), store.GetProjectParams{ID: id, UserID: uid})
+		if err != nil {
+			return err
+		}
+		if p, err = q.SetAutoMerge(r.Context(), store.SetAutoMergeParams{ID: id, OwnerID: uid, AutoMergeEnabled: *b.Enabled,
+			AutoMergeMaxBlast: b.MaxBlastRadius, AutoMergeRequireApproval: *b.RequireApproval, AutoMergeMethod: b.Method}); err != nil {
+			return err
+		}
+		settings := func(p store.Project) map[string]any {
+			return map[string]any{"enabled": p.AutoMergeEnabled, "max_blast_radius": p.AutoMergeMaxBlast,
+				"require_approval": p.AutoMergeRequireApproval, "method": p.AutoMergeMethod}
+		}
+		return record(r, q, id, noTask, "project.auto_merge", map[string]any{"old": settings(old), "new": settings(p)})
 	})
 	if s.writeErr(w, r, err) {
 		return

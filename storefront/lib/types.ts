@@ -13,6 +13,10 @@ export type Project = {
   next_task_number: number;
   protected_paths: string[];
   check_categories: Record<string, "static" | "dynamic" | "other">; // check run name (lower case) →
+  auto_merge_enabled: boolean;
+  auto_merge_max_blast: "low" | "medium" | "high";
+  auto_merge_require_approval: boolean;
+  auto_merge_method: "merge" | "squash" | "rebase";
 };
 
 // GET /projects/{id} .repos (store.ListProjectReposRow).

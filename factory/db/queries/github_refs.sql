@@ -96,3 +96,18 @@ UPDATE task_pull_requests SET review_state = $3 WHERE github_repo_id = $1 AND nu
 -- name: CountFeedback :one
 SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback';
 
+
+-- ---------- auto-merge (OSF-30, ADR-P05) ----------
+
+-- Projects with auto-merge on that have the repo, with their criteria.
+-- name: AutoMergeProjects :many
+SELECT p.id, p.key, p.protected_paths, p.auto_merge_max_blast, p.auto_merge_require_approval, p.auto_merge_method,
+       pr.installation_id
+FROM project_repos pr JOIN projects p ON p.id = pr.project_id
+WHERE pr.github_repo_id = $1 AND p.auto_merge_enabled;
+
+-- Tasks of one project a PR is linked to: their predicted scope.
+-- name: AutoMergeTasks :many
+SELECT t.id, t.blast_radius, t.touches
+FROM task_pull_requests tp JOIN tasks t ON t.id = tp.task_id
+WHERE tp.project_id = $1 AND tp.github_repo_id = $2 AND tp.number = $3;

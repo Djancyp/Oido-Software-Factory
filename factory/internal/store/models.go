@@ -173,6 +173,59 @@ func (e BlastRadius) Valid() bool {
 	return false
 }
 
+type MergeMethod string
+
+const (
+	MergeMethodMerge  MergeMethod = "merge"
+	MergeMethodSquash MergeMethod = "squash"
+	MergeMethodRebase MergeMethod = "rebase"
+)
+
+func (e *MergeMethod) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = MergeMethod(s)
+	case string:
+		*e = MergeMethod(s)
+	default:
+		return fmt.Errorf("unsupported scan type for MergeMethod: %T", src)
+	}
+	return nil
+}
+
+type NullMergeMethod struct {
+	MergeMethod MergeMethod `json:"merge_method"`
+	Valid       bool        `json:"valid"` // Valid is true if MergeMethod is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullMergeMethod) Scan(value interface{}) error {
+	if value == nil {
+		ns.MergeMethod, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.MergeMethod.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullMergeMethod) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.MergeMethod), nil
+}
+
+func (e MergeMethod) Valid() bool {
+	switch e {
+	case MergeMethodMerge,
+		MergeMethodSquash,
+		MergeMethodRebase:
+		return true
+	}
+	return false
+}
+
 type StatusCategory string
 
 const (
@@ -407,15 +460,19 @@ type PrCheck struct {
 }
 
 type Project struct {
-	ID              pgtype.UUID        `json:"id"`
-	OwnerID         pgtype.UUID        `json:"owner_id"`
-	Name            string             `json:"name"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	Key             string             `json:"key"`
-	NextTaskNumber  int32              `json:"next_task_number"`
-	ProtectedPaths  []string           `json:"protected_paths"`
-	CheckCategories json.RawMessage    `json:"check_categories"`
+	ID                       pgtype.UUID        `json:"id"`
+	OwnerID                  pgtype.UUID        `json:"owner_id"`
+	Name                     string             `json:"name"`
+	CreatedAt                pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
+	Key                      string             `json:"key"`
+	NextTaskNumber           int32              `json:"next_task_number"`
+	ProtectedPaths           []string           `json:"protected_paths"`
+	CheckCategories          json.RawMessage    `json:"check_categories"`
+	AutoMergeEnabled         bool               `json:"auto_merge_enabled"`
+	AutoMergeMaxBlast        BlastRadius        `json:"auto_merge_max_blast"`
+	AutoMergeRequireApproval bool               `json:"auto_merge_require_approval"`
+	AutoMergeMethod          MergeMethod        `json:"auto_merge_method"`
 }
 
 type ProjectMember struct {
