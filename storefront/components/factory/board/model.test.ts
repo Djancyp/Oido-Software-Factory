@@ -1,8 +1,8 @@
-// node --test components/factory/board/
+// npm test
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { afterIdOf, isOverdue, reduce, toView, unpredicted } from "./model.ts";
+import { afterIdOf, isOverdue, reduce, toView, unpredicted, type Board, type Status } from "./model.ts";
 
 const board = {
   project: { key: "OSF" },
@@ -16,7 +16,7 @@ const board = {
     { id: "t1", status_id: "todo", position: "a1" },
     { id: "t3", status_id: "done", position: "a1", completed_at: "x" },
   ],
-};
+} as unknown as Board; // only the fields the model reads
 
 test("toView orders statuses and tasks by position", () => {
   const v = toView(board);
@@ -42,7 +42,7 @@ test("move within a column, and unknown ids are no-ops", () => {
 });
 
 test("statuses: add, move, rename, delete only when empty", () => {
-  let v = reduce(toView(board), { type: "addStatus", status: { id: "rev", name: "Review" } });
+  let v = reduce(toView(board), { type: "addStatus", status: { id: "rev", name: "Review" } as Status });
   v = reduce(v, { type: "moveStatus", statusId: "rev", afterId: null });
   assert.deepEqual(v.statuses.map((s) => s.id), ["rev", "todo", "done"]);
   v = reduce(v, { type: "renameStatus", statusId: "rev", name: "QA" });
@@ -64,8 +64,8 @@ test("afterIdOf and isOverdue", () => {
 import { matches, parseFilters } from "./model.ts";
 
 test("filters", () => {
-  const f = (qs) => parseFilters(new URLSearchParams(qs));
-  const t = { title: "Fix Login", number: 42, priority: "high", tag_ids: ["bug"], due_at: "2026-01-05" };
+  const f = (qs: string) => parseFilters(new URLSearchParams(qs));
+  const t = { title: "Fix Login", number: 42, priority: "high" as const, tag_ids: ["bug"], due_at: "2026-01-05" as string | null };
   const today = "2026-01-03";
   assert.equal(matches(t, f(""), today), true);
   assert.equal(matches(t, f("q=login"), today), true);
@@ -101,9 +101,9 @@ test("dependencyIndex: open blockers, reverse edges, missing counts as open", as
 });
 
 test("unpredicted: files outside the refiner's touches", () => {
-  const ev = (touched) => [{ kind: "complete", detail: { role: "code", touched } }];
+  const ev = (touched: string[]) => [{ kind: "complete", detail: { role: "code", touched } }];
   assert.equal(unpredicted([], ev(["a.js"])), null);
   assert.equal(unpredicted(["src/"], []), null);
   const r = unpredicted(["src/", "cart.js"], ev(["src/a.js", "cart.js", "srcx/b.js", "README.md"]));
-  assert.deepEqual(r.extra, ["srcx/b.js", "README.md"]);
+  assert.deepEqual(r?.extra, ["srcx/b.js", "README.md"]);
 });

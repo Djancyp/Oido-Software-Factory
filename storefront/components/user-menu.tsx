@@ -15,8 +15,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import type { Me } from "@/lib/auth";
 
-export function UserMenu({ me }) {
+export function UserMenu({ me }: { me: Me }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
 

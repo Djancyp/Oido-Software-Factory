@@ -15,34 +15,36 @@ import {
 
 export const MAX_UPLOAD = 100 * 2 ** 20; // the factory's cap (files.go)
 
-export const fmtSize = (n) =>
+export type PreviewFile = { name: string; path: string; size?: number };
+
+export const fmtSize = (n: number) =>
   n < 1024 ? `${n} B` : n < 2 ** 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 2 ** 20).toFixed(1)} MB`;
 
 // Mirrors previewType in factory/internal/api/files.go: the factory serves
 // ?inline=1 with a real type only for these extensions, so anything else
 // would arrive as a download anyway.
-const KINDS = {
+const KINDS: Record<string, string> = {
   image: "png jpg jpeg gif webp avif",
   video: "mp4 webm",
   audio: "mp3 ogg wav",
   pdf: "pdf",
   text: "txt md log csv json yaml yml toml go js ts py rs sql sh",
 };
-const BY_EXT = Object.fromEntries(Object.entries(KINDS).flatMap(([k, exts]) => exts.split(" ").map((e) => [e, k])));
+const BY_EXT: Record<string, string> = Object.fromEntries(Object.entries(KINDS).flatMap(([k, exts]) => exts.split(" ").map((e) => [e, k])));
 
-export function previewKind(name) {
+export function previewKind(name: string) {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? (BY_EXT[name.slice(dot + 1).toLowerCase()] ?? null) : null;
 }
 
-export const contentURL = (api, path, inline) =>
+export const contentURL = (api: string, path: string, inline?: boolean) =>
   `${api}/files/content?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`;
 
 const TEXT_LIMIT = 2 ** 20;
 
 // The first MiB of a text file, as text: React escapes it, nothing renders.
-function TextPreview({ src, size }) {
-  const [state, setState] = useState({ text: null, error: null });
+function TextPreview({ src, size }: { src: string; size?: number }) {
+  const [state, setState] = useState<{ text: string | null; error: string | null }>({ text: null, error: null });
   useEffect(() => {
     const ctl = new AbortController();
     fetch(src, {
@@ -62,15 +64,15 @@ function TextPreview({ src, size }) {
       <pre className="max-h-[60vh] overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap">
         {state.text}
       </pre>
-      {size > TEXT_LIMIT && <p className="text-xs text-muted-foreground">Showing the first 1 MB.</p>}
+      {(size ?? 0) > TEXT_LIMIT && <p className="text-xs text-muted-foreground">Showing the first 1 MB.</p>}
     </>
   );
 }
 
 // Preview dialog for one file ({name, path, size}); null = closed.
-export function FilePreview({ api, file, onClose }) {
-  const kind = file && previewKind(file.name);
-  const inline = file && contentURL(api, file.path, true);
+export function FilePreview({ api, file, onClose }: { api: string; file: PreviewFile | null; onClose: () => void }) {
+  const kind = file ? previewKind(file.name) : null;
+  const inline = file ? contentURL(api, file.path, true) : undefined;
   return (
     <Dialog open={Boolean(file)} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-3xl">
@@ -82,11 +84,11 @@ export function FilePreview({ api, file, onClose }) {
           </DialogDescription>
         </DialogHeader>
         {kind === "image" && (
-          <img src={inline} alt={file.name} className="mx-auto max-h-[60vh] max-w-full object-contain" />
+          <img src={inline} alt={file!.name} className="mx-auto max-h-[60vh] max-w-full object-contain" />
         )}
         {kind === "video" && <video src={inline} controls className="max-h-[60vh] w-full" />}
         {kind === "audio" && <audio src={inline} controls className="w-full" />}
-        {kind === "text" && <TextPreview src={inline} size={file.size} />}
+        {kind === "text" && <TextPreview src={inline!} size={file!.size} />}
         {kind === "pdf" && <p className="text-sm text-muted-foreground">PDFs open in a new tab.</p>}
         <DialogFooter>
           {kind === "pdf" && (

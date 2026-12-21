@@ -57,3 +57,15 @@ export type TriageSettings = { available: boolean; enabled: boolean; auto_apply:
 
 // What client components get back from a server action.
 export type ActionResult = { error?: string | null } | undefined;
+
+// What an agent reports about itself (factory api/agent.go clientInfo); unverified.
+export type AgentClient = { osf?: string; runtime?: string; model?: string; host?: string };
+
+// GET /agent-logins/{code}.
+export type AgentLogin = { client: AgentClient | null; created_at: string; expires_at: string };
+
+// GET /projects/{id}/files entries (factory internal/files Entry).
+export type FileEntry = { name: string; path: string; size?: number; modified?: string };
+
+// A task's attachment (factory api/files.go attachmentJSON).
+export type Attachment = { path: string; name: string; size: number; missing?: boolean; attached_at: string };

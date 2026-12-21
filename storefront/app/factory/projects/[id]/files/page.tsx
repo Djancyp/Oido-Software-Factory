@@ -3,14 +3,15 @@ import { notFound, redirect } from "next/navigation";
 import { ProjectFiles } from "@/components/factory/files/project-files";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { factory } from "@/lib/auth";
+import type { FileEntry } from "@/lib/types";
 
 export const metadata = { title: "Project Files | Oido Software Factory" };
 
 // Project files (docs/architecture/files.md); ?prefix=a/b opens a folder.
-export default async function FilesPage({ params, searchParams }) {
+export default async function FilesPage({ params, searchParams }: PageProps<"/factory/projects/[id]/files">) {
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   const prefix = typeof sp.prefix === "string" ? sp.prefix : "";
-  const { status, data } = await factory(
+  const { status, data } = await factory<{ prefix: string; folders: FileEntry[]; files: FileEntry[] }>(
     `/projects/${encodeURIComponent(id)}/files?prefix=${encodeURIComponent(prefix)}`,
   );
   if (status === 401) redirect("/");
@@ -28,5 +29,6 @@ export default async function FilesPage({ params, searchParams }) {
       </Empty>
     );
   }
-  return <ProjectFiles projectId={id} prefix={data.prefix} folders={data.folders} files={data.files} />;
+  const list = data!;
+  return <ProjectFiles projectId={id} prefix={list.prefix} folders={list.folders} files={list.files} />;
 }

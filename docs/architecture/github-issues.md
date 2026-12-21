@@ -295,6 +295,6 @@ Gateway (internal port only, ADR-I02):
    factory consumer → acked.
 4. ✅ Storefront: sync toggle + error on project overview, `owner/repo#n` on cards and panel,
    "Create issue in…" in the panel.
-   Built: switch + Resync + stored error per repo on the project overview (`issue-sync.jsx`);
+   Built: switch + Resync + stored error per repo on the project overview (`issue-sync.tsx`);
    `repo#n` badge on cards (warning icon on push error); panel: issue link, push error, "Create
    issue in…" (repos syncing into the project), delete disabled with reason for linked tasks.

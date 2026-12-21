@@ -2,22 +2,32 @@ import { ArrowRightIcon, BotIcon, LockIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
-import { quiet } from "@/components/factory/activity/model";
+import { quiet, type ActivityPage, type Flow as FlowData } from "@/components/factory/activity/model";
 import { Flow } from "@/components/factory/activity/flow";
 import { LiveActivity } from "@/components/factory/activity/live-activity";
-import { HOLD_REASONS, PRIORITY, isOverdue, toView } from "@/components/factory/board/model";
+import {
+  HOLD_REASONS,
+  PRIORITY,
+  isOverdue,
+  toView,
+  type Board,
+  type QueueEntry,
+} from "@/components/factory/board/model";
 import { RepoMeta } from "@/components/factory/repo-stats";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import type { ReactNode } from "react";
+
 import { factory } from "@/lib/auth";
+import type { Project, ProjectRepo } from "@/lib/types";
 
 export const metadata = { title: "Project | Oido Software Factory" };
 
-const fmtDate = (d) =>
+const fmtDate = (d: string) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
-function Stat({ label, value, hint }) {
+function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: ReactNode }) {
   return (
     <Card size="sm">
       <CardHeader>
@@ -30,7 +40,9 @@ function Stat({ label, value, hint }) {
 }
 
 // Horizontal bar rows; width relative to the largest row.
-function Bars({ rows, label }) {
+type Bar = { key: string; label: string; count: number; color?: string; className?: string };
+
+function Bars({ rows, label }: { rows: Bar[]; label: string }) {
   const max = Math.max(1, ...rows.map((r) => r.count));
   return (
     <ul aria-label={label} className="flex flex-col gap-2">
@@ -53,20 +65,20 @@ function Bars({ rows, label }) {
   );
 }
 
-export default async function ProjectPage({ params }) {
+export default async function ProjectPage({ params }: PageProps<"/factory/projects/[id]">) {
   const { id } = await params;
   const base = `/projects/${encodeURIComponent(id)}`;
   const [proj, board, activity, ready, flow] = await Promise.all([
-    factory(base),
-    factory(`${base}/board`),
-    factory(`${base}/activity`),
-    factory(`${base}/ready`),
-    factory(`${base}/flow`),
+    factory<{ project: Project; repos: ProjectRepo[] }>(base),
+    factory<Board>(`${base}/board`),
+    factory<ActivityPage>(`${base}/activity`),
+    factory<{ tasks: QueueEntry[] }>(`${base}/ready`),
+    factory<FlowData>(`${base}/flow`),
   ]);
   if (proj.status === 401 || board.status === 401) redirect("/");
   if (proj.status === 404) notFound();
-  const { project, repos } = proj.data;
-  const href = (p) => `/factory/projects/${project.id}${p}`;
+  const { project, repos } = proj.data!;
+  const href = (p: string) => `/factory/projects/${project.id}${p}`;
 
   const header = (
     <div className="flex flex-wrap items-start justify-between gap-4">
@@ -94,7 +106,8 @@ export default async function ProjectPage({ params }) {
     );
   }
 
-  const { statuses, tasks, github, triage, claims } = board.data;
+  const boardData = board.data!;
+  const { statuses, tasks, github, triage, claims } = boardData;
   const category = Object.fromEntries(statuses.map((s) => [s.id, s.category]));
   const open = tasks.filter((t) => category[t.status_id] !== "done");
   const active = open.filter((t) => category[t.status_id] === "active");
@@ -103,14 +116,14 @@ export default async function ProjectPage({ params }) {
   const today = new Date().toISOString().slice(0, 10);
   const upcoming = open
     .filter((t) => t.due_at)
-    .sort((a, b) => (a.due_at < b.due_at ? -1 : a.due_at > b.due_at ? 1 : 0))
+    .sort((a, b) => (a.due_at! < b.due_at! ? -1 : a.due_at! > b.due_at! ? 1 : 0))
     .slice(0, 6);
   const synced = Object.keys(github ?? {}).length;
   const suggestions = Object.values(triage?.tasks ?? {}).reduce((n, c) => n + c, 0);
 
-  const view = toView(board.data);
-  const byStatus = view.statuses.map((s) => ({ key: s.id, label: s.name, color: s.color, count: view.columns[s.id].length }));
-  const byPriority = Object.entries(PRIORITY).map(([p, { label, className }]) => ({
+  const view = toView(boardData);
+  const byStatus: Bar[] = view.statuses.map((s) => ({ key: s.id, label: s.name, color: s.color, count: view.columns[s.id].length }));
+  const byPriority: Bar[] = Object.entries(PRIORITY).map(([p, { label, className }]) => ({
     key: p,
     label,
     className,
@@ -123,18 +136,18 @@ export default async function ProjectPage({ params }) {
     .map(([id, c]) => ({ ...c, task: taskById[id] }))
     .filter((c) => c.task)
     .sort((a, b) => (a.claimed_at < b.claimed_at ? -1 : 1));
-  const queue = ready.status === 200 ? ready.data.tasks : [];
+  const queue = (ready.status === 200 && ready.data?.tasks) || [];
   const nextUp = ["refine", "code"].map((role) => ({
     role,
-    ready: queue.filter((q) => q.role === role && q.rank > 0).sort((a, b) => a.rank - b.rank),
+    ready: queue.filter((q) => (q.rank ?? 0) > 0).filter((q) => q.role === role).sort((a, b) => a.rank! - b.rank!),
     held: queue.filter((q) => q.role === role && !q.rank),
   }));
-  const heldBy = (held) =>
+  const heldBy = (held: QueueEntry[]) =>
     Object.entries(
-      held.flatMap((q) => q.reasons).reduce((m, r) => ({ ...m, [r]: (m[r] ?? 0) + 1 }), {}),
+      held.flatMap((q) => q.reasons ?? []).reduce<Record<string, number>>((m, r) => ({ ...m, [r]: (m[r] ?? 0) + 1 }), {}),
     ).sort((a, b) => b[1] - a[1]);
   // elapsed, not a clock time: the server's time zone isn't the reader's
-  const since = (iso) => {
+  const since = (iso: string) => {
     const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60_000));
     return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
   };
@@ -209,9 +222,9 @@ export default async function ProjectPage({ params }) {
         </Card>
       </section>
 
-      {flow.status === 200 && <Flow projectId={project.id} initial={flow.data} />}
+      {flow.status === 200 && <Flow projectId={project.id} initial={flow.data!} />}
 
-      {activity.status === 200 && <LiveActivity projectId={project.id} projectKey={project.key} initial={activity.data} />}
+      {activity.status === 200 && <LiveActivity projectId={project.id} projectKey={project.key} initial={activity.data!} />}
 
       <section aria-label="Summary" className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Stat label="Open tasks" value={open.length} />
@@ -255,8 +268,8 @@ export default async function ProjectPage({ params }) {
                     <Link href={href(`/board?task=${project.key}-${t.number}`)} className="min-w-0 flex-1 truncate hover:underline">
                       {t.title}
                     </Link>
-                    <span className={`shrink-0 text-xs ${t.due_at < today ? "text-destructive" : "text-muted-foreground"}`}>
-                      {fmtDate(t.due_at)}
+                    <span className={`shrink-0 text-xs ${t.due_at! < today ? "text-destructive" : "text-muted-foreground"}`}>
+                      {fmtDate(t.due_at!)}
                     </span>
                   </li>
                 ))}

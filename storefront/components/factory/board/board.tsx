@@ -68,6 +68,8 @@ import {
   type Action,
   type Board as BoardData,
   type Columns,
+  type OpenTask,
+  type SyncedRepo,
   type Status,
   type Task,
 } from "./model";
@@ -87,15 +89,14 @@ const tmpId = () => `tmp-${crypto.randomUUID()}`;
 // every mutation is applied optimistically, then the server action runs and
 // refresh() brings back the truth (ADR-B05). During a drag, `drag` holds a
 // working copy of the columns so cards can preview across columns.
-// openTask: GET /projects/{id}/tasks/{tid} for ?task, shaped by TaskSheet (still JS).
 export function Board({
   board,
   openTask,
   syncedRepos = [],
 }: {
   board: BoardData;
-  openTask: (Task & Record<string, unknown>) | null;
-  syncedRepos?: unknown[];
+  openTask: OpenTask;
+  syncedRepos?: SyncedRepo[];
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -114,6 +115,7 @@ export function Board({
   useLiveBoard(board.project.id, router);
 
   const pid = board.project.id;
+  const openId = openTask && "id" in openTask ? openTask.id : undefined;
   const allColumns = drag?.columns ?? view.columns;
   // Filters only hide cards; drops still compute after_id from the visible
   // neighbour, which is a valid position in the full column too.
@@ -415,11 +417,11 @@ export function Board({
         tags={view.tags}
         syncedRepos={syncedRepos}
         triageEnabled={triageOn}
-        deps={openTask?.id ? deps[openTask.id] : undefined}
-        queue={openTask?.id ? board.ready?.[openTask.id] : undefined}
-        prs={openTask?.id ? board.prs?.[openTask.id] : undefined}
+        deps={openId ? deps[openId] : undefined}
+        queue={openId ? board.ready?.[openId] : undefined}
+        prs={openId ? board.prs?.[openId] : undefined}
         allTasks={board.tasks}
-        onMove={(sid: string) => openTask?.id && moveToEnd(openTask.id, sid)}
+        onMove={(sid: string) => openId && moveToEnd(openId, sid)}
         onClose={closeTask}
       />
       <StatusDialog

@@ -8,9 +8,18 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import type { Project } from "@/lib/types";
 
-export function ApproveForm({ code, projects, defaultName }) {
-  const [state, action, pending] = useActionState(approveLogin, { error: null, done: null });
+export function ApproveForm({
+  code,
+  projects,
+  defaultName,
+}: {
+  code: string;
+  projects: Pick<Project, "id" | "name" | "key">[];
+  defaultName: string;
+}) {
+  const [state, action, pending] = useActionState(approveLogin, {});
 
   if (state.done) {
     return (

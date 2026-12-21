@@ -96,13 +96,15 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
 };
 
 // describe: what happened, after the actor's name.
-export function describe(e: ActivityEvent) {
+type Described = Pick<ActivityEvent, "action" | "task_key" | "detail">;
+
+export function describe(e: Described) {
   const f = TEXT[e.action];
   return f ? f(e.detail ?? {}, e.task_key ?? "a deleted task") : e.action;
 }
 
 // The agent's own words worth showing under the line (summary, note), as data.
-export const quote = (e: ActivityEvent) =>
+export const quote = (e: Described) =>
   e.action.startsWith("agent.") || e.action === "pr.feedback" ? (e.detail?.note || e.detail?.summary || "") : "";
 
 // merge newer events onto a newest-first list, without duplicates.

@@ -5,7 +5,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "typecheck": "next typegen && tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "node --test 'components/**/*.test.ts'"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

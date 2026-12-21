@@ -331,7 +331,7 @@ touches?, blockers?, priority?, split?}`; refine fields on a code claim → 400.
    - Not built: re-judging blast radius from the real diff, or holding a PR whose changes hit a
      protected path the refiner missed. Add to the quality stage if predictions prove unreliable.
    - Tests: requeue block and `touched` in `TestAgentFlow`, `TestChangedFiles` (real git),
-     `unpredicted` in `model.test.mjs`.
+     `unpredicted` in `model.test.ts`.
 
 ## Live verification (2026-12-20, `Djancyp/osf-e2e`, project OE)
 

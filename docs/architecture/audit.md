@@ -226,7 +226,7 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    board's `claims` (agent · person, refining/coding, ticket, latest note, time working, runtime ·
    model · host as reported; "hasn't checked in lately" when the lease has < 10 min left). **Agent
    queue** from `/ready`: per role, the next three and held counts by reason. **Activity**
-   (`components/factory/activity/live-activity.jsx`): server-rendered first page, then live — the
+   (`components/factory/activity/live-activity.tsx`): server-rendered first page, then live — the
    project stream's `activity` → `?after=<newest id>` (reconnect does the same; `has_more` reloads the
    top), `change` → `router.refresh()` for the other cards; area filter, "Show older" (`?before`).
    Wording in `activity/model.js` (tested); agent text shown as plain text. Times are formatted in the
@@ -238,7 +238,7 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    complete/release/expire on the task; release/expire count as given back); median wait from the
    coding hand-back to `pr.merged`; tasks and rounds sent back by CI/review; coding hand-backs whose
    `touched` files fall outside the task's `touches` (`queue.Outside`, same path rule as the policy
-   gate). UI `activity/flow.jsx`: tiles plus a one-series daily bar chart with per-bar tooltips and a
+   gate). UI `activity/flow.tsx`: tiles plus a one-series daily bar chart with per-bar tooltips and a
    table view. Test `TestFlow` (known durations), `TestOutside`, `duration()`.
    ponytail: on-request aggregation; a daily rollup table when big projects make it slow.
 6. Retention job (drop old partitions), operator pseudonymise function. ✅

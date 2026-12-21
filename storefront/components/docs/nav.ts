@@ -50,5 +50,5 @@ export const DOCS_NAV = [
   },
 ];
 
-export const href = (slug) => (slug ? `/docs/${slug}` : "/docs");
+export const href = (slug: string) => (slug ? `/docs/${slug}` : "/docs");
 export const FLAT = DOCS_NAV.flatMap((s) => s.pages);

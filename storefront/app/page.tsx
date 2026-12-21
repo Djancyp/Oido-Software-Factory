@@ -1,4 +1,5 @@
 import { CheckIcon, GitPullRequestArrowIcon, FactoryIcon, LogInIcon } from "lucide-react";
+import type { ComponentProps, CSSProperties } from "react";
 
 import { Button } from "@/components/ui/button";
 import { getMe } from "@/lib/auth";
@@ -26,7 +27,7 @@ const FACTS = [
   },
 ];
 
-function SignIn({ size = "default" }) {
+function SignIn({ size = "default" }: { size?: ComponentProps<typeof Button>["size"] }) {
   return (
     <Button size={size} render={<a href="/api/auth/github?next=/factory" />} nativeButton={false}>
       <LogInIcon data-icon="inline-start" />
@@ -103,7 +104,7 @@ export default async function Home() {
                   <li
                     key={step}
                     className="run-step grid grid-cols-[20px_1fr] gap-x-3 gap-y-1 border-b border-white/10 py-4 last:border-0 sm:grid-cols-[20px_9rem_1fr]"
-                    style={{ "--step": i }}
+                    style={{ "--step": i } as CSSProperties}
                   >
                     {last ? (
                       <GitPullRequestArrowIcon className="mt-0.5 size-4 text-[#fdfdfc]" aria-hidden />

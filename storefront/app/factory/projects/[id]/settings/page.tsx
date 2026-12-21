@@ -10,28 +10,30 @@ import { ProtectedPaths } from "@/components/factory/protected-paths";
 import { TriageHints, TriageKey } from "@/components/factory/triage-settings";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import type { Board } from "@/components/factory/board/model";
 import { factory, getInstallations, getMe } from "@/lib/auth";
+import type { AgentToken, Member, Project, ProjectRepo, TriageSettings } from "@/lib/types";
 
 export const metadata = { title: "Project Settings | Oido Software Factory" };
 
-export default async function SettingsPage({ params }) {
+export default async function SettingsPage({ params }: PageProps<"/factory/projects/[id]/settings">) {
   const { id } = await params;
   const base = `/projects/${encodeURIComponent(id)}`;
   const [proj, triage, board, installations, tokens, members, me] = await Promise.all([
-    factory(base),
-    factory(`${base}/triage`),
-    factory(`${base}/board`),
+    factory<{ project: Project; repos: ProjectRepo[] }>(base),
+    factory<TriageSettings>(`${base}/triage`),
+    factory<Board>(`${base}/board`),
     getInstallations(),
-    factory(`${base}/agent-tokens`),
-    factory(`${base}/members`),
+    factory<AgentToken[]>(`${base}/agent-tokens`),
+    factory<Member[]>(`${base}/members`),
     getMe(),
   ]);
   if (proj.status === 401 || triage.status === 401) redirect("/");
   if (proj.status === 404 || triage.status === 404) notFound();
-  const { project, repos } = proj.data;
-  const { available, enabled, auto_apply } = triage.data;
-  const statuses = board.status === 200 ? board.data.statuses : [];
-  const tags = board.status === 200 ? board.data.tags : [];
+  const { project, repos } = proj.data!;
+  const { available, enabled, auto_apply } = triage.data!;
+  const statuses = (board.status === 200 && board.data?.statuses) || [];
+  const tags = (board.status === 200 && board.data?.tags) || [];
   // Members see the team and their tokens; settings stay with the owner.
   const isOwner = project.owner_id === me?.id;
 
@@ -43,7 +45,7 @@ export default async function SettingsPage({ params }) {
         <AccordionItem value="members" className="px-4">
           <AccordionTrigger className="text-lg font-semibold">Members</AccordionTrigger>
           <AccordionContent className="pt-2 pb-6">
-            <ProjectMembers projectId={id} members={members.status === 200 ? members.data : []} me={me?.id} />
+            <ProjectMembers projectId={id} members={(members.status === 200 && members.data) || []} me={me?.id ?? ""} />
           </AccordionContent>
         </AccordionItem>
 
@@ -98,7 +100,7 @@ export default async function SettingsPage({ params }) {
                       kind="status"
                       items={statuses.map((s) => ({
                         ...s,
-                        disabled: s.category === "done" ? "done column" : null,
+                        disabled: s.category === "done" ? "done column" : undefined,
                       }))}
                     />
                   </section>
@@ -142,7 +144,7 @@ export default async function SettingsPage({ params }) {
               in your checkout, <code className="font-mono">claude mcp add osf -- osf mcp</code>. Or drive it by hand with{" "}
               <code className="font-mono">osf next</code>.
             </p>
-            <AgentTokens projectId={id} tokens={tokens.status === 200 ? tokens.data : []} isOwner={isOwner} />
+            <AgentTokens projectId={id} tokens={(tokens.status === 200 && tokens.data) || []} isOwner={isOwner} />
             {isOwner && <ProtectedPaths projectId={id} paths={project.protected_paths ?? []} />}
           </AccordionContent>
         </AccordionItem>

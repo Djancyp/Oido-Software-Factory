@@ -47,18 +47,54 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "cn";
 
-import { PRIORITY, holdText, unpredicted } from "./model";
+import type { ReactNode } from "react";
+
+import type { Result } from "@/app/factory/projects/[id]/board/actions";
+
+import {
+  PRIORITY,
+  holdText,
+  unpredicted,
+  type AgentEvent,
+  type DepInfo,
+  type IssueLink,
+  type OpenTask,
+  type PullRequest,
+  type Ready,
+  type Status,
+  type SyncedRepo,
+  type Tag,
+  type Task,
+  type TaskDetail,
+  type TaskTriage,
+  type TriageAction,
+} from "./model";
+
+type SheetProps = {
+  projectId: string;
+  projectKey: string;
+  statuses: Status[];
+  tags: Tag[];
+  syncedRepos: SyncedRepo[];
+  triageEnabled: boolean;
+  deps?: DepInfo;
+  queue?: Ready;
+  prs?: PullRequest[];
+  allTasks: Task[];
+  onMove: (statusId: string) => void;
+  onClose: () => void;
+};
 
 export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#87909e"];
 
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
-export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }) {
+export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
       <SheetContent side="right" className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
-        {task?.notFound ? (
+        {task && "notFound" in task ? (
           <SheetHeader>
             <SheetTitle>Task not found</SheetTitle>
             <SheetDescription>{task.notFound} doesn&apos;t exist in this project, or it was deleted.</SheetDescription>
@@ -88,16 +124,16 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, s
   );
 }
 
-function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }) {
+function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, triageEnabled, deps, queue, prs, allTasks, onMove, onClose }: SheetProps & { task: TaskDetail }) {
   const [pending, startTransition] = useTransition();
-  const [error, setError] = useState(null);
-  const run = (fn) =>
+  const [error, setError] = useState<string | null>(null);
+  const run = (fn: () => Promise<Result | undefined>) =>
     startTransition(async () => {
       setError(null);
       const res = await fn();
       if (res?.error) setError(res.error);
     });
-  const save = (field, value) => {
+  const save = (field: keyof TaskDetail, value: string | number | boolean | null) => {
     if ((task[field] ?? null) === value) return;
     run(() => updateTask(projectId, task.id, { [field]: value }));
   };
@@ -266,7 +302,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
                 </span>
               )}
             </p>
-            {task.touches?.length > 0 && (
+            {!!task.touches?.length && (
               <ul className="flex flex-wrap gap-1 text-xs" aria-label="Paths it changes">
                 {task.touches.map((p) => (
                   <li key={p} className="rounded bg-muted px-1.5 py-0.5 font-mono">
@@ -313,7 +349,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
           </Field>
         )}
 
-        {prs?.length > 0 && (
+        {!!prs?.length && (
           <Field>
             <FieldLabel id="task-prs-label">Pull requests</FieldLabel>
             <ul className="flex flex-col gap-1 text-sm" aria-labelledby="task-prs-label">
@@ -332,7 +368,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
           </Field>
         )}
 
-        {task.agent_events?.length > 0 && <AgentActivity events={task.agent_events} />}
+        {!!task.agent_events?.length && <AgentActivity events={task.agent_events} />}
 
         <DependencySection
           task={task}
@@ -350,8 +386,8 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
             triage={task.triage}
             disabled={pending}
             onRun={() => run(() => triageTask(projectId, task.id))}
-            onAnswer={(i, accept) => run(() => answerSuggestion(projectId, task.triage.run.id, i, accept))}
-            onUndo={() => run(() => undoTriage(projectId, task.triage.run.id))}
+            onAnswer={(i, accept) => run(() => answerSuggestion(projectId, task.triage!.run!.id, i, accept))}
+            onUndo={() => run(() => undoTriage(projectId, task.triage!.run!.id))}
           />
         )}
 
@@ -414,7 +450,17 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, syncedRepos, tr
 }
 
 // Two-step delete inside the sheet: no modal on top of a modal.
-function DeleteButton({ label, disabled, disabledReason, onConfirm }) {
+function DeleteButton({
+  label,
+  disabled,
+  disabledReason,
+  onConfirm,
+}: {
+  label: string;
+  disabled: boolean;
+  disabledReason?: string | null;
+  onConfirm: () => void;
+}) {
   const [armed, setArmed] = useState(false);
   if (!armed) {
     return (
@@ -440,7 +486,17 @@ function DeleteButton({ label, disabled, disabledReason, onConfirm }) {
   );
 }
 
-function TagPicker({ tags, selected, onToggle, onCreate }) {
+function TagPicker({
+  tags,
+  selected,
+  onToggle,
+  onCreate,
+}: {
+  tags: Tag[];
+  selected: Set<string>;
+  onToggle: (tag: Tag, on: boolean) => void;
+  onCreate: (name: string, color: string) => void;
+}) {
   const [name, setName] = useState("");
   const [color, setColor] = useState(TAG_COLORS[5]);
   const create = () => {
@@ -516,7 +572,7 @@ function TagPicker({ tags, selected, onToggle, onCreate }) {
   );
 }
 
-const AGENT_EVENT = {
+const AGENT_EVENT: Record<string, string> = {
   claim: "took the task",
   progress: "reported progress",
   complete: "finished",
@@ -525,17 +581,17 @@ const AGENT_EVENT = {
   file: "filed this task as a follow-up",
   feedback: "sent it back to coding agents",
 };
-const RELEASE_REASON = { needs_info: "needs more information", blocked: "blocked", failed: "couldn't finish" };
+const RELEASE_REASON: Record<string, string> = { needs_info: "needs more information", blocked: "blocked", failed: "couldn't finish" };
 
 // "Claude Code 2.1 · opus · laptop (osf 0.2.0), agent-reported" — or "".
-function clientText(c) {
+function clientText(c: NonNullable<AgentEvent["detail"]>["client"]) {
   if (!c) return "";
   const parts = [c.runtime, c.model, c.host].filter(Boolean).join(" · ");
   return parts && `${parts}${c.osf ? ` (osf ${c.osf})` : ""}, as reported by the agent`;
 }
 
 // What agents did with this task, newest first (claims, hand-backs, results).
-function AgentActivity({ events }) {
+function AgentActivity({ events }: { events: AgentEvent[] }) {
   return (
     <Field>
       <FieldLabel id="agent-activity-label">Agent activity</FieldLabel>
@@ -563,14 +619,14 @@ function AgentActivity({ events }) {
             )}
             {e.detail?.branch && <span className="font-mono text-xs text-muted-foreground">{e.detail.branch}</span>}
             {e.kind === "claim" && clientText(e.detail?.client) && (
-              <span className="text-xs text-muted-foreground">{clientText(e.detail.client)}</span>
+              <span className="text-xs text-muted-foreground">{clientText(e.detail?.client)}</span>
             )}
-            {e.detail?.commits?.length > 0 && (
+            {!!e.detail?.commits?.length && (
               <span className="font-mono text-xs text-muted-foreground">
                 {e.detail.commits.length} commit(s): {e.detail.commits.map((c) => c.slice(0, 7)).join(" ")}
               </span>
             )}
-            {e.detail?.checks?.length > 0 && (
+            {!!e.detail?.checks?.length && (
               <ul className="text-xs text-muted-foreground" aria-label="Checks the agent reports it ran">
                 {e.detail.checks.map((c, j) => (
                   <li key={j}>✓ {c} <span className="sr-only">(reported by the agent)</span></li>
@@ -586,9 +642,25 @@ function AgentActivity({ events }) {
 
 // Blocked by (editable) and Blocks (read-only, edit from the other task).
 // Picker lists board tasks other than this one and those already blocking it.
-function DependencySection({ task, projectKey, blockers, blocks, allTasks, disabled, onSet }) {
+function DependencySection({
+  task,
+  projectKey,
+  blockers,
+  blocks,
+  allTasks,
+  disabled,
+  onSet,
+}: {
+  task: Pick<Task, "id">;
+  projectKey: string;
+  blockers: string[];
+  blocks: string[];
+  allTasks: Task[];
+  disabled: boolean;
+  onSet: (blockerId: string, on: boolean) => void;
+}) {
   const byId = new Map(allTasks.map((t) => [t.id, t]));
-  const label = (id) => {
+  const label = (id: string) => {
     const t = byId.get(id);
     return t ? `${projectKey}-${t.number} ${t.title}` : "Task not on the board (archived)";
   };
@@ -636,7 +708,17 @@ function DependencySection({ task, projectKey, blockers, blocks, allTasks, disab
 
 // Linked: owner/repo#n link (+ last push error). Not linked: "Create issue
 // in…" for repos that sync issues into this project (opt-in per task).
-function GitHubSection({ github, repos, disabled, onCreate }) {
+function GitHubSection({
+  github,
+  repos,
+  disabled,
+  onCreate,
+}: {
+  github?: IssueLink;
+  repos: SyncedRepo[];
+  disabled: boolean;
+  onCreate: (repoId: number) => void;
+}) {
   if (github) {
     return (
       <Field>
@@ -688,10 +770,10 @@ function GitHubSection({ github, repos, disabled, onCreate }) {
   );
 }
 
-const pct = (p) => `${Math.round(p * 100)}%`;
+const pct = (p: number) => `${Math.round(p * 100)}%`;
 
-const describe = (a) =>
-  ({
+const describe = (a: TriageAction) =>
+  (({
     status: `Move to ${a.value}`,
     tag: `Add tag ${a.value}`,
     priority: `Priority ${PRIORITY[a.value]?.label ?? a.value}`,
@@ -699,10 +781,10 @@ const describe = (a) =>
     not_ticket: "Not a ticket: archive",
     actionable: a.value === "true" ? "Ready for an agent: actionable" : "Not actionable: needs more detail",
     dependency: `Blocked by ${a.value}`,
-  })[a.kind] ?? a.kind;
+  }) as Record<string, string>)[a.kind] ?? a.kind;
 
-const describeDone = (a) =>
-  ({
+const describeDone = (a: TriageAction) =>
+  (({
     status: `Moved to ${a.value}`,
     tag: `Added tag ${a.value}`,
     priority: `Set priority ${PRIORITY[a.value]?.label ?? a.value}`,
@@ -710,11 +792,23 @@ const describeDone = (a) =>
     not_ticket: "Archived: not a ticket",
     actionable: a.value === "true" ? "Marked actionable" : "Marked not actionable: needs more detail",
     dependency: `Marked blocked by ${a.value}`,
-  })[a.kind] ?? a.kind;
+  }) as Record<string, string>)[a.kind] ?? a.kind;
 
 // Latest triage run: what it changed (undo), what it suggests (accept /
 // dismiss), and the pending job or its error. p = Jev's probability.
-function TriageSection({ triage, disabled, onRun, onAnswer, onUndo }) {
+function TriageSection({
+  triage,
+  disabled,
+  onRun,
+  onAnswer,
+  onUndo,
+}: {
+  triage: TaskTriage | null;
+  disabled: boolean;
+  onRun: () => void;
+  onAnswer: (index: number, accept: boolean) => void;
+  onUndo: () => void;
+}) {
   const run = triage?.run;
   const job = triage?.job;
   const applied = run?.applied ?? [];
