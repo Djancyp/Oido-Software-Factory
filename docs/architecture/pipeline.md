@@ -104,8 +104,10 @@ The ready gate in agent-queue.md stays as is; this only decides how a task gets 
 position, **lower blast radius first**.
 
 Claim adds one filter for teams: **don't hand a developer's agent a task whose `touches` overlaps a
-task another developer currently holds.** Two developers then don't land on the same files at once.
-The skipped task stays ready for whoever frees the area. `touches` is a prefix list, so the check is
+task still in flight**: claimed for code, or in an active column (In progress, Review) until its PR
+merges or every PR it has is closed. Handing back the PR doesn't free the area: a sibling started
+from the old main would conflict once the first merges. The skipped task stays ready for whoever
+frees the area. `touches` is a prefix list, so the check is
 prefix overlap in Go, not SQL.
 
 ### 4 Code (on the developer's machine)
@@ -120,8 +122,8 @@ osf done --summary …      # push, open the PR, complete the claim
 osf release --reason …    # hand it back
 ```
 
-`osf run` works the board unattended: both roles by rank, a worktree and headless `claude -p` per
-ticket, several at once (agent-runner.md).
+`osf run` works the board unattended: both roles by rank, a worktree and headless `claude -p` (or
+`opencode run` with `--agent opencode`) per ticket, several at once (agent-runner.md).
 
 The same commands are exposed as an MCP server (`osf mcp`), so Claude Code can claim, heartbeat and
 complete by itself and the developer only starts it. The developer's own git credentials push the

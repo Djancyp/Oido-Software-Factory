@@ -30,9 +30,9 @@ const usage = `osf: claim and work factory tickets
   osf file --title "…" [--description "…"]   file a follow-up ticket
   osf attachment <path>                      download a file attached to the claimed ticket into .osf/attachments/
   osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
-  osf run [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--no-notify]
+  osf run [--agent claude|opencode] [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--no-notify]
                                              daemon: claim refine + code tickets by rank, one worktree
-                                             and headless claude each, push + PR + hand back itself;
+                                             and headless agent each (claude -p or opencode run), push + PR + hand back itself;
                                              a desktop notification (notify-send) per outcome unless --no-notify
   osf pause                                  osf run in this repo claims nothing new; held tickets keep running
   osf resume                                 osf run claims again
@@ -185,7 +185,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 					body["checks"] = []string(checks)
 				}
 				if *prURL == "" && !*noPush {
-					if *prURL, err = pushAndOpenPR(ctx, "", cl); err != nil {
+					if *prURL, err = pushAndOpenPR(ctx, "", cl, ""); err != nil {
 						return err
 					}
 				}
@@ -254,16 +254,26 @@ func run(ctx context.Context, cmd string, args []string) error {
 		fs.IntVar(&o.retries, "retries", 1, "extra agent runs after a failed one, before the ticket is released")
 		fs.IntVar(&o.max, "max", 0, "stop after starting this many tickets (0 = keep going)")
 		fs.BoolVar(&o.noNotify, "no-notify", false, "no desktop notification when a ticket is done or released")
-		code := fs.String("model-code", "", "claude model for coding (default: claude's)")
-		refine := fs.String("model-refine", "", "claude model for refining (default: claude's)")
+		fs.StringVar(&o.agent, "agent", "claude", "agent CLI that works tickets: claude or opencode")
+		code := fs.String("model-code", "", "model for coding (Claude model, or OpenCode provider/model; default: agent's)")
+		refine := fs.String("model-refine", "", "model for refining (Claude model, or OpenCode provider/model; default: agent's)")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		if o.slots < 1 || o.poll <= 0 || o.timeout <= 0 || o.retries < 0 || o.max < 0 {
 			return errors.New("--slots, --poll and --timeout must be positive, --retries and --max not negative")
 		}
-		if _, err := exec.LookPath("claude"); err != nil {
-			return errors.New("osf run needs Claude Code (`claude`) on PATH")
+		switch o.agent {
+		case "claude":
+			if _, err := exec.LookPath("claude"); err != nil {
+				return errors.New("osf run --agent claude needs Claude Code (`claude`) on PATH")
+			}
+		case "opencode":
+			if _, err := exec.LookPath("opencode"); err != nil {
+				return errors.New("osf run --agent opencode needs OpenCode (`opencode`) on PATH")
+			}
+		default:
+			return fmt.Errorf("unknown --agent %q (want claude or opencode)", o.agent)
 		}
 		o.model["code"], o.model["refine"] = *code, *refine
 		return runDaemon(ctx, c, o)
@@ -412,9 +422,15 @@ func changedFiles(ctx context.Context, dir, base string) []string {
 }
 
 // pushAndOpenPR pushes the branch and opens a PR titled with the key (which
-// links it to the task), or returns the existing PR's URL.
-func pushAndOpenPR(ctx context.Context, dir string, cl claim) (string, error) {
-	if _, err := gitIn(ctx, dir, "push", "-u", "origin", cl.Branch); err != nil {
+// links it to the task), or returns the existing PR's URL. lease ""
+// pushes plainly; else "branch:sha" for --force-with-lease, after osf run
+// rebased its own branch onto main.
+func pushAndOpenPR(ctx context.Context, dir string, cl claim, lease string) (string, error) {
+	push := []string{"push", "-u", "origin", cl.Branch}
+	if lease != "" {
+		push = []string{"push", "--force-with-lease=" + lease, "-u", "origin", cl.Branch}
+	}
+	if _, err := gitIn(ctx, dir, push...); err != nil {
 		return "", err
 	}
 	if _, err := exec.LookPath("gh"); err != nil {

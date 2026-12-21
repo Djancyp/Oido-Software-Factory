@@ -378,7 +378,7 @@ func TestAgentFlow(t *testing.T) {
 		}
 	}
 
-	// --- overlap: a coding claim on api/ holds back another api/ task until it's handed back
+	// --- overlap: a coding claim on api/ holds back another api/ task until its PR merges
 	must(ag(tok2.Token, "POST", "/agent/claims/"+cc.Task.ID+"/complete", `{"summary":"done"}`), 204, "hand back Slow (it holds api/board.go)")
 	if _, err := pool.Exec(ctx, "UPDATE tasks SET archived_at = now() WHERE project_id = $1", proj.ID); err != nil { // clear the code queue
 		t.Fatal(err)
@@ -415,8 +415,14 @@ func TestAgentFlow(t *testing.T) {
 	if len(a1t.Agent) == 0 || a1t.Agent[0].Kind != "complete" || len(a1t.Agent[0].Detail.Touched) != 2 {
 		t.Fatalf("touched not recorded: %+v", a1t.Agent)
 	}
+	// handed back ≠ free: api one sits in Review (its PR not merged yet)
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 204, "api one in Review still holds api/")
+	if _, err := pool.Exec(ctx, `UPDATE tasks SET status_id = (SELECT id FROM board_statuses WHERE project_id = $2 AND category = 'done' LIMIT 1)
+		WHERE id = $1`, a1, proj.ID); err != nil { // what the syncer does when the PR merges
+		t.Fatal(err)
+	}
 	var o3 claimResp
-	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "api two after hand-back", &o3)
+	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "api two after api one merged", &o3)
 	if o3.Task.ID != a2 {
 		t.Fatalf("after hand-back got %s, want api two", o3.Task.ID)
 	}

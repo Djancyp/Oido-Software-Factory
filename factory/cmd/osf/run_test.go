@@ -347,3 +347,134 @@ func TestResultJSON(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestOpencodeConfig(t *testing.T) {
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, ".claude"), 0o755)
+	os.WriteFile(filepath.Join(dir, ".claude", "settings.json"), []byte(`{
+		"permissions": {"allow": [
+			"Bash(go -C factory test:*)",
+			"Bash(npm --prefix storefront ci)",
+			"Read(*)"
+		]}
+	}`), 0o644)
+	type cfg struct {
+		Policies    []ocRule `json:"policies"`
+		Permissions []ocRule `json:"permissions"`
+		Agents      map[string]struct {
+			Mode string `json:"mode"`
+		} `json:"agents"`
+	}
+	has := func(rs []ocRule, a, r, e string) bool {
+		return slices.ContainsFunc(rs, func(x ocRule) bool { return x.Action == a && x.Resource == r && x.Effect == e })
+	}
+	codeBytes, err := opencodeConfig("code", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code cfg
+	if err := json.Unmarshal(codeBytes, &code); err != nil {
+		t.Fatal(err)
+	}
+	if code.Permissions[0] != (ocRule{"*", "*", "deny"}) ||
+		!has(code.Permissions, "edit", "*", "allow") ||
+		!has(code.Permissions, "shell", "git add *", "allow") ||
+		!has(code.Permissions, "shell", "go -C factory test *", "allow") ||
+		!has(code.Permissions, "shell", "npm --prefix storefront ci", "allow") {
+		t.Fatalf("code permissions: %+v", code.Permissions)
+	}
+	for _, r := range [][3]string{
+		{"mcp.use", "*", "deny"}, {"plugin.use", "*", "deny"}, {"skill.use", "*", "deny"},
+		{"tool.use", "*", "deny"}, {"tool.use", "shell:go -C factory test *", "allow"},
+		{"tool.use", "edit:*", "allow"},
+	} {
+		if !has(code.Policies, r[0], r[1], r[2]) {
+			t.Fatalf("policies missing %v: %+v", r, code.Policies)
+		}
+	}
+	if code.Agents["osf-code"].Mode != "primary" {
+		t.Fatalf("agents: %+v", code.Agents)
+	}
+
+	refineBytes, err := opencodeConfig("refine", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refine cfg
+	if err := json.Unmarshal(refineBytes, &refine); err != nil {
+		t.Fatal(err)
+	}
+	if has(refine.Permissions, "edit", "*", "allow") || has(refine.Permissions, "shell", "git add *", "allow") {
+		t.Fatalf("refine must be read-only: %+v", refine.Permissions)
+	}
+	if refine.Agents["osf-refine"].Mode != "primary" {
+		t.Fatalf("agents: %+v", refine.Agents)
+	}
+}
+
+func TestRunOpencode(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "bin")
+	os.Mkdir(bin, 0o755)
+	work := filepath.Join(tmp, "work")
+	os.MkdirAll(filepath.Join(work, ".claude"), 0o755)
+	os.WriteFile(filepath.Join(work, ".claude", "settings.json"),
+		[]byte(`{"permissions":{"allow":["Bash(go -C factory test:*)"]}}`), 0o644)
+	t.Setenv("FAKE_DIR", tmp)
+	os.WriteFile(filepath.Join(bin, "opencode"), []byte(`#!/bin/sh
+printf '%s\n' "$@" > "$FAKE_DIR/args"
+env | grep '^OPENCODE_' | sort > "$FAKE_DIR/env"
+cp "$OPENCODE_CONFIG" "$FAKE_DIR/config.json"
+cat > "$FAKE_DIR/prompt"
+printf '%s\n' \
+  '{"type":"step_start"}' \
+  '{"type":"text","part":{"type":"text","text":"working {not json}"}}' \
+  '{"type":"step_start"}' \
+  '{"type":"text","part":{"type":"text","text":"Done: {\"summary\":\"did it\",\"checks\":[\"go test: pass\"]}"}}' \
+  '{"type":"step_finish","part":{"reason":"stop"}}'
+`), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var log strings.Builder
+	res, err := runOpencode(context.Background(), work, "code", "bruna/oidostudio", "PROMPT", &log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["summary"] != "did it" {
+		t.Fatalf("result: %+v", res)
+	}
+	args, _ := os.ReadFile(filepath.Join(tmp, "args"))
+	if got := strings.Fields(string(args)); !slices.Equal(got, []string{
+		"--standalone", "run", "--format", "json", "--archived", "--agent", "osf-code", "--model", "bruna/oidostudio",
+	}) {
+		t.Fatalf("args: %q", got)
+	}
+	if p, _ := os.ReadFile(filepath.Join(tmp, "prompt")); string(p) != "PROMPT" {
+		t.Fatalf("prompt: %q", p)
+	}
+	env, _ := os.ReadFile(filepath.Join(tmp, "env"))
+	if !strings.Contains(string(env), "OPENCODE_CONFIG_PROJECT_DISABLE=1\n") ||
+		!strings.Contains(string(env), "OPENCODE_CONFIG=/") {
+		t.Fatalf("env: %s", env)
+	}
+	cfg, _ := os.ReadFile(filepath.Join(tmp, "config.json"))
+	if !strings.Contains(string(cfg), `"resource":"go -C factory test *"`) {
+		t.Fatalf("config: %s", cfg)
+	}
+	if !strings.Contains(log.String(), `"type":"step_start"`) {
+		t.Fatalf("log: %s", log.String())
+	}
+}
+
+func TestRunOpencodeError(t *testing.T) {
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "opencode"), []byte(`#!/bin/sh
+cat >/dev/null
+echo '{"type":"error","error":{"message":"Model unavailable: nope/nope"}}'
+exit 1
+`), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := runOpencode(context.Background(), t.TempDir(), "refine", "nope/nope", "PROMPT", &strings.Builder{}); err == nil ||
+		!strings.Contains(err.Error(), "opencode: Model unavailable: nope/nope") {
+		t.Fatalf("err: %v", err)
+	}
+}

@@ -319,3 +319,88 @@ func TestSaveAttachment(t *testing.T) {
 		t.Fatalf("404: %v", err)
 	}
 }
+
+// TestRebaseOnDefault: the branch lands on today's main; a conflict leaves it
+// as it was; the lease refuses a push someone made meanwhile.
+func TestRebaseOnDefault(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	origin, wt := root+"/origin.git", root+"/wt"
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := gitIn(ctx, dir, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return out
+	}
+	commit := func(dir, file, body string) {
+		t.Helper()
+		os.WriteFile(dir+"/"+file, []byte(body), 0o644)
+		run(dir, "add", ".")
+		run(dir, "commit", "-qm", file)
+	}
+	run(root, "init", "-q", "--bare", "-b", "main", origin)
+	run(root, "clone", "-q", origin, wt)
+	for _, kv := range [][2]string{{"user.email", "t@t"}, {"user.name", "t"}} {
+		run(wt, "config", kv[0], kv[1])
+	}
+	commit(wt, "a.txt", "1")
+	run(wt, "push", "-q", "origin", "main")
+	run(wt, "remote", "set-head", "origin", "main")
+	run(wt, "checkout", "-qb", "osf-1-x")
+	commit(wt, "b.txt", "branch")
+
+	// main moves on: someone else's PR merged
+	other := root + "/other"
+	run(root, "clone", "-q", origin, other)
+	run(other, "config", "user.email", "t@t")
+	run(other, "config", "user.name", "t")
+	commit(other, "c.txt", "main")
+	run(other, "push", "-q", "origin", "main")
+
+	base, lease, ok := rebaseOnDefault(ctx, wt, "osf-1-x")
+	if !ok || base != run(wt, "rev-parse", "origin/main") || lease != "osf-1-x:" {
+		t.Fatalf("rebase: ok=%v base=%s lease=%q", ok, base, lease)
+	}
+	if n := len(commitsSince(ctx, wt, base)); n != 1 {
+		t.Fatalf("commits since new base: %d, want 1", n)
+	}
+	run(wt, "push", "-q", "--force-with-lease="+lease, "-u", "origin", "osf-1-x")
+
+	// rework: main moves again, and the branch already on the remote is rewritten
+	commit(other, "d.txt", "main")
+	run(other, "push", "-q", "origin", "main")
+	commit(wt, "e.txt", "rework")
+	_, lease, ok = rebaseOnDefault(ctx, wt, "osf-1-x")
+	if !ok || lease != "osf-1-x:"+run(wt, "rev-parse", "origin/osf-1-x") {
+		t.Fatalf("rework: ok=%v lease=%q", ok, lease)
+	}
+	// someone pushes to the branch before osf run does: the lease refuses
+	run(other, "fetch", "-q", "origin")
+	run(other, "checkout", "-q", "osf-1-x")
+	commit(other, "f.txt", "human")
+	run(other, "push", "-q", "origin", "osf-1-x")
+	run(wt, "fetch", "-q", "origin") // the daemon's fetch between claims
+	_, lease, _ = rebaseOnDefault(ctx, wt, "osf-1-x")
+	if _, err := gitIn(ctx, wt, "push", "-q", "--force-with-lease="+lease, "origin", "osf-1-x"); err == nil {
+		t.Fatal("lease let a push overwrite someone else's commit")
+	}
+
+	// conflict: both sides change a.txt → aborted, branch untouched
+	run(other, "checkout", "-q", "main")
+	run(other, "pull", "-q", "--ff-only")
+	commit(other, "a.txt", "main side")
+	run(other, "push", "-q", "origin", "main")
+	commit(wt, "a.txt", "branch side")
+	head := run(wt, "rev-parse", "HEAD")
+	if _, _, ok := rebaseOnDefault(ctx, wt, "osf-1-x"); ok {
+		t.Fatal("conflicting rebase reported ok")
+	}
+	if run(wt, "rev-parse", "HEAD") != head || run(wt, "status", "--porcelain") != "" {
+		t.Fatal("conflict left the branch changed or dirty")
+	}
+}

@@ -71,10 +71,19 @@ WHERE hash = $1 AND revoked_at IS NULL
 RETURNING id, project_id, name;
 
 -- First 'active' column: where a claimed task goes.
--- Paths coding agents are changing right now (pipeline.md step 5).
+-- Paths in flight: claimed for code, or in an active column (In progress,
+-- Review) until its PR merges (the syncer moves it to done) or every PR it
+-- has is closed unmerged. Busy until merged, not just while claimed: a PR
+-- still open must not race a sibling ticket into the same files
+-- (pipeline.md step 5).
 -- name: BusyTouches :many
-SELECT DISTINCT unnest(t.touches)::text AS path FROM task_claims c JOIN tasks t ON t.id = c.task_id
-WHERE c.project_id = $1 AND c.role = 'code';
+SELECT DISTINCT unnest(t.touches)::text AS path FROM tasks t
+WHERE t.project_id = $1 AND (
+  EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id AND c.role = 'code')
+  OR (t.archived_at IS NULL
+      AND EXISTS (SELECT 1 FROM board_statuses s WHERE s.id = t.status_id AND s.category = 'active')
+      AND NOT (EXISTS (SELECT 1 FROM task_pull_requests p WHERE p.task_id = t.id)
+               AND NOT EXISTS (SELECT 1 FROM task_pull_requests p WHERE p.task_id = t.id AND p.state = 'open'))));
 
 -- name: FirstActiveStatus :one
 SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'active' ORDER BY position LIMIT 1;

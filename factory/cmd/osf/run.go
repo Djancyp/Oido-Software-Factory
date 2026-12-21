@@ -2,8 +2,8 @@ package main
 
 // osf run: the board daemon (docs/architecture/agent-runner.md). It claims
 // the best ready ticket of either role, gives each its own git worktree and a
-// headless `claude -p`, keeps the lease alive, and does the hand-back itself:
-// push, PR, complete or release. The agent only reads, edits and commits.
+// headless agent (`claude -p` or `opencode run`), keeps the lease alive, and does the hand-back
+// itself: push, PR, complete or release. The agent only reads, edits and commits.
 
 import (
 	"bufio"
@@ -27,7 +27,8 @@ type runOpts struct {
 	timeout time.Duration     // per agent run
 	retries int               // extra agent runs after a failed one, before the release
 	max     int               // claims to start, 0 = no limit
-	model   map[string]string // per role, "" = claude's default
+	agent   string            // "claude" (default) or "opencode"
+	model   map[string]string // per role, "" = agent's default
 
 	noNotify bool // no desktop notification per outcome
 }
@@ -46,6 +47,10 @@ var claudeArgs = map[string][]string{
 }
 
 func runDaemon(ctx context.Context, c *client, o runOpts) error {
+	agent := agentName(o)
+	if agent != "claude" && agent != "opencode" {
+		return fmt.Errorf("unknown agent %q (want claude or opencode)", agent)
+	}
 	root, err := git(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return fmt.Errorf("osf run works inside the project's git repo: %w", err)
@@ -88,7 +93,7 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 			if checkPause() { // paused during the fetch
 				break
 			}
-			cl, err := c.claim(ctx, "any", clientInfo("osf run (claude -p)"))
+			cl, err := c.claim(ctx, "any", clientInfo(agentLabel(agent)))
 			if errors.Is(err, errNothing) {
 				break
 			} else if err != nil {
@@ -240,7 +245,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim) {
 	prompt := runPrompt(cl, fetch)
 	for attempt := 1; ; attempt++ {
 		agentCtx, stopAgent := context.WithTimeout(held, o.timeout)
-		res, err := runClaude(agentCtx, wt, cl.Role, o.model[cl.Role], prompt, logf)
+		res, err := runAgent(agentCtx, agentName(o), wt, cl.Role, o.model[cl.Role], prompt, logf)
 		stopAgent() // keeps an earlier DeadlineExceeded
 		switch {
 		case isStatus(context.Cause(held), 410):
@@ -336,12 +341,18 @@ func codeHandBack(ctx context.Context, wt, base string, cl claim, res map[string
 			return nil, err
 		}
 	}
-	commits := commitsSince(ctx, wt, base)
-	if len(commits) == 0 {
+	if len(commitsSince(ctx, wt, base)) == 0 {
 		return nil, errors.New("the agent changed nothing")
 	}
+	b, lease, ok := rebaseOnDefault(ctx, wt, cl.Branch)
+	if ok {
+		base = b
+	} else {
+		log.Printf("%s: rebase onto the default branch conflicts; pushing as is", cl.Task.Key)
+	}
+	commits := commitsSince(ctx, wt, base)
 	cl.PRBody = summary + "\n\nCloses " + cl.Task.Key + " (Oido Software Factory, osf run)."
-	url, err := pushAndOpenPR(ctx, wt, cl)
+	url, err := pushAndOpenPR(ctx, wt, cl, lease)
 	if err != nil {
 		return nil, err
 	}
@@ -356,6 +367,29 @@ func codeHandBack(ctx context.Context, wt, base string, cl claim, res map[string
 		body["pr_url"] = url
 	}
 	return body, nil
+}
+
+// rebaseOnDefault replays the branch onto the freshly fetched default
+// branch, so the PR starts from today's main, not the one the claim saw.
+// base: the new merge base. lease: what --force-with-lease must find on the
+// remote: the last remote commit this branch contains (none: the remote must
+// not have the branch), so a push someone made during the run is refused,
+// not overwritten. ok=false on a conflict (rebase aborted, branch as it was).
+func rebaseOnDefault(ctx context.Context, wt, branch string) (base, lease string, ok bool) {
+	lease = branch + ":"
+	if sha, err := gitIn(ctx, wt, "merge-base", "HEAD", "refs/remotes/origin/"+branch); err == nil {
+		lease = branch + ":" + sha
+	}
+	if _, err := gitIn(ctx, wt, "fetch", "--quiet", "origin"); err != nil {
+		log.Printf("fetch before rebase: %v", err) // rebase onto what's here
+	}
+	if def := defaultBranch(ctx, wt); def != "" {
+		if _, err := gitIn(ctx, wt, "rebase", "--quiet", def); err != nil {
+			gitIn(ctx, wt, "rebase", "--abort")
+			return "", lease, false
+		}
+	}
+	return mergeBase(ctx, wt), lease, true
 }
 
 // release gives the ticket back and tells the person why.
@@ -449,6 +483,33 @@ func runPrompt(cl claim, fetch string) string {
 	return b.String()
 }
 
+func agentName(o runOpts) string {
+	if o.agent == "" {
+		return "claude"
+	}
+	return o.agent
+}
+
+func agentLabel(agent string) string {
+	if agent == "opencode" {
+		return "osf run (opencode run)"
+	}
+	return "osf run (claude -p)"
+}
+
+// runAgent runs the selected agent CLI in dir and returns the JSON object of
+// its final answer.
+func runAgent(ctx context.Context, agent, dir, role, model, prompt string, logw io.Writer) (map[string]any, error) {
+	switch agent {
+	case "claude":
+		return runClaude(ctx, dir, role, model, prompt, logw)
+	case "opencode":
+		return runOpencode(ctx, dir, role, model, prompt, logw)
+	default:
+		return nil, fmt.Errorf("unknown agent %q", agent)
+	}
+}
+
 // runClaude runs `claude -p` in dir, streams its transcript to logw and
 // returns the JSON object of its final answer.
 func runClaude(ctx context.Context, dir, role, model, prompt string, logw io.Writer) (map[string]any, error) {
@@ -503,4 +564,195 @@ func resultJSON(s string) (map[string]any, error) {
 		return nil, fmt.Errorf("final answer is not a JSON object: %.200q", s)
 	}
 	return res, nil
+}
+
+type ocRule struct {
+	Action   string `json:"action"`
+	Resource string `json:"resource"`
+	Effect   string `json:"effect"`
+}
+
+// opencodeConfig: the same unattended policy as claudeArgs, expressed as an
+// OpenCode overlay. OPENCODE_CONFIG_PROJECT_DISABLE keeps a repository's
+// opencode.json/agents out, and policies hard-deny MCP, plugins, skills and
+// anything outside the role's allow list (saved approvals included). Project
+// Bash allows from .claude/settings.json are carried over for tests/linters.
+func opencodeConfig(role, dir string) ([]byte, error) {
+	allowed := []ocRule{
+		{"read", "*", "allow"},
+		{"glob", "*", "allow"},
+		{"grep", "*", "allow"},
+		{"shell", "git log *", "allow"},
+		{"shell", "git show *", "allow"},
+	}
+	if role == "code" {
+		allowed = append(allowed,
+			ocRule{"edit", "*", "allow"},
+			ocRule{"shell", "git add *", "allow"},
+			ocRule{"shell", "git commit *", "allow"},
+			ocRule{"shell", "git status *", "allow"},
+			ocRule{"shell", "git diff *", "allow"},
+		)
+	}
+	for _, p := range projectShellAllows(dir) {
+		allowed = append(allowed, ocRule{"shell", p, "allow"})
+	}
+	permissions := append([]ocRule{{"*", "*", "deny"}}, allowed...)
+	policies := []ocRule{
+		{"mcp.use", "*", "deny"},
+		{"plugin.use", "*", "deny"},
+		{"skill.use", "*", "deny"},
+		{"tool.use", "*", "deny"},
+	}
+	for _, r := range allowed {
+		policies = append(policies, ocRule{"tool.use", r.Action + ":" + r.Resource, "allow"})
+	}
+	cfg := struct {
+		Update      string   `json:"update"`
+		Policies    []ocRule `json:"policies"`
+		Permissions []ocRule `json:"permissions"`
+		Agents      map[string]struct {
+			Mode string `json:"mode"`
+		} `json:"agents"`
+	}{
+		Update:      "disable",
+		Policies:    policies,
+		Permissions: permissions,
+		Agents: map[string]struct {
+			Mode string `json:"mode"`
+		}{"osf-" + role: {Mode: "primary"}},
+	}
+	return json.Marshal(cfg)
+}
+
+// projectShellAllows: Bash(...) allow entries from the worktree's committed
+// Claude project settings, translated to OpenCode shell patterns.
+func projectShellAllows(dir string) []string {
+	var out []string
+	for _, name := range []string{".claude/settings.json", ".claude/settings.local.json"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		var st struct {
+			Permissions struct {
+				Allow []string `json:"allow"`
+			} `json:"permissions"`
+		}
+		if json.Unmarshal(b, &st) != nil {
+			continue
+		}
+		for _, a := range st.Permissions.Allow {
+			if !strings.HasPrefix(a, "Bash(") || !strings.HasSuffix(a, ")") {
+				continue
+			}
+			p := strings.TrimSpace(a[len("Bash(") : len(a)-1])
+			if p == "" {
+				continue
+			}
+			if strings.HasSuffix(p, ":*") {
+				p = strings.TrimSuffix(p, ":*") + " *"
+			}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// runOpencode runs `opencode run` in dir with an isolated overlay config,
+// streams its NDJSON events to logw and returns the final answer's JSON.
+func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.Writer) (map[string]any, error) {
+	cfg, err := opencodeConfig(role, dir)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.CreateTemp("", "osf-opencode-*.json")
+	if err != nil {
+		return nil, err
+	}
+	path := f.Name()
+	defer os.Remove(path)
+	if _, err := f.Write(cfg); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	args := []string{"--standalone", "run", "--format", "json", "--archived", "--agent", "osf-" + role}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	cmd := exec.CommandContext(ctx, "opencode", args...)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Stderr = logw
+	cmd.WaitDelay = 10 * time.Second
+	cmd.Env = withEnv(os.Environ(), "OPENCODE_CONFIG="+path, "OPENCODE_CONFIG_PROJECT_DISABLE=1")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	var final strings.Builder
+	var errMsg string
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 1<<20), 64<<20)
+	for sc.Scan() {
+		logw.Write(append(sc.Bytes(), '\n'))
+		var ev struct {
+			Type  string `json:"type"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Part struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"part"`
+		}
+		if json.Unmarshal(sc.Bytes(), &ev) != nil {
+			continue
+		}
+		switch ev.Type {
+		case "step_start":
+			final.Reset()
+		case "text":
+			if ev.Part.Type == "text" {
+				final.WriteString(ev.Part.Text)
+			}
+		case "error":
+			errMsg = "unknown error"
+			if ev.Error != nil && ev.Error.Message != "" {
+				errMsg = ev.Error.Message
+			}
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		if errMsg != "" {
+			return nil, fmt.Errorf("opencode: %s", errMsg)
+		}
+		return nil, fmt.Errorf("opencode: %w", err)
+	}
+	if errMsg != "" {
+		return nil, fmt.Errorf("opencode: %s", errMsg)
+	}
+	return resultJSON(final.String())
+}
+
+func withEnv(env []string, kv ...string) []string {
+	set := map[string]bool{}
+	for _, s := range kv {
+		k, _, _ := strings.Cut(s, "=")
+		set[k] = true
+	}
+	out := make([]string, 0, len(env)+len(kv))
+	for _, s := range env {
+		k, _, _ := strings.Cut(s, "=")
+		if !set[k] {
+			out = append(out, s)
+		}
+	}
+	return append(out, kv...)
 }

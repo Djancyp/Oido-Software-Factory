@@ -5,15 +5,17 @@ Pause and notify switch (OSF-26): **Built** (2026-12-21), test `TestRunDaemonPau
 
 `osf next` / MCP make a developer pick each ticket by hand. `osf run` works the board unattended:
 refine and code tickets, by rank, several at once, each in its own git worktree with a headless
-`claude -p`.
+`claude -p` (or `opencode run` with `--agent opencode`).
 
 ## Decisions
 
 - **One rank, both roles.** `POST /agent/claim?role=any` hands out the first ready entry of
   `queue.Rank`'s single order (priority → due → unblocks → blast radius → board position), chosen
   under the project lock like any claim. The daemon never merges queues client-side.
-- **The daemon holds the claim, the agent does the work.** osf heartbeats every lease, and pushes,
-  opens the PR, then completes or releases. The agent only reads, edits and commits, then answers
+- **The daemon holds the claim, the agent does the work.** osf heartbeats every lease, rebases the
+  branch onto the freshly fetched default branch (a conflict aborts it and pushes as is), pushes
+  with `--force-with-lease` pinned to the last remote commit the branch holds, opens the PR, then
+  completes or releases. The agent only reads, edits and commits, then answers
   with one JSON object. A crashed agent can't leave a claim half-handed-back.
 - **A worktree per ticket**, `.osf/wt/{KEY}` (ignored via `.osf/.gitignore`):
   - code: on the claim's branch, reused if a failed run left it, from `origin/{branch}` for a
@@ -32,6 +34,10 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   `git add|commit|status|diff|log|show`; the daemon commits whatever is left. Refine is read-only. Both are denied `git push`, `gh` and
   `osf`. Project test and lint commands come from the repo's `.claude/settings.json` allow list
   (worktrees read the committed copy).
+  `--agent opencode` runs `opencode run --standalone` with an isolated overlay config and
+  `OPENCODE_CONFIG_PROJECT_DISABLE=1`; policies hard-deny MCP, plugins, skills and everything
+  outside the same role allow list, and the project `.claude/settings.json` Bash allows are
+  translated to OpenCode shell patterns.
 - **Failure = release and move on.** A failed agent run (non-zero exit or unparsable answer) or a
   rejected hand-back (`codeHandBack` or `complete` error) is retried in the same worktree up to
   `--retries` times (default 1), keeping the claim and heartbeat. Each retry logs the attempt and
@@ -42,7 +48,7 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   every held ticket ("osf run was stopped"), and a timeout releases at once (a retry would spend
   another `--timeout`).
 - **Guardrails.** `--timeout 45m` per agent run (agent killed, ticket released), `--retries 1`
-  extra runs after a failed one before release, `--max N` claims per run, `--model-code` /
+  extra runs after a failed one before release, `--max N` claims per run, `--agent`, `--model-code` /
   `--model-refine`.
 - **Idle.** Polls every `--poll 2m`; a finished slot claims again at once.
 - **Pause.** `osf pause` creates `.osf/paused` in the repo root, `osf resume` removes it. A file, not
