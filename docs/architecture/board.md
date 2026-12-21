@@ -1,6 +1,6 @@
 # Project Board (Kanban) — Design
 
-Status: **Proposed** (2026-12-19). Built: steps 1–4 (schema, ordering keys, board API, board UI, task sheet, tags, filters); phase 2 list view. Extends the factory service (factory.md).
+Status: **Accepted** (2026-12-19). Built: steps 1–4 (schema, ordering keys, board API, board UI, task sheet, tags, filters); phase 2 list view. Extends the factory service (factory.md).
 
 Goal: every project gets a ClickUp-style board: custom statuses as columns, rich task cards,
 drag-and-drop, task detail panel, filters/grouping, later list/calendar views.

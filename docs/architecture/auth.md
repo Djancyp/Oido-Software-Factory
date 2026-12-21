@@ -1,7 +1,7 @@
 # Auth & User Settings — Design
 
 Status: **Accepted** (2026-12-17) — settled: repo access needed, theme-only settings, 30d sessions, GitHub App (ADR-004), user tokens not stored (ADR-005).
-Built: login, sessions, `/auth/verify`, installation sync + webhook, `/me/installations`. Not built: `/me/settings` endpoints.
+Built: login, sessions, `/auth/verify`, installation sync + webhook, `/me/installations`, `/me/settings`, storefront sign-in.
 
 ## Requirements
 
@@ -249,8 +249,8 @@ GitHub OAuth App callback URL: `https://oido.localhost/api/auth/github/callback`
 
 ## Build order
 
-1. Rewrite migration 000001 → schema above; sqlc queries (`UpsertGitHubUser`, `GetUser`, `GetSettings`, `UpdateSettings`).
-2. Gateway: `/auth/github`, callback, session middleware, `/me`, logout.
-3. Gateway: `/me/settings` GET/PATCH.
+1. ✅ Rewrite migration 000001 → schema above; sqlc queries (`CreateUser`, `CreateIdentity`, `GetUserIDByIdentity`, `GetMe`, `GetUserSettings`, `UpdateUserSettings`).
+2. ✅ Gateway: `/auth/github`, callback, session middleware, `/me`, logout.
+3. ✅ Gateway: `/me/settings` GET/PATCH.
 4. ✅ Gateway: `/github/install`, `/github/setup`, webhook, `/me/installations`, installation sync; App JWT + installation tokens with stdlib (`crypto/rsa`), no GitHub client libs.
-5. Storefront: sign-in link → `/api/auth/github`; server components call `API_URL/me` forwarding the `cookie` header.
+5. ✅ Storefront: sign-in link → `/api/auth/github`; server components call `API_URL/me` forwarding the `cookie` header.
