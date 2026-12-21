@@ -212,8 +212,9 @@ GitHub OAuth App callback URL: `https://oido.localhost/api/auth/github/callback`
 - **Alternatives**:
   - *OAuth App + `repo` scope* — simplest (one token, no install step, no private key), but grants read/write to **every** repo the user can reach, incl. org repos; token never expires; orgs often block OAuth Apps. Too broad for an agent that writes code.
   - *Fine-grained PATs pasted by user* — precise, but bad UX and manual rotation.
-- **Consequences**: + per-repo consent, minimal permissions, 1h repo tokens, webhooks, org-admin friendly, commits/PRs show as `<app>[bot]`. − more moving parts: private key, install step, webhook endpoint, refresh-token rotation, installation sync.
-- **Open**: commits as `<app>[bot]` (installation token) vs as the user (user token). Default bot; revisit if attribution matters.
+- **Consequences**: + per-repo consent, minimal permissions, 1h repo tokens, webhooks, org-admin friendly, commits/PRs show as `<app-slug>[bot]`. − more moving parts: private key, install step, webhook endpoint, refresh-token rotation, installation sync.
+- **Commit attribution** (decided 2026-12-21, OSF-23): commits and PRs the backend makes with installation tokens appear as `<app-slug>[bot]`; no user tokens are stored. The token only sets who pushed: git commits must also set the bot as author/committer. The `osf` CLI is out of scope: it runs on the developer's machine with their own git identity and `gh` login. Why: attributing to the user needs stored user tokens, which ADR-005 rejects (no tokens at rest), and background pushes can outlive a user token (expired or revoked by the time a retry runs). Same choice as issue sync: github-issues.md ADR-I05.
+- **Revisit attribution when**: factory clone/push work needs per-user attribution, or teams need user-authored commits. Then reconsider ADR-005's stored-token alternative (encrypted tokens + refresh).
 
 ### ADR-005: Don't store user tokens; sync installations at login
 - **Status**: Accepted 2026-12-17.

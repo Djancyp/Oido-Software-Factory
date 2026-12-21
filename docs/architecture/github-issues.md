@@ -225,7 +225,8 @@ Gateway (internal port only, ADR-I02):
 - **Context**: Pushes run in the background worker, possibly hours after the edit (outbox retries),
   when the user's 8 h token may have expired.
 - **Decision**: Use installation tokens; issues/edits show as `<app-slug>[bot]`. Created issues end
-  with a line "Created from Oido board by @login".
+  with a line "Created from Oido board by @login". The backend's
+  commits and PRs follow the same rule (auth.md ADR-004).
 - **Alternatives**: *User-to-server tokens* — authored as the user, but the worker needs refresh
   tokens and breaks when the user revokes; and only works while that user exists.
 - **Consequences**: + reliable background pushes. − GitHub history shows the bot; revisit with teams.
