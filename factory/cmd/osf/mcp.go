@@ -255,7 +255,7 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 	} else {
 		reason, _ := args["reason"].(string)
 		note, _ := args["note"].(string)
-		err = s.c.release(ctx, cur.Task.ID, reason, note)
+		err = s.c.release(ctx, cur.Task.ID, reason, note, nil)
 	}
 	if isStatus(err, 410) {
 		s.drop()

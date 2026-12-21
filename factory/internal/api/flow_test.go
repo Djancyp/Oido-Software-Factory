@@ -70,10 +70,12 @@ func TestFlow(t *testing.T) {
 	ev("agent.claim", `{"role":"code"}`, "3 hours")
 	ev("agent.expire", `{}`, "2 hours 30 minutes") // handed back
 	ev("agent.claim", `{"role":"code"}`, "2 hours")
-	ev("agent.complete", `{"role":"code","touched":["src/a.go","docs/x.md"]}`, "1 hour") // code: 1 h, docs/ unpredicted
+	ev("agent.complete", `{"role":"code","touched":["src/a.go","docs/x.md"],"usage":[{"kind":"cost","cost_usd":0.25,"input_tokens":1000,"output_tokens":100,"cache_write_tokens":1}]}`, "1 hour") // code: 1 h, docs/ unpredicted
 	ev("pr.feedback", `{"source":"ci"}`, "50 minutes")
 	ev("pr.merged", `{}`, "30 minutes")             // review: 30 min after the code hand-back
 	ev("agent.claim", `{"role":"code"}`, "40 days") // outside the window
+	ev("agent.release", `{"usage":[{"kind":"not_metered"},{"kind":"tokens","input_tokens":100,"output_tokens":10,"cache_read_tokens":5}]}`, "2 hours 10 minutes")
+	ev("agent.release", `{"usage":[{"kind":"cost","cost_usd":9,"input_tokens":1}]}`, "40 days") // outside the window
 
 	if code := get(bob, "/projects/"+p.ID+"/flow", nil); code != 404 {
 		t.Fatalf("non-member: %d", code)
@@ -101,6 +103,15 @@ func TestFlow(t *testing.T) {
 		}
 		Feedback    struct{ Tasks, Rounds int }
 		Predictions struct{ Checked, Missed int }
+		Usage       struct {
+			Total struct {
+				CostUSD     float64 `json:"cost_usd"`
+				CostEntries int     `json:"cost_entries"`
+				Tokens      int
+				NotMetered  int `json:"not_metered"`
+			}
+			PerDay []struct{ Day string } `json:"per_day"`
+		}
 	}
 	if code := get(alice, "/projects/"+p.ID+"/flow", &f); code != 200 {
 		t.Fatalf("flow: %d", code)
@@ -110,7 +121,9 @@ func TestFlow(t *testing.T) {
 		f.Refine.Count != 1 || !approx(f.Refine.MedianSecs, 3600) ||
 		f.Code.Count != 1 || f.Code.HandedBack != 1 || !approx(f.Code.MedianSecs, 3600) ||
 		f.Review.Count != 1 || !approx(f.Review.MedianSecs, 1800) ||
-		f.Feedback.Tasks != 1 || f.Feedback.Rounds != 1 || f.Predictions.Checked != 1 || f.Predictions.Missed != 1 {
+		f.Feedback.Tasks != 1 || f.Feedback.Rounds != 1 || f.Predictions.Checked != 1 || f.Predictions.Missed != 1 ||
+		f.Usage.Total.CostUSD != 0.25 || f.Usage.Total.CostEntries != 1 || f.Usage.Total.Tokens != 1216 || f.Usage.Total.NotMetered != 1 ||
+		len(f.Usage.PerDay) < 1 || len(f.Usage.PerDay) > 2 {
 		t.Fatalf("flow: %+v", f)
 	}
 }

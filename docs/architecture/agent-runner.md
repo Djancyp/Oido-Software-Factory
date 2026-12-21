@@ -72,6 +72,16 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   normal prose in code, commits and the final JSON (the PR description). It lives in the prompt,
   not a caveman plugin: user settings, plugins and skills are kept out of both agents on purpose.
   It saves output tokens only; reading files and tool results cost the same.
+- **Usage.** Each agent run records what it used, from the CLI's own report: claude's stream-json
+  `result` (`total_cost_usd`, `usage` tokens incl. cache, `duration_ms`, `num_turns`) plus `model`
+  and `apiKeySource` from `system`/`init`; opencode's `step_finish` `part.tokens`, summed. Kinds:
+  `cost` (an API key: a price is known), `tokens` (tokens only: a subscription login, whose reported
+  cost is an API-equivalent estimate, not spend, so it is never shown as $ and never as $0; and
+  opencode), `not_metered` (no result: crash, timeout, kill; duration measured by osf). One entry per
+  attempt, so retries add up; every hand-back (complete and each release path) sends the whole list
+  as `usage`, and osf logs `usage: $0.42, 120k in / 8k out (95k cached), 14 turns, 6m0s` per run. A
+  lost lease (410) sends nothing: that usage is only in the log. Metering only: no caps or budgets.
+  Shown in the task panel (one line per run, a task total) and as a per-day project total in Flow.
 - **Logs.** `.osf/logs/{KEY}.log`: the agent's stream-json transcript plus osf's own lines; one
   status line per event on stderr.
 

@@ -111,6 +111,11 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
   chatty agent cannot flood the log.
 - **On complete**: already `summary`, `branch`, `pr_url`, `touched`; add `commits` (SHAs, ≤ 50) and
   optional `checks_run` (e.g. "npm test: pass"), as reported, marked agent-reported.
+- **Usage** (`osf run` only): `agent.complete` (both roles) and `agent.release` carry `usage`, one
+  entry per agent run: `{attempt, agent, model?, kind: cost|tokens|not_metered, cost_usd? (kind cost
+  only), input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, duration_ms,
+  num_turns}`, validated (≤ 20, non-negative, single-line agent/model ≤ 100) and stored as sent;
+  `[]` when the hand-back came from MCP or `osf done`. See agent-runner.md, Usage.
 - **From GitHub** (independent of the agent, so it cross-checks it): PR opened, pushes, check suites,
   reviews, merge — audited by the syncer.
 - Not stored: transcripts, prompts, tool-by-tool logs. Too large, may contain secrets and private code.
@@ -240,7 +245,9 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    coding hand-back to `pr.merged`; tasks and rounds sent back by CI/review; coding hand-backs whose
    `touched` files fall outside the task's `touches` (`queue.Outside`, same path rule as the policy
    gate). UI `activity/flow.tsx`: tiles plus a one-series daily bar chart with per-bar tooltips and a
-   table view. Test `TestFlow` (known durations), `TestOutside`, `duration()`.
+   table view. `usage`: per UTC day with agent runs, $ (cost entries only; `cost_entries` 0 = show
+   no $), tokens and not-metered count over the window's hand-back `detail.usage` (`FlowUsage`), plus
+   the total. Test `TestFlow` (known durations), `TestOutside`, `duration()`.
    ponytail: on-request aggregation; a daily rollup table when big projects make it slow.
 6. Retention job (drop old partitions), operator pseudonymise function. ✅
    As built (migration 000022): `audit_drop_partitions(keep_months)` drops monthly partitions that

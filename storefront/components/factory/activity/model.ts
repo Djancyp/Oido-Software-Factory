@@ -148,6 +148,63 @@ export function duration(secs: number) {
   return `${Math.floor(h / 24)} d${h % 24 ? ` ${h % 24} h` : ""}`;
 }
 
+// One osf run agent run, from a hand-back's detail.usage (factory
+// api/agent.go). kind cost: $ known; tokens: tokens only, so never show $
+// (a subscription login is not $0); not_metered: the agent reported nothing.
+export type Usage = {
+  attempt: number;
+  agent: string;
+  model?: string;
+  kind: "cost" | "tokens" | "not_metered";
+  cost_usd?: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  duration_ms: number;
+  num_turns: number;
+};
+// cost_entries: how many entries carried a $; 0 = show no $. tokens: all four counts.
+export type UsageTotal = { cost_usd: number; cost_entries: number; tokens: number; not_metered: number };
+
+const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+const usd = (n: number) => `$${n.toFixed(2)}`;
+const allTokens = (u: Usage) => u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens;
+
+// "attempt 1 · claude claude-sonnet-5-5 · $0.42 · 120K in / 8K out (95K cached) · 14 turns · 6 min"
+export function usageLine(u: Usage) {
+  const cached = u.cache_read_tokens + u.cache_write_tokens;
+  const metered =
+    u.kind === "not_metered"
+      ? "not metered"
+      : [u.kind === "cost" && u.cost_usd != null && usd(u.cost_usd), `${compact.format(u.input_tokens)} in / ${compact.format(u.output_tokens)} out${cached ? ` (${compact.format(cached)} cached)` : ""}`]
+          .filter(Boolean)
+          .join(" · ");
+  return [`attempt ${u.attempt}`, [u.agent, u.model].filter(Boolean).join(" "), metered, u.num_turns > 0 && `${u.num_turns} turns`, duration(u.duration_ms / 1000)]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function sumUsage(us: Usage[]): UsageTotal {
+  const t = { cost_usd: 0, cost_entries: 0, tokens: 0, not_metered: 0 };
+  for (const u of us) {
+    if (u.kind === "cost" && u.cost_usd != null) {
+      t.cost_usd += u.cost_usd;
+      t.cost_entries++;
+    }
+    if (u.kind === "not_metered") t.not_metered++;
+    t.tokens += allTokens(u);
+  }
+  return t;
+}
+
+// "$1.20 · 340K tokens · 1 not metered"; no $ when no entry had a price.
+export function usageTotal(t: UsageTotal) {
+  return [t.cost_entries > 0 && usd(t.cost_usd), `${compact.format(t.tokens)} tokens`, t.not_metered > 0 && `${t.not_metered} not metered`]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 // GET /projects/{id}/activity.
 export type ActivityPage = { events: ActivityEvent[]; has_more: boolean };
 
@@ -162,4 +219,5 @@ export type Flow = {
   review: Omit<Stage, "handed_back">;
   feedback: { tasks: number; rounds: number };
   predictions: { checked: number; missed: number };
+  usage: { total: UsageTotal; per_day: (UsageTotal & { day: string })[] }; // days with agent runs only
 };

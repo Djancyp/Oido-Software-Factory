@@ -435,6 +435,7 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 		Touched []string `json:"touched"` // code claims: files actually changed, shown against the refiner's touches
 		Commits []string `json:"commits"` // code claims: SHAs pushed, oldest first
 		Checks  []string `json:"checks"`  // code claims: checks the agent ran, e.g. "npm test: pass" (agent-reported)
+		Usage   []usage  `json:"usage"`   // osf run: one per agent run (agent-reported)
 		refineBody
 	}
 	if !decode(w, r, &b) {
@@ -451,10 +452,13 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 	case b.PRURL != "" && !httpsURL(b.PRURL):
 		badRequest(w, "pr_url must be an https URL of at most 500 characters")
 		return
+	case validUsage(b.Usage) != "":
+		badRequest(w, validUsage(b.Usage))
+		return
 	}
 	s.withClaim(w, r, tid, func(ctx context.Context, q *store.Queries, c store.TaskClaim) error {
 		if c.Role == store.AgentRoleRefine {
-			return refine(ctx, q, c, b.Summary, b.refineBody)
+			return refine(ctx, q, c, b.Summary, b.refineBody, b.Usage)
 		}
 		if !b.refineBody.empty() {
 			return invalidErr("blast_radius, touches, blockers, priority, acceptance and split are for refining claims")
@@ -481,7 +485,7 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		return event(ctx, q, c.ProjectID, tid, c.TokenID, "complete", map[string]any{"role": c.Role, "summary": b.Summary, "branch": b.Branch, "pr_url": b.PRURL, "touched": orEmpty(b.Touched),
-			"commits": orEmpty(b.Commits), "checks": orEmpty(b.Checks)})
+			"commits": orEmpty(b.Commits), "checks": orEmpty(b.Checks), "usage": orEmpty(b.Usage)})
 	})
 }
 
@@ -544,6 +548,43 @@ func (c clientInfo) validate() string {
 	return ""
 }
 
+// usage: what one osf run agent run used, as osf reports it
+// (agent-runner.md, Usage). Stored as is in the hand-back's event detail.
+// kind: cost (a price is known), tokens (tokens only) or not_metered.
+type usage struct {
+	Attempt          int      `json:"attempt"`
+	Agent            string   `json:"agent"`
+	Model            string   `json:"model,omitempty"`
+	Kind             string   `json:"kind"`
+	CostUSD          *float64 `json:"cost_usd,omitempty"`
+	InputTokens      int64    `json:"input_tokens"`
+	OutputTokens     int64    `json:"output_tokens"`
+	CacheReadTokens  int64    `json:"cache_read_tokens"`
+	CacheWriteTokens int64    `json:"cache_write_tokens"`
+	DurationMS       int64    `json:"duration_ms"`
+	NumTurns         int      `json:"num_turns"`
+}
+
+// validUsage: "" or why us is rejected. JSON numbers are always finite.
+func validUsage(us []usage) string {
+	if len(us) > 20 {
+		return "usage: at most 20 entries"
+	}
+	for _, u := range us {
+		switch {
+		case u.Kind != "cost" && u.Kind != "tokens" && u.Kind != "not_metered":
+			return "usage kind must be cost, tokens or not_metered"
+		case (u.CostUSD != nil) != (u.Kind == "cost") || u.CostUSD != nil && *u.CostUSD < 0:
+			return "usage cost_usd: a non-negative amount with kind cost, and only then"
+		case min(int64(u.Attempt), u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.DurationMS, int64(u.NumTurns)) < 0:
+			return "usage numbers must be non-negative"
+		case (clientInfo{Runtime: u.Agent, Model: u.Model}).validate() != "":
+			return "usage agent and model must be single lines of at most 100 characters"
+		}
+	}
+	return ""
+}
+
 var shaRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 
 func all(xs []string, ok func(string) bool) bool {
@@ -568,7 +609,7 @@ func validPaths(ps []string, max int, field string) string {
 	return ""
 }
 
-func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary string, b refineBody) error {
+func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary string, b refineBody, u []usage) error {
 	if msg := b.validate(); msg != "" {
 		return invalidErr(msg)
 	}
@@ -651,11 +692,11 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 	}
 	return event(ctx, q, c.ProjectID, c.TaskID, c.TokenID, "complete", map[string]any{
 		"role": c.Role, "summary": spec, "blast_radius": b.BlastRadius, "touches": orEmpty(b.Touches),
-		"approval_required": approval, "split": orEmpty(split), "skipped_blockers": skipped,
+		"approval_required": approval, "split": orEmpty(split), "skipped_blockers": skipped, "usage": orEmpty(u),
 	})
 }
 
-// release: {reason, note}. The task goes back where it was and is marked
+// release: {reason, note, usage?}. The task goes back where it was and is marked
 // not actionable, whatever the reason: otherwise the next claim would hand
 // the same task straight back. A person (or triage, after an edit) clears it.
 func (s *Server) release(w http.ResponseWriter, r *http.Request) {
@@ -664,8 +705,9 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Reason string `json:"reason"`
-		Note   string `json:"note"`
+		Reason string  `json:"reason"`
+		Note   string  `json:"note"`
+		Usage  []usage `json:"usage"`
 	}
 	if !decode(w, r, &b) {
 		return
@@ -676,6 +718,10 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 	}
 	if utf8.RuneCountInString(b.Note) > 4000 {
 		badRequest(w, "note must be at most 4000 characters")
+		return
+	}
+	if msg := validUsage(b.Usage); msg != "" {
+		badRequest(w, msg)
 		return
 	}
 	s.withClaim(w, r, tid, func(ctx context.Context, q *store.Queries, c store.TaskClaim) error {
@@ -695,7 +741,7 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		if err := q.SetTaskNotActionable(ctx, tid); err != nil {
 			return err
 		}
-		return event(ctx, q, c.ProjectID, tid, c.TokenID, "release", map[string]any{"role": c.Role, "reason": b.Reason, "note": b.Note})
+		return event(ctx, q, c.ProjectID, tid, c.TokenID, "release", map[string]any{"role": c.Role, "reason": b.Reason, "note": b.Note, "usage": orEmpty(b.Usage)})
 	})
 }
 
