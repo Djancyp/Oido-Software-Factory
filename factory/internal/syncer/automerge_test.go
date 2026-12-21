@@ -202,7 +202,12 @@ func TestAutoMerge(t *testing.T) {
 	if merges() != 0 {
 		t.Fatal("merged with auto-merge off")
 	}
-	exec("UPDATE projects SET auto_merge_enabled = true WHERE id = $1", p.ID)
+	exec(`UPDATE projects SET
+		auto_merge_enabled = true,
+		auto_merge_max_blast = 'medium',
+		auto_merge_require_approval = false,
+		auto_merge_method = 'rebase'
+		WHERE id = $1`, p.ID)
 	gh.conclude = "failure"
 	run()
 	if merges() != 0 {
@@ -210,7 +215,7 @@ func TestAutoMerge(t *testing.T) {
 	}
 	gh.conclude = "success"
 	run()
-	if merges() != 1 || gh.merges[0]["sha"] != "sha1" || gh.merges[0]["merge_method"] != "squash" {
+	if merges() != 1 || gh.merges[0]["sha"] != "sha1" || gh.merges[0]["merge_method"] != "rebase" {
 		t.Fatalf("merge calls: %+v", gh.merges)
 	}
 	if last := gh.perms[len(gh.perms)-1]; last["contents"] != "write" || last["pull_requests"] != "write" || last["issues"] != "" {
