@@ -1,9 +1,9 @@
 "use client";
 
-import { DownloadIcon, EllipsisIcon, EyeIcon, FileIcon, FolderIcon, FolderPlusIcon, PencilIcon, Trash2Icon } from "lucide-react";
+import { DownloadIcon, EllipsisIcon, EyeIcon, FileIcon, FolderIcon, FolderPlusIcon, PencilIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useEffect, useState, useTransition } from "react";
+import { Fragment, useEffect, useRef, useState, useTransition } from "react";
 
 import { createFolder, deleteFile, moveFile } from "@/app/factory/projects/[id]/board/actions";
 import { contentURL, FilePreview, fmtSize, MAX_UPLOAD, previewKind } from "@/components/factory/files/file-preview";
@@ -44,6 +44,7 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { FileEntry } from "@/lib/types";
@@ -85,6 +86,7 @@ export function ProjectFiles({
   const [toMove, setToMove] = useState<Entry | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [preview, setPreview] = useState<FileEntry | null>(null);
+  const uploadInput = useRef<HTMLInputElement>(null);
 
   const api = `/api/factory/projects/${encodeURIComponent(projectId)}`;
   const here = (p: string) => `/factory/projects/${encodeURIComponent(projectId)}/files${p ? `?prefix=${encodeURIComponent(p)}` : ""}`;
@@ -135,8 +137,9 @@ export function ProjectFiles({
   async function upload(list: FileList) {
     const picked = [...list];
     const failed: string[] = [];
+    let uploaded = 0;
     for (const [i, f] of picked.entries()) {
-      setProgress(`Uploading ${f.name} (${i + 1} of ${picked.length})…`);
+      setProgress(`Uploading ${f.name} (${i + 1} of ${picked.length})… ${uploaded} uploaded.`);
       if (f.size > MAX_UPLOAD) {
         failed.push(`${f.name}: larger than 100 MB.`);
         continue;
@@ -150,69 +153,98 @@ export function ProjectFiles({
         });
         if (res.status === 401) return window.location.assign("/");
         if (!res.ok) failed.push(`${f.name}: ${(await res.text()).trim() || `error ${res.status}`}.`);
+        else uploaded++;
       } catch {
         failed.push(`${f.name}: the upload was interrupted.`);
       }
     }
     setErrors(failed);
-    setProgress(failed.length ? "" : `Uploaded ${picked.length} file${picked.length === 1 ? "" : "s"}.`);
+    setProgress(
+      failed.length
+        ? `${uploaded} of ${picked.length} files uploaded; ${failed.length} failed.`
+        : `Uploaded ${picked.length} file${picked.length === 1 ? "" : "s"}.`,
+    );
     router.refresh();
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Breadcrumb>
-          <BreadcrumbList>
-            <BreadcrumbItem>
-              {crumbs.length ? <BreadcrumbLink render={<Link href={here("")} />}>Files</BreadcrumbLink> : <BreadcrumbPage>Files</BreadcrumbPage>}
-            </BreadcrumbItem>
-            {crumbs.map((c, i) => (
-              <Fragment key={i}>
-                <BreadcrumbSeparator />
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+      <header className="flex flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold tracking-tight">Project Files</h1>
+            <Breadcrumb className="mt-2">
+              <BreadcrumbList>
                 <BreadcrumbItem>
-                  {i === crumbs.length - 1 ? (
-                    <BreadcrumbPage>{c}</BreadcrumbPage>
-                  ) : (
-                    <BreadcrumbLink render={<Link href={here(crumbs.slice(0, i + 1).join("/"))} />}>{c}</BreadcrumbLink>
-                  )}
+                  {crumbs.length ? <BreadcrumbLink render={<Link href={here("")} />}>Files</BreadcrumbLink> : <BreadcrumbPage>Files</BreadcrumbPage>}
                 </BreadcrumbItem>
-              </Fragment>
-            ))}
-          </BreadcrumbList>
-        </Breadcrumb>
-        <Button variant="outline" onClick={() => (setFolderError(null), setFolderOpen(true))}>
-          <FolderPlusIcon data-icon="inline-start" />
-          New folder
-        </Button>
-      </div>
+                {crumbs.map((c, i) => (
+                  <Fragment key={i}>
+                    <BreadcrumbSeparator />
+                    <BreadcrumbItem>
+                      {i === crumbs.length - 1 ? (
+                        <BreadcrumbPage className="max-w-48 truncate">{c}</BreadcrumbPage>
+                      ) : (
+                        <BreadcrumbLink
+                          className="max-w-32 truncate"
+                          render={<Link href={here(crumbs.slice(0, i + 1).join("/"))} />}
+                        >
+                          {c}
+                        </BreadcrumbLink>
+                      )}
+                    </BreadcrumbItem>
+                  </Fragment>
+                ))}
+              </BreadcrumbList>
+            </Breadcrumb>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            <Button variant="outline" onClick={() => (setFolderError(null), setFolderOpen(true))}>
+              <FolderPlusIcon data-icon="inline-start" />
+              New folder
+            </Button>
+            <Button onClick={() => uploadInput.current?.click()} disabled={pending}>
+              <UploadIcon data-icon="inline-start" />
+              Upload
+            </Button>
+          </div>
+        </div>
+      </header>
 
-      <Field data-invalid={errors.length ? true : undefined}>
-        <FieldLabel htmlFor="file-upload">Upload files{prefix ? ` to ${prefix}` : ""}</FieldLabel>
-        <Input
-          id="file-upload"
-          type="file"
-          multiple
-          disabled={pending}
-          onChange={(e) => {
-            const list = e.currentTarget.files;
-            const input = e.currentTarget;
-            if (list?.length)
-              start(async () => {
-                await upload(list);
-                input.value = "";
-              });
-          }}
-        />
-        <FieldDescription aria-live="polite">{progress || "Up to 100 MB per file."}</FieldDescription>
-        {errors.length > 0 && <FieldError errors={errors.map((message) => ({ message }))} />}
-      </Field>
-      <Field orientation="horizontal">
-        <Switch id="file-replace" checked={replace} onCheckedChange={setReplace} />
-        <FieldLabel htmlFor="file-replace" className="font-normal">
-          Replace files with the same name
-        </FieldLabel>
-      </Field>
+      <section aria-label="Upload files" className="rounded-xl border bg-muted/20 p-3 sm:p-4">
+        <div className="flex flex-col gap-3">
+          <Field data-invalid={errors.length ? true : undefined}>
+            <FieldLabel htmlFor="file-upload">Upload files{prefix ? ` to ${prefix}` : ""}</FieldLabel>
+            <Input
+              ref={uploadInput}
+              id="file-upload"
+              type="file"
+              multiple
+              className="bg-background"
+              disabled={pending}
+              onChange={(e) => {
+                const list = e.currentTarget.files;
+                const input = e.currentTarget;
+                if (list?.length)
+                  start(async () => {
+                    await upload(list);
+                    input.value = "";
+                  });
+              }}
+            />
+            <FieldDescription aria-live="polite" className={errors.length ? "text-destructive" : progress ? "text-foreground" : undefined}>
+              {progress || "Up to 100 MB per file."}
+            </FieldDescription>
+            {errors.length > 0 && <FieldError errors={errors.map((message) => ({ message }))} />}
+          </Field>
+          <Field orientation="horizontal">
+            <Switch id="file-replace" checked={replace} onCheckedChange={setReplace} disabled={pending} />
+            <FieldLabel htmlFor="file-replace" className="font-normal">
+              Replace files with the same name
+            </FieldLabel>
+          </Field>
+        </div>
+      </section>
 
       {folders.length + files.length === 0 ? (
         <Empty className="border">
@@ -225,49 +257,109 @@ export function ProjectFiles({
           </EmptyHeader>
         </Empty>
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead className="w-28 text-right">Size</TableHead>
-              <TableHead className="w-48">Modified</TableHead>
-              <TableHead className="w-24">
-                <span className="sr-only">Actions</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
+        <>
+          <div className="hidden overflow-hidden rounded-xl border md:block">
+            <Table aria-label={`Files in ${prefix || "the top-level folder"}`}>
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">Name</TableHead>
+                  <TableHead scope="col" className="w-28 text-right">Size</TableHead>
+                  <TableHead scope="col" className="w-48">Modified</TableHead>
+                  <TableHead scope="col" className="w-24">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {folders.map((f) => (
+                  <TableRow key={`d:${f.path}`}>
+                    <TableCell className="whitespace-normal">
+                      <Link href={here(f.path)} className="flex min-w-0 items-center gap-2 font-medium hover:underline">
+                        <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                        <span className="break-words">{f.name}</span>
+                      </Link>
+                    </TableCell>
+                    <TableCell />
+                    <TableCell />
+                    <TableCell className="text-right">{actions({ ...f, folder: true })}</TableCell>
+                  </TableRow>
+                ))}
+                {files.map((f) => (
+                  <TableRow key={`f:${f.path}`}>
+                    <TableCell className="whitespace-normal">
+                      {previewKind(f.name) ? (
+                        <Button variant="link" onClick={() => setPreview(f)} className="h-auto min-w-0 justify-start p-0 text-left font-normal whitespace-normal text-foreground">
+                          <FileIcon className="shrink-0 text-muted-foreground" aria-hidden />
+                          <span className="break-words">{f.name}</span>
+                        </Button>
+                      ) : (
+                        <span className="flex min-w-0 items-center gap-2">
+                          <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                          <span className="break-words">{f.name}</span>
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{fmtSize(f.size ?? 0)}</TableCell>
+                    <TableCell className="text-muted-foreground">{f.modified && <When iso={f.modified} />}</TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        render={<a href={contentURL(api, f.path)} download={f.name} />}
+                        nativeButton={false}
+                        aria-label={`Download ${f.name}`}
+                      >
+                        <DownloadIcon />
+                      </Button>
+                      {actions(f)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+
+          <div role="list" className="flex flex-col gap-2 md:hidden" aria-label={`Files in ${prefix || "the top-level folder"}`}>
             {folders.map((f) => (
-              <TableRow key={`d:${f.path}`}>
-                <TableCell>
-                  <Link href={here(f.path)} className="flex items-center gap-2 hover:underline">
-                    <FolderIcon className="size-4 text-muted-foreground" aria-hidden />
-                    {f.name}
-                  </Link>
-                </TableCell>
-                <TableCell />
-                <TableCell />
-                <TableCell className="text-right">{actions({ ...f, folder: true })}</TableCell>
-              </TableRow>
+              <Item key={`d:${f.path}`} variant="outline" size="sm" role="listitem" className="min-w-0">
+                <ItemMedia variant="icon">
+                  <FolderIcon />
+                </ItemMedia>
+                <ItemContent className="min-w-0">
+                  <ItemTitle>
+                    <Link href={here(f.path)} className="block truncate font-medium hover:underline">
+                      {f.name}
+                    </Link>
+                  </ItemTitle>
+                </ItemContent>
+                <ItemActions>{actions({ ...f, folder: true })}</ItemActions>
+              </Item>
             ))}
             {files.map((f) => (
-              <TableRow key={`f:${f.path}`}>
-                <TableCell>
-                  {previewKind(f.name) ? (
-                    <Button variant="link" onClick={() => setPreview(f)} className="h-auto p-0 font-normal text-foreground">
-                      <FileIcon className="text-muted-foreground" aria-hidden />
-                      {f.name}
-                    </Button>
-                  ) : (
-                    <span className="flex items-center gap-2">
-                      <FileIcon className="size-4 text-muted-foreground" aria-hidden />
-                      {f.name}
-                    </span>
-                  )}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">{fmtSize(f.size ?? 0)}</TableCell>
-                <TableCell className="text-muted-foreground">{f.modified && <When iso={f.modified} />}</TableCell>
-                <TableCell className="text-right">
+              <Item key={`f:${f.path}`} variant="outline" size="sm" role="listitem" className="min-w-0">
+                <ItemMedia variant="icon">
+                  <FileIcon />
+                </ItemMedia>
+                <ItemContent className="min-w-0">
+                  <ItemTitle>
+                    {previewKind(f.name) ? (
+                      <Button
+                        variant="link"
+                        onClick={() => setPreview(f)}
+                        className="h-auto max-w-full justify-start p-0 text-left font-medium whitespace-normal text-foreground"
+                      >
+                        <span className="break-words">{f.name}</span>
+                      </Button>
+                    ) : (
+                      <span className="block break-words">{f.name}</span>
+                    )}
+                  </ItemTitle>
+                  <div className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+                    <span className="tabular-nums">{fmtSize(f.size ?? 0)}</span>
+                    {f.modified && <When iso={f.modified} />}
+                  </div>
+                </ItemContent>
+                <ItemActions>
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -278,11 +370,11 @@ export function ProjectFiles({
                     <DownloadIcon />
                   </Button>
                   {actions(f)}
-                </TableCell>
-              </TableRow>
+                </ItemActions>
+              </Item>
             ))}
-          </TableBody>
-        </Table>
+          </div>
+        </>
       )}
 
       <Dialog open={folderOpen} onOpenChange={setFolderOpen}>

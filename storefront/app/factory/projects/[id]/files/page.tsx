@@ -29,6 +29,20 @@ export default async function FilesPage({ params, searchParams }: PageProps<"/fa
       </Empty>
     );
   }
+  if (status !== 200) {
+    return (
+      <Empty className="mx-auto w-full max-w-4xl border">
+        <EmptyHeader>
+          <EmptyTitle>Files aren&apos;t available</EmptyTitle>
+          <EmptyDescription>
+            {status === 409
+              ? "The folder could not be opened because it conflicts with existing file storage."
+              : "The file list could not be loaded. Try again in a moment."}
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  }
   const list = data!;
   return <ProjectFiles projectId={id} prefix={list.prefix} folders={list.folders} files={list.files} />;
 }
