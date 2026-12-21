@@ -9,7 +9,9 @@
       "Bash(go -C auth-gateway vet:*)",
       "Bash(gofmt:*)",
       "Bash(npm --prefix storefront ci)",
-      "Bash(npm --prefix storefront run build)"
+      "Bash(npm --prefix storefront run build)",
+      "Bash(npm --prefix storefront run typecheck)",
+      "Bash(npm --prefix storefront test)"
     ]
   }
 }
