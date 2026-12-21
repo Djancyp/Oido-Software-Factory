@@ -272,6 +272,20 @@ export async function createFolder(projectId, path) {
   return fileCall(`${p(projectId)}/folders`, "POST", { path: String(path) });
 }
 
-export async function deleteFile(projectId, path) {
-  return fileCall(`${p(projectId)}/files?path=${seg(path)}`, "DELETE");
+// recursive: a folder with everything in it (the UI confirms the count first).
+export async function deleteFile(projectId, path, recursive = false) {
+  return fileCall(`${p(projectId)}/files?path=${seg(path)}${recursive ? "&recursive=1" : ""}`, "DELETE");
+}
+
+// Rename or move a file or folder; attachments follow (files.md ADR-F1).
+export async function moveFile(projectId, from, to) {
+  return fileCall(`${p(projectId)}/files/move`, "POST", { from: String(from), to: String(to) });
+}
+
+export async function attachFile(projectId, taskId, path) {
+  return fileCall(`${p(projectId)}/tasks/${seg(taskId)}/attachments`, "POST", { path: String(path) });
+}
+
+export async function detachFile(projectId, taskId, path) {
+  return fileCall(`${p(projectId)}/tasks/${seg(taskId)}/attachments?path=${seg(path)}`, "DELETE");
 }

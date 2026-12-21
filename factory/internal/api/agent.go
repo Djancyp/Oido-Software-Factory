@@ -141,6 +141,7 @@ func (s *Server) AgentRoutes() http.Handler {
 	mux.Handle("POST /agent/claims/{tid}/complete", s.requireAgent(s.complete))
 	mux.Handle("POST /agent/claims/{tid}/release", s.requireAgent(s.release))
 	mux.Handle("POST /agent/tasks", s.requireAgent(s.fileTask))
+	mux.Handle("GET /agent/claims/{tid}/attachments/content", s.requireAgent(s.claimedAttachment))
 	// no token yet: how one is obtained (login.go)
 	mux.HandleFunc("POST /agent/login", s.startLogin)
 	mux.HandleFunc("POST /agent/login/poll", s.pollLogin)
@@ -191,8 +192,9 @@ type issueRefJSON struct {
 	Number int32  `json:"number"`
 }
 
-// claim (?role=code, the default, or ?role=refine) hands out the rank-1
-// ready task of that role and leases it. A coding claim moves the task to the
+// claim (?role=code, the default, ?role=refine, or ?role=any) hands out the
+// rank-1 ready task of that role and leases it; any takes the best ready task
+// of either role, in queue.Rank's one order (osf run). A coding claim moves the task to the
 // first active column; a refining claim leaves it where it is (refining is
 // reading, not work in progress). 204 when nothing is ready.
 func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
@@ -201,8 +203,9 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	if role == "" {
 		role = store.AgentRoleCode
 	}
-	if !role.Valid() {
-		badRequest(w, "role must be refine or code")
+	anyRole := role == "any"
+	if !anyRole && !role.Valid() {
+		badRequest(w, "role must be refine, code or any")
 		return
 	}
 	var b struct {
@@ -230,11 +233,12 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		ranked := queue.Rank(facts, busy, today())
-		i := slices.IndexFunc(ranked, func(e queue.Entry) bool { return e.Role == role && e.Rank == 1 })
+		i := slices.IndexFunc(ranked, func(e queue.Entry) bool { return (anyRole || e.Role == role) && e.Rank == 1 })
 		if i < 0 {
 			return nil
 		}
 		top := ranked[i]
+		role = top.Role
 		t, err := q.ClaimTask(ctx, top.ID)
 		if err != nil {
 			return err
@@ -277,6 +281,14 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		attached, err := q.ListTaskAttachments(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		atts := make([]string, len(attached))
+		for i, a := range attached {
+			atts[i] = a.Path
+		}
 		ct := claimTaskJSON{ID: t.ID, Key: fmt.Sprintf("%s-%d", p, t.Number), Title: t.Title, Description: t.Description,
 			Priority: t.Priority, DueAt: t.DueAt, Source: "board"}
 		if t.IssueRepo != "" {
@@ -293,6 +305,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			"refinement":     refinement,        // the last refining agent's spec, "" if none
 			"feedback":       orEmpty(feedback), // CI failures / review requests to fix since the last claim
 			"repos":          orEmpty(repos),
+			"attachments":    atts, // paths; GET /agent/claims/{id}/attachments/content?path=
 			"lease_until":    lease,
 			"heartbeat_secs": int(LeaseDuration.Seconds() / 3),
 			// a PR whose title or branch names the key links to the task, and
@@ -312,6 +325,28 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// claimedAttachment: ?path=… downloads a file attached to a task this token
+// holds a live claim on; anything else is 404 (files.md ADR-F4).
+func (s *Server) claimedAttachment(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathID(w, r, "tid")
+	if !ok {
+		return
+	}
+	if s.Files == nil {
+		http.Error(w, "file storage isn't configured on this server", http.StatusServiceUnavailable)
+		return
+	}
+	p, ok := cleanPath(w, r.URL.Query().Get("path"))
+	if !ok {
+		return
+	}
+	pid, err := s.Q.ClaimedAttachment(r.Context(), store.ClaimedAttachmentParams{TaskID: tid, Path: p, TokenID: agentOf(r.Context()).ID})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	s.serveFile(w, r, pid.String(), p, false)
 }
 
 func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {

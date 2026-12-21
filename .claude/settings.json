@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(go -C factory build:*)",
+      "Bash(go -C factory test:*)",
+      "Bash(go -C factory vet:*)",
+      "Bash(go -C auth-gateway build:*)",
+      "Bash(go -C auth-gateway test:*)",
+      "Bash(go -C auth-gateway vet:*)",
+      "Bash(gofmt:*)",
+      "Bash(npm --prefix storefront ci)",
+      "Bash(npm --prefix storefront run build)"
+    ]
+  }
+}

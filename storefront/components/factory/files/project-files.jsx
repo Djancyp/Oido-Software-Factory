@@ -1,11 +1,12 @@
 "use client";
 
-import { DownloadIcon, FileIcon, FolderIcon, FolderPlusIcon, Trash2Icon } from "lucide-react";
+import { DownloadIcon, EllipsisIcon, EyeIcon, FileIcon, FolderIcon, FolderPlusIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Fragment, useEffect, useState, useTransition } from "react";
 
-import { createFolder, deleteFile } from "@/app/factory/projects/[id]/board/actions";
+import { createFolder, deleteFile, moveFile } from "@/app/factory/projects/[id]/board/actions";
+import { contentURL, FilePreview, fmtSize, MAX_UPLOAD, previewKind } from "@/components/factory/files/file-preview";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -33,16 +34,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-
-const MAX_UPLOAD = 100 * 2 ** 20; // the factory's cap (files.go)
-
-const fmtSize = (n) =>
-  n < 1024 ? `${n} B` : n < 2 ** 20 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 2 ** 20).toFixed(1)} MB`;
 
 // Local time, formatted in the browser only (the server's zone would be wrong).
 function When({ iso }) {
@@ -52,7 +55,8 @@ function When({ iso }) {
 }
 
 // Project files (docs/architecture/files.md). Every member can browse, make
-// folders, upload, download and delete. Uploads go from the browser to the
+// folders, upload, download, preview, rename/move and delete (folders with
+// everything in them, after a counted confirmation). Uploads go from the browser to the
 // factory through Traefik (session cookie), so no file passes through Next.
 export function ProjectFiles({ projectId, prefix, folders, files }) {
   const router = useRouter();
@@ -62,12 +66,53 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
   const [replace, setReplace] = useState(false);
   const [folderOpen, setFolderOpen] = useState(false);
   const [folderError, setFolderError] = useState(null);
-  const [toDelete, setToDelete] = useState(null);
+  const [toDelete, setToDelete] = useState(null); // {name, path, folder, stat?}
+  const [toMove, setToMove] = useState(null);
+  const [moveError, setMoveError] = useState(null);
+  const [preview, setPreview] = useState(null);
 
   const api = `/api/factory/projects/${encodeURIComponent(projectId)}`;
   const here = (p) => `/factory/projects/${encodeURIComponent(projectId)}/files${p ? `?prefix=${encodeURIComponent(p)}` : ""}`;
   const join = (name) => (prefix ? `${prefix}/${name}` : name);
   const crumbs = prefix ? prefix.split("/") : [];
+
+  // What a delete takes (files, and how many are attached to tasks), so the
+  // confirmation can say it before anything goes.
+  async function askDelete(entry) {
+    setToDelete(entry);
+    let stat = { error: true };
+    try {
+      const res = await fetch(`${api}/files/stat?path=${encodeURIComponent(entry.path)}`, { credentials: "same-origin" });
+      if (res.status === 401) return window.location.assign("/");
+      if (res.ok) stat = await res.json();
+    } catch {}
+    setToDelete((cur) => (cur?.path === entry.path ? { ...cur, stat } : cur));
+  }
+
+  const actions = (entry) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" />} aria-label={`Actions for ${entry.name}`}>
+        <EllipsisIcon />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-40">
+        {!entry.folder && previewKind(entry.name) && (
+          <DropdownMenuItem onClick={() => setPreview(entry)}>
+            <EyeIcon />
+            Preview
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onClick={() => (setMoveError(null), setToMove(entry))}>
+          <PencilIcon />
+          Rename or move…
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" onClick={() => askDelete(entry)}>
+          <Trash2Icon />
+          Delete…
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 
   async function upload(list) {
     const picked = [...list];
@@ -180,20 +225,23 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
                 </TableCell>
                 <TableCell />
                 <TableCell />
-                <TableCell className="text-right">
-                  <Button variant="ghost" size="icon-sm" aria-label={`Delete folder ${f.name}`} onClick={() => setToDelete({ ...f, folder: true })}>
-                    <Trash2Icon />
-                  </Button>
-                </TableCell>
+                <TableCell className="text-right">{actions({ ...f, folder: true })}</TableCell>
               </TableRow>
             ))}
             {files.map((f) => (
               <TableRow key={`f:${f.path}`}>
                 <TableCell>
-                  <span className="flex items-center gap-2">
-                    <FileIcon className="size-4 text-muted-foreground" aria-hidden />
-                    {f.name}
-                  </span>
+                  {previewKind(f.name) ? (
+                    <Button variant="link" onClick={() => setPreview(f)} className="h-auto p-0 font-normal text-foreground">
+                      <FileIcon className="text-muted-foreground" aria-hidden />
+                      {f.name}
+                    </Button>
+                  ) : (
+                    <span className="flex items-center gap-2">
+                      <FileIcon className="size-4 text-muted-foreground" aria-hidden />
+                      {f.name}
+                    </span>
+                  )}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{fmtSize(f.size ?? 0)}</TableCell>
                 <TableCell className="text-muted-foreground">{f.modified && <When iso={f.modified} />}</TableCell>
@@ -201,15 +249,13 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    render={<a href={`${api}/files/content?path=${encodeURIComponent(f.path)}`} download={f.name} />}
+                    render={<a href={contentURL(api, f.path)} download={f.name} />}
                     nativeButton={false}
                     aria-label={`Download ${f.name}`}
                   >
                     <DownloadIcon />
                   </Button>
-                  <Button variant="ghost" size="icon-sm" aria-label={`Delete ${f.name}`} onClick={() => setToDelete(f)}>
-                    <Trash2Icon />
-                  </Button>
+                  {actions(f)}
                 </TableCell>
               </TableRow>
             ))}
@@ -250,24 +296,70 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={Boolean(toMove)} onOpenChange={(o) => !o && setToMove(null)}>
+        <DialogContent>
+          <form
+            className="contents"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const to = String(new FormData(e.currentTarget).get("to") ?? "").trim().replace(/^\/+|\/+$/g, "");
+              if (!to || to === toMove.path) return setToMove(null);
+              const from = toMove.path;
+              start(async () => {
+                const res = await moveFile(projectId, from, to);
+                if (res.error) setMoveError(res.error);
+                else setToMove(null);
+              });
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Rename or move {toMove?.folder ? "folder" : "file"}</DialogTitle>
+              <DialogDescription>
+                Change the name to rename it, or the folders before it to move it.
+                {toMove?.folder && " Everything inside moves too."} Task attachments follow.
+              </DialogDescription>
+            </DialogHeader>
+            <Field data-invalid={moveError ? true : undefined}>
+              <FieldLabel htmlFor="move-to">Path</FieldLabel>
+              <Input
+                id="move-to"
+                name="to"
+                key={toMove?.path}
+                defaultValue={toMove?.path}
+                maxLength={512}
+                autoComplete="off"
+                autoFocus
+                aria-invalid={moveError ? true : undefined}
+              />
+              <FieldError>{moveError}</FieldError>
+            </Field>
+            <DialogFooter>
+              <Button type="submit" disabled={pending}>
+                {pending ? "Moving…" : "Save"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <FilePreview api={api} file={preview} onClose={() => setPreview(null)} />
+
       <AlertDialog open={Boolean(toDelete)} onOpenChange={(o) => !o && setToDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete {toDelete?.folder ? "folder" : "file"} “{toDelete?.name}”?</AlertDialogTitle>
-            <AlertDialogDescription>
-              {toDelete?.folder ? "Only empty folders can be deleted." : "Everyone in the project loses access to it. This can't be undone."}
-            </AlertDialogDescription>
+            <AlertDialogDescription>{deleteText(toDelete)}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={pending}
+              disabled={pending || !toDelete?.stat || toDelete.stat.error || toDelete.stat.too_many}
               onClick={() => {
                 const target = toDelete;
                 setToDelete(null);
                 start(async () => {
-                  const res = await deleteFile(projectId, target.path);
+                  const res = await deleteFile(projectId, target.path, target.folder);
                   setErrors(res.error ? [`${target.name}: ${res.error}`] : []);
                 });
               }}
@@ -279,4 +371,22 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
       </AlertDialog>
     </div>
   );
+}
+
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+
+function deleteText(t) {
+  if (!t) return "";
+  const st = t.stat;
+  if (!st) return "Checking what it holds…";
+  if (st.error) return "Couldn't check what it holds. Close this and try again.";
+  if (st.too_many) return "It holds more than 10,000 files. Delete its subfolders first.";
+  // file: rows = tasks it is attached to; folder: attachments of files inside
+  const attached = !st.attached
+    ? ""
+    : t.folder
+      ? ` ${plural(st.attached, "attachment")} on tasks will be removed.`
+      : ` It is attached to ${plural(st.attached, "task")} and will be detached.`;
+  const what = t.folder ? (st.files ? `It and the ${plural(st.files, "file")} in it are deleted.` : "The folder is empty.") : "";
+  return `${what}${attached} Everyone in the project loses access. This can't be undone.`.trim();
 }

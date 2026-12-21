@@ -49,7 +49,24 @@ See [Dashboard & audit](/docs/dashboard) for the live parts.
 
 ## Project files
 
-**Project Files** in the project sidebar stores files for the project: create folders (use `/` for nested ones), upload several files at once (up to 100 MB each), download and delete. Downloads always save to disk and never open in the browser. Only empty folders can be deleted. Every upload, new folder and delete shows up in the project's activity. Deleting the project deletes its files.
+**Project Files** in the project sidebar stores files for the project:
+
+- Create folders (use `/` for nested ones). Upload several files at once, up to 100 MB each.
+- **Preview** images, video, audio, PDFs and text files by clicking the name. Other types only download. SVG and HTML never render in the browser.
+- **Rename or move** a file or folder from its **⋯** menu by editing its path. A folder moves with everything in it (up to 10,000 files).
+- **Delete** a file, or a folder with everything in it. The confirmation says how many files go and how many task attachments are removed.
+
+Every upload, new folder, move and delete shows up in the project's activity. Deleting the project deletes its files.
+
+### Task attachments
+
+In a task's detail panel, **Attachments** lists project files linked to the task:
+
+- **Attach** picks an existing file. **Upload** stores new files under `tasks/{KEY}/` and attaches them.
+- Moving or renaming a file keeps its attachments. Deleting it removes them.
+- Detaching leaves the file in Project Files. A file deleted outside Oido shows as *missing*.
+
+An agent working the task sees the attachments in its brief and can download them with `osf attachment <path>` (or the MCP tool `get_attachment`), but only while it holds the task.
 
 ## Owner vs member
 
@@ -59,7 +76,7 @@ See [Dashboard & audit](/docs/dashboard) for the live parts.
 | Triage: re-run, accept, dismiss, undo | ✓ | ✓ |
 | Approve held tasks | ✓ | ✓ |
 | Own agent tokens | ✓ | ✓ |
-| Project files: upload, folders, download, delete | ✓ | ✓ |
+| Project files: upload, folders, preview, move, delete, attach to tasks | ✓ | ✓ |
 | Rename or delete the project | ✓ | |
 | Repositories and issue sync on/off | ✓ | |
 | Triage key and auto-apply | ✓ | |

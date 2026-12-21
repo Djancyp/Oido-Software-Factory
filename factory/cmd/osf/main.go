@@ -28,7 +28,11 @@ const usage = `osf: claim and work factory tickets
   osf done --refine refinement.json          hand back a refinement
   osf release --reason needs_info|blocked|failed [--note "…"]
   osf file --title "…" [--description "…"]   file a follow-up ticket
+  osf attachment <path>                      download a file attached to the claimed ticket into .osf/attachments/
   osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
+  osf run [--slots 3] [--poll 2m] [--timeout 45m] [--max N] [--model-code M] [--model-refine M]
+                                             daemon: claim refine + code tickets by rank, one worktree
+                                             and headless claude each, push + PR + hand back itself
 
 Env OSF_URL / OSF_TOKEN override the saved login. OSF_RUNTIME, OSF_MODEL and
 OSF_HOST describe this agent to the team (default runtime "osf cli", host = hostname).
@@ -112,7 +116,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 				saveTask(cl) // still held: release or heartbeat it from here
 				return fmt.Errorf("claimed %s but couldn't check out %s: %w", cl.Task.Key, cl.Branch, err)
 			}
-			cl.Base = mergeBase(ctx)
+			cl.Base = mergeBase(ctx, "")
 		}
 		if err := saveTask(cl); err != nil {
 			return err
@@ -162,17 +166,17 @@ func run(ctx context.Context, cmd string, args []string) error {
 			body["summary"] = *summary
 			if cl.Role == "code" {
 				body["branch"] = cl.Branch
-				if touched := changedFiles(ctx, cl.Base); len(touched) > 0 {
+				if touched := changedFiles(ctx, "", cl.Base); len(touched) > 0 {
 					body["touched"] = touched
 				}
-				if commits := commitsSince(ctx, cl.Base); len(commits) > 0 {
+				if commits := commitsSince(ctx, "", cl.Base); len(commits) > 0 {
 					body["commits"] = commits
 				}
 				if len(checks) > 0 {
 					body["checks"] = []string(checks)
 				}
 				if *prURL == "" && !*noPush {
-					if *prURL, err = pushAndOpenPR(ctx, cl); err != nil {
+					if *prURL, err = pushAndOpenPR(ctx, "", cl); err != nil {
 						return err
 					}
 				}
@@ -218,8 +222,40 @@ func run(ctx context.Context, cmd string, args []string) error {
 			fmt.Println("filed", key)
 		}
 		return err
+	case "attachment":
+		if len(args) != 1 {
+			return errors.New("usage: osf attachment <path>")
+		}
+		cl, err := loadTask()
+		if err != nil {
+			return err
+		}
+		dst, err := c.saveAttachment(ctx, cl, args[0])
+		if err == nil {
+			fmt.Println(dst)
+		}
+		return err
 	case "mcp":
 		return serveMCP(ctx, c, nil, os.Stdin, os.Stdout)
+	case "run":
+		o := runOpts{model: map[string]string{}}
+		fs.IntVar(&o.slots, "slots", 3, "tickets worked at once")
+		fs.DurationVar(&o.poll, "poll", 2*time.Minute, "how often to look for work when the board is empty")
+		fs.DurationVar(&o.timeout, "timeout", 45*time.Minute, "per ticket; the agent is stopped and the ticket released after it")
+		fs.IntVar(&o.max, "max", 0, "stop after starting this many tickets (0 = keep going)")
+		code := fs.String("model-code", "", "claude model for coding (default: claude's)")
+		refine := fs.String("model-refine", "", "claude model for refining (default: claude's)")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if o.slots < 1 || o.poll <= 0 || o.timeout <= 0 || o.max < 0 {
+			return errors.New("--slots, --poll and --timeout must be positive, --max not negative")
+		}
+		if _, err := exec.LookPath("claude"); err != nil {
+			return errors.New("osf run needs Claude Code (`claude`) on PATH")
+		}
+		o.model["code"], o.model["refine"] = *code, *refine
+		return runDaemon(ctx, c, o)
 	}
 	return fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
 }
@@ -281,8 +317,13 @@ func loadTask() (claim, error) {
 
 // ---------- git / gh ----------
 
-func git(ctx context.Context, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", args...).CombinedOutput()
+func git(ctx context.Context, args ...string) (string, error) { return gitIn(ctx, "", args...) }
+
+// gitIn runs git in dir ("" = the working directory).
+func gitIn(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, out)
 	}
@@ -308,22 +349,32 @@ func checkout(ctx context.Context, branch string) error {
 // mergeBase: where the work starts, so `done` can list what it changed. A
 // reused branch (feedback round) diffs from where it forked off the default
 // branch, not from its own tip. "" if git can't tell.
-func mergeBase(ctx context.Context) string {
-	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
-		if b, err := git(ctx, "merge-base", "HEAD", ref); err == nil {
+func mergeBase(ctx context.Context, dir string) string {
+	if ref := defaultBranch(ctx, dir); ref != "" {
+		if b, err := gitIn(ctx, dir, "merge-base", "HEAD", ref); err == nil {
 			return b
 		}
 	}
-	b, _ := git(ctx, "rev-parse", "HEAD")
+	b, _ := gitIn(ctx, dir, "rev-parse", "HEAD")
 	return b
 }
 
+// defaultBranch: the remote's default branch ref, "" if there is none.
+func defaultBranch(ctx context.Context, dir string) string {
+	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
+		if _, err := gitIn(ctx, dir, "rev-parse", "--verify", "--quiet", ref); err == nil {
+			return ref
+		}
+	}
+	return ""
+}
+
 // commitsSince: SHAs on the branch since base, oldest first, capped at 50.
-func commitsSince(ctx context.Context, base string) []string {
+func commitsSince(ctx context.Context, dir, base string) []string {
 	if base == "" {
 		return nil
 	}
-	out, err := git(ctx, "rev-list", "--reverse", "--max-count=50", base+"..HEAD")
+	out, err := gitIn(ctx, dir, "rev-list", "--reverse", "--max-count=50", base+"..HEAD")
 	if err != nil || out == "" {
 		return nil
 	}
@@ -337,11 +388,11 @@ func (m *multi) String() string     { return strings.Join(*m, ", ") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
 // changedFiles: files changed since base, capped at the API's 500.
-func changedFiles(ctx context.Context, base string) []string {
+func changedFiles(ctx context.Context, dir, base string) []string {
 	if base == "" {
 		return nil
 	}
-	out, err := git(ctx, "diff", "--name-only", base+"..HEAD")
+	out, err := gitIn(ctx, dir, "diff", "--name-only", base+"..HEAD")
 	if err != nil || out == "" {
 		return nil
 	}
@@ -351,19 +402,26 @@ func changedFiles(ctx context.Context, base string) []string {
 
 // pushAndOpenPR pushes the branch and opens a PR titled with the key (which
 // links it to the task), or returns the existing PR's URL.
-func pushAndOpenPR(ctx context.Context, cl claim) (string, error) {
-	if _, err := git(ctx, "push", "-u", "origin", cl.Branch); err != nil {
+func pushAndOpenPR(ctx context.Context, dir string, cl claim) (string, error) {
+	if _, err := gitIn(ctx, dir, "push", "-u", "origin", cl.Branch); err != nil {
 		return "", err
 	}
 	if _, err := exec.LookPath("gh"); err != nil {
 		fmt.Fprintln(os.Stderr, "osf: pushed; gh not installed, open the PR yourself (title must start with "+cl.Task.Key+")")
 		return "", nil
 	}
-	if out, err := exec.CommandContext(ctx, "gh", "pr", "view", cl.Branch, "--json", "url", "-q", ".url").Output(); err == nil {
+	view := exec.CommandContext(ctx, "gh", "pr", "view", cl.Branch, "--json", "url", "-q", ".url")
+	view.Dir = dir
+	if out, err := view.Output(); err == nil {
 		return strings.TrimSpace(string(out)), nil
 	}
+	body := cl.PRBody
+	if body == "" {
+		body = "Closes " + cl.Task.Key + " (Oido Software Factory)."
+	}
 	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--head", cl.Branch,
-		"--title", cl.Task.Key+" "+cl.Task.Title, "--body", "Closes "+cl.Task.Key+" (Oido Software Factory).")
+		"--title", cl.Task.Key+" "+cl.Task.Title, "--body", body)
+	cmd.Dir = dir
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

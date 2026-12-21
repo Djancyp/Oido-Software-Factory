@@ -459,6 +459,13 @@ type Task struct {
 	ApprovedBy       pgtype.UUID        `json:"approved_by"`
 }
 
+type TaskAttachment struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	Path      string             `json:"path"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
 type TaskClaim struct {
 	TaskID      pgtype.UUID        `json:"task_id"`
 	ProjectID   pgtype.UUID        `json:"project_id"`

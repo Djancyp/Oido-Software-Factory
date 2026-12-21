@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -143,18 +144,28 @@ func (s *Store) Put(ctx context.Context, project, path string, r io.Reader, size
 	return err
 }
 
-// Open returns the file's content and size.
-func (s *Store) Open(ctx context.Context, project, path string) (io.ReadCloser, int64, error) {
+// Open returns the file's content (seekable, for Range requests), its size
+// and when it last changed.
+func (s *Store) Open(ctx context.Context, project, path string) (*minio.Object, int64, time.Time, error) {
 	key := base(project) + path
 	info, err := s.c.StatObject(ctx, s.bucket, key, minio.StatObjectOptions{})
 	if minio.ToErrorResponse(err).Code == "NoSuchKey" {
-		return nil, 0, ErrNotFound
+		return nil, 0, time.Time{}, ErrNotFound
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, time.Time{}, err
 	}
 	o, err := s.c.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
-	return o, info.Size, err
+	return o, info.Size, info.LastModified, err
+}
+
+// Stat returns a file's size, or ErrNotFound.
+func (s *Store) Stat(ctx context.Context, project, path string) (int64, error) {
+	info, err := s.c.StatObject(ctx, s.bucket, base(project)+path, minio.StatObjectOptions{})
+	if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+		return 0, ErrNotFound
+	}
+	return info.Size, err
 }
 
 // ErrNotEmpty: a folder still holds files or folders.
@@ -188,6 +199,144 @@ func (s *Store) Delete(ctx context.Context, project, path string) (int64, error)
 		return 0, ErrNotFound
 	}
 	return 0, s.c.RemoveObject(ctx, s.bucket, key+"/", minio.RemoveObjectOptions{})
+}
+
+// MaxTree caps the keys one move or recursive delete touches, so a request
+// stays bounded.
+// ponytail: one request, sequential copies; a background job if folders grow
+// past this.
+const MaxTree = 10000
+
+var (
+	ErrTooMany = fmt.Errorf("more than %d files", MaxTree)
+	ErrExists  = errors.New("target exists")
+	ErrInto    = errors.New("a folder can't move into itself")
+	ErrTooLong = errors.New("the new path would be longer than 512 bytes")
+)
+
+// Tree returns what sits at path: the file itself (rels = [""]), else every
+// key under the folder as suffixes after path ("/x", "/sub/", "/" for the
+// folder's own marker). files counts the non-marker keys. A file wins over a
+// folder of the same name, as in Delete.
+func (s *Store) Tree(ctx context.Context, project, path string) (rels []string, files int, err error) {
+	key := base(project) + path
+	if ok, err := s.exists(ctx, key); err != nil || ok {
+		return []string{""}, 1, err
+	}
+	lctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for o := range s.c.ListObjects(lctx, s.bucket, minio.ListObjectsOptions{Prefix: key + "/", Recursive: true}) {
+		if o.Err != nil {
+			return nil, 0, o.Err
+		}
+		if len(rels) == MaxTree {
+			return nil, 0, ErrTooMany
+		}
+		rel := strings.TrimPrefix(o.Key, key)
+		rels = append(rels, rel)
+		if !strings.HasSuffix(rel, "/") {
+			files++
+		}
+	}
+	if len(rels) == 0 {
+		return nil, 0, ErrNotFound
+	}
+	return rels, files, nil
+}
+
+// taken reports whether anything is stored at path or under it.
+func (s *Store) taken(ctx context.Context, project, path string) (bool, error) {
+	_, _, err := s.Tree(ctx, project, path)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return false, nil
+	case errors.Is(err, ErrTooMany):
+		return true, nil
+	}
+	return err == nil, err
+}
+
+// Move copies the file or folder at from to to (server-side), runs commit,
+// and only then removes the sources: a failed commit removes the copies, a
+// failed cleanup leaves duplicates (logged by the caller), never a loss
+// (files.md ADR-F1). It returns how many files moved.
+// ponytail: check-then-copy, so a concurrent upload to `to` can be
+// overwritten; conditional copies if that ever matters.
+func (s *Store) Move(ctx context.Context, project, from, to string, commit func(files int) error) (int, error) {
+	if to == from || strings.HasPrefix(to, from+"/") {
+		return 0, ErrInto
+	}
+	rels, n, err := s.Tree(ctx, project, from)
+	if err != nil {
+		return 0, err
+	}
+	for _, rel := range rels {
+		if len(to)+len(strings.TrimSuffix(rel, "/")) > 512 {
+			return 0, ErrTooLong
+		}
+	}
+	if taken, err := s.taken(ctx, project, to); err != nil || taken {
+		if err == nil {
+			err = ErrExists
+		}
+		return 0, err
+	}
+	src, dst := base(project)+from, base(project)+to
+	var copied []string
+	undo := func() {
+		if rerr := s.remove(context.WithoutCancel(ctx), copied); rerr != nil {
+			slog.Error("move: copies not removed", "project", project, "to", to, "err", rerr)
+		}
+	}
+	for _, rel := range rels {
+		_, err := s.c.CopyObject(ctx,
+			minio.CopyDestOptions{Bucket: s.bucket, Object: dst + rel},
+			minio.CopySrcOptions{Bucket: s.bucket, Object: src + rel})
+		if err != nil {
+			undo()
+			return 0, err
+		}
+		copied = append(copied, dst+rel)
+	}
+	if err := commit(n); err != nil {
+		undo()
+		return 0, err
+	}
+	old := make([]string, len(rels))
+	for i, rel := range rels {
+		old[i] = src + rel
+	}
+	if err := s.remove(context.WithoutCancel(ctx), old); err != nil {
+		slog.Error("move: sources left as duplicates", "project", project, "from", from, "err", err)
+	}
+	return n, nil
+}
+
+// DeleteTree removes the file or folder at path with everything under it and
+// returns how many files went.
+func (s *Store) DeleteTree(ctx context.Context, project, path string) (int, error) {
+	rels, n, err := s.Tree(ctx, project, path)
+	if err != nil {
+		return 0, err
+	}
+	keys := make([]string, len(rels))
+	for i, rel := range rels {
+		keys[i] = base(project) + path + rel
+	}
+	return n, s.remove(ctx, keys)
+}
+
+func (s *Store) remove(ctx context.Context, keys []string) error {
+	objs := make(chan minio.ObjectInfo, len(keys))
+	for _, k := range keys {
+		objs <- minio.ObjectInfo{Key: k}
+	}
+	close(objs)
+	var errs []error
+	for e := range s.c.RemoveObjects(ctx, s.bucket, objs, minio.RemoveObjectsOptions{}) {
+		errs = append(errs, e.Err)
+	}
+	return errors.Join(errs...)
 }
 
 // RemoveProject deletes everything the project stored.
