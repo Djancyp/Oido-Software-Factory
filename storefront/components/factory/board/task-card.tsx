@@ -4,6 +4,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, ListChecksIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
 
+import { Avatar, AvatarFallback, AvatarGroup, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -22,6 +23,7 @@ import {
 import { cn } from "cn";
 
 import type { ComponentProps } from "react";
+import type { Member } from "@/lib/types";
 
 import { PRIORITY, holdText, isOverdue, type ChecklistCount, type Claim, type IssueLink, type PullRequest, type Ready, type Status, type Tag, type Task } from "./model";
 
@@ -100,6 +102,22 @@ export function TaskKey({ projectKey, number }: { projectKey: string; number: nu
   return <span className="font-mono text-xs text-muted-foreground">{number ? `${projectKey}-${number}` : "…"}</span>;
 }
 
+// Avatar stack of a task's assignees; ids of former members are skipped.
+export function Assignees({ ids, members }: { ids: string[] | undefined; members: Record<string, Member> }) {
+  const people = (ids ?? []).map((id) => members[id]).filter(Boolean);
+  if (!people.length) return null;
+  return (
+    <AvatarGroup aria-label={`Assigned to ${people.map((m) => m.name).join(", ")}`}>
+      {people.map((m) => (
+        <Avatar key={m.id} size="sm" title={m.name}>
+          {m.avatar_url && <AvatarImage src={m.avatar_url} alt="" />}
+          <AvatarFallback>{m.name.slice(0, 1).toUpperCase()}</AvatarFallback>
+        </Avatar>
+      ))}
+    </AvatarGroup>
+  );
+}
+
 // Presentational card; SortableTaskCard adds drag behaviour, DragOverlay uses it bare.
 export type CardProps = {
   github?: IssueLink;
@@ -111,6 +129,7 @@ export type CardProps = {
   checklist?: ChecklistCount;
   projectKey: string;
   tags: Record<string, Tag>; // id →
+  members: Record<string, Member>; // user id →
   statuses: Status[];
   onMove: (statusId: string) => void;
   onArchive: () => void;
@@ -123,7 +142,7 @@ export type CardProps = {
 
 type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & Omit<ComponentProps<"div">, keyof CardProps>;
 
-export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, checklist, projectKey, tags, statuses, onMove, onArchive, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, checklist, projectKey, tags, members, statuses, onMove, onArchive, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -219,6 +238,7 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <TaskKey projectKey={projectKey} number={task.number} />
+        <Assignees ids={task.assignee_ids} members={members} />
         {github && <IssueRef github={github} />}
         {(suggestions ?? 0) > 0 && (
           <span className="inline-flex items-center gap-1 text-primary">

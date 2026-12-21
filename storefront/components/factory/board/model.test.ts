@@ -78,7 +78,7 @@ test("afterIdOf and isOverdue", () => {
   assert.equal(isOverdue({ due_at: null }, "2026-01-02"), false);
 });
 
-import { groupTasks, matches, parseFilters, parseGroup, stepAfterId, type Tag, type Task, type TaskGroup } from "./model.ts";
+import { groupTasks, hasFilters, matches, parseFilters, parseGroup, stepAfterId, type Tag, type Task, type TaskGroup } from "./model.ts";
 
 test("stepAfterId: one place up or down, undefined at the ends", () => {
   const ids = ["a", "b", "c"];
@@ -108,6 +108,16 @@ test("filters", () => {
   assert.equal(matches(t, f("due=none"), today), false);
   assert.equal(matches({ ...t, due_at: null }, f("due=week"), today), false);
   assert.equal(f("due=bogus").due, "");
+
+  const a = { ...t, assignee_ids: ["u1", "u2"] };
+  assert.equal(matches(a, f("assignee=u2"), today), true);
+  assert.equal(matches(a, f("assignee=u3"), today), false);
+  assert.equal(matches(a, f("assignee=none"), today), false);
+  assert.equal(matches({ ...t, assignee_ids: [] }, f("assignee=none"), today), true);
+  assert.equal(matches({ ...t, assignee_ids: [] }, f("assignee=u3,none"), today), true);
+  assert.equal(matches(a, f("assignee=u1&priority=low"), today), false); // composes
+  assert.equal(hasFilters(f("assignee=none")), true);
+  assert.equal(hasFilters(f("")), false);
 });
 
 test("groupByStatus: status and task order, empty statuses, filters", async () => {

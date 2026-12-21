@@ -111,6 +111,15 @@ export async function setTaskTag(projectId: Id, taskId: Id, tagId: Id, on: boole
   return call(`${p(projectId)}/tasks/${seg(taskId)}/tags/${seg(tagId)}`, on ? "PUT" : "DELETE");
 }
 
+// Assigning also makes them a watcher (server side). Assignment isn't a claim.
+export async function setTaskAssignee(projectId: Id, taskId: Id, userId: Id, on: boolean) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/assignees/${seg(userId)}`, on ? "PUT" : "DELETE");
+}
+
+export async function setTaskWatcher(projectId: Id, taskId: Id, userId: Id, on: boolean) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/watchers/${seg(userId)}`, on ? "PUT" : "DELETE");
+}
+
 // ---- checklist items (board.md phase 2)
 
 const checklist = (projectId: Id, taskId: Id) => `${p(projectId)}/tasks/${seg(taskId)}/checklist`;

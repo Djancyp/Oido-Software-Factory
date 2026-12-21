@@ -41,6 +41,7 @@ export type Task = {
   created_at: string;
   updated_at: string;
   tag_ids: string[];
+  assignee_ids: string[]; // member user ids
 };
 
 export type IssueLink = { repo: string; number: number; url: string; push_error?: string };
@@ -111,7 +112,7 @@ export type Action =
   | { type: "moveStatus"; statusId: string; afterId: string | null }
   | { type: "deleteStatus"; statusId: string };
 
-export type Filters = { q: string; priority: string[]; tag: string[]; due: string };
+export type Filters = { q: string; priority: string[]; tag: string[]; assignee: string[]; due: string }; // assignee: user ids, "none" = unassigned
 
 export const PRIORITY: Record<string, { label: string; className: string }> = {
   urgent: { label: "Urgent", className: "text-destructive" },
@@ -223,7 +224,7 @@ export function isOverdue(task: Pick<Task, "due_at"> & Partial<Pick<Task, "compl
   return Boolean(task.due_at) && !task.completed_at && task.due_at! < today;
 }
 
-// ---- filters (state lives in the URL: q, priority, tag, due; archived is server-side)
+// ---- filters (state lives in the URL: q, priority, tag, assignee, due; archived is server-side)
 
 export const DUE_FILTERS: Record<string, string> = { overdue: "Overdue", week: "Due in 7 days", none: "No due date" };
 
@@ -235,21 +236,26 @@ export function parseFilters(params: { get(k: string): string | null }): Filters
     q: get("q").trim().toLowerCase(),
     priority: list(get("priority")),
     tag: list(get("tag")),
+    assignee: list(get("assignee")),
     due: DUE_FILTERS[get("due")] ? get("due") : "",
   };
 }
 
-export const hasFilters = (f: Filters) => Boolean(f.q || f.priority.length || f.tag.length || f.due);
+export const hasFilters = (f: Filters) => Boolean(f.q || f.priority.length || f.tag.length || f.assignee.length || f.due);
 
 // today: YYYY-MM-DD (UTC, like due_at dates).
 export function matches(
-  task: Pick<Task, "title" | "number" | "priority" | "tag_ids" | "due_at"> & Partial<Pick<Task, "completed_at">>,
+  task: Pick<Task, "title" | "number" | "priority" | "tag_ids" | "due_at"> & Partial<Pick<Task, "completed_at" | "assignee_ids">>,
   f: Filters,
   today = new Date().toISOString().slice(0, 10)) {
   if (f.q && !task.title.toLowerCase().includes(f.q) && !String(task.number ?? "").startsWith(f.q.replace(/^.*-/, "")))
     return false;
   if (f.priority.length && !f.priority.includes(task.priority)) return false;
   if (f.tag.length && !f.tag.some((t) => task.tag_ids?.includes(t))) return false;
+  if (f.assignee.length) {
+    const ids = task.assignee_ids ?? [];
+    if (!f.assignee.some((a) => (a === "none" ? !ids.length : ids.includes(a)))) return false;
+  }
   if (f.due === "none" && task.due_at) return false;
   if (f.due === "overdue" && !isOverdue(task, today)) return false;
   if (f.due === "week") {
@@ -387,6 +393,7 @@ export type TaskDetail = Task & {
   attachments: Attachment[] | null; // null = no file storage
   checklist?: ChecklistItem[];
   comments?: Comment[]; // absent = none
+  watcher_ids?: string[];
   triage: TaskTriage | null;
 };
 
