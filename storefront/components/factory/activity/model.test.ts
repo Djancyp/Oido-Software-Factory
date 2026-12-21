@@ -14,6 +14,7 @@ test("describe", () => {
 test("quote: agent words only", () => {
   assert.equal(quote({ action: "agent.progress", detail: { note: "writing tests" } }), "writing tests");
   assert.equal(quote({ action: "task.create", detail: { title: "x" } }), "");
+  assert.equal(quote({ action: "task.comment", detail: { excerpt: "why?" } }), "why?");
 });
 
 test("merge: newer on top, no duplicates", () => {

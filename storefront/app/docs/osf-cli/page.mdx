@@ -74,6 +74,10 @@ For code, `osf done` also sends `touched` (from `git diff --name-only` since the
 | `--reason` | `needs_info`, `blocked` or `failed`. Required |
 | `--note` | Why, or the question to ask (≤ 4 000 chars) |
 
+## osf comment
+
+`osf comment "Markdown"` comments on the claimed ticket. At most 100 per token per 24 hours.
+
 ## osf file
 
 Files a follow-up task. If a claim is active here, it's linked as the source.

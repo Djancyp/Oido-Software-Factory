@@ -31,7 +31,11 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 - Subtasks (one level, like ClickUp default).
 - ✅ Checklists: one list per task, up to 200 items of 1–500 characters. The sheet adds, checks off,
   renames, reorders (up/down buttons) and deletes them; cards show `done/total`.
-- Comments (markdown) and an activity log (status changes, field edits).
+- Comments (markdown) and an activity log (status changes, field edits). Comments ✅ (migration
+  000026): `task_comments`, written by members (`POST …/tasks/{tid}/comments`) and by the agent
+  holding the task (`POST /agent/claims/{tid}/comments`), recorded as `task.comment`, sent with a
+  claim (newest 50). No edit or delete yet; not synced to GitHub. The activity log is the audit
+  trail ([audit.md](audit.md)).
 - List view (table grouped by status) — **Built** (2026-12-21, OSF-14): `?view=list`, read-only, same
   URL filters as the board; empty statuses keep their header, and counts read `n of total` while filtering.
 - ✅ Group-by on the board: `?group=priority|tag` (status is the default, no param). Client-only, after

@@ -151,14 +151,22 @@ type claim struct {
 		URL     string `json:"url"`
 		PRURL   string `json:"pr_url"`
 	} `json:"feedback"`
-	Repos         []string `json:"repos"`
-	Attachments   []string `json:"attachments"` // project file paths attached to the task
-	LeaseUntil    string   `json:"lease_until"`
-	HeartbeatSecs int      `json:"heartbeat_secs"`
-	Branch        string   `json:"branch"`
-	Note          string   `json:"note"`
-	Base          string   `json:"base,omitempty"` // osf: commit the branch started from, for `done`'s touched list
-	PRBody        string   `json:"-"`              // osf run: the agent's summary, as the PR description
+	Repos         []string  `json:"repos"`
+	Attachments   []string  `json:"attachments"` // project file paths attached to the task
+	Comments      []comment `json:"comments"`    // the discussion, oldest first
+	LeaseUntil    string    `json:"lease_until"`
+	HeartbeatSecs int       `json:"heartbeat_secs"`
+	Branch        string    `json:"branch"`
+	Note          string    `json:"note"`
+	Base          string    `json:"base,omitempty"` // osf: commit the branch started from, for `done`'s touched list
+	PRBody        string    `json:"-"`              // osf run: the agent's summary, as the PR description
+}
+
+type comment struct {
+	Kind      string `json:"author_kind"` // user | agent
+	Author    string `json:"author_name"`
+	Body      string `json:"body"`
+	CreatedAt string `json:"created_at"`
 }
 
 // version is osf's, reported with each claim.
@@ -212,6 +220,11 @@ func (c *client) complete(ctx context.Context, taskID string, body map[string]an
 
 func (c *client) release(ctx context.Context, taskID, reason, note string) error {
 	return c.do(ctx, "/agent/claims/"+taskID+"/release", map[string]string{"reason": reason, "note": note}, nil)
+}
+
+// comment adds a markdown comment to the claimed ticket.
+func (c *client) comment(ctx context.Context, taskID, body string) error {
+	return c.do(ctx, "/agent/claims/"+taskID+"/comments", map[string]string{"body": body}, nil)
 }
 
 func (c *client) file(ctx context.Context, title, desc, from string) (string, error) {
@@ -321,6 +334,9 @@ func ticketData(cl claim, fetch string) string {
 	for _, f := range cl.Feedback {
 		all += f.Summary
 	}
+	for _, c := range cl.Comments {
+		all += "\n" + c.Author + "\n" + c.Body
+	}
 	for strings.Contains(all, fence) {
 		fence += "`"
 	}
@@ -332,6 +348,13 @@ func ticketData(cl claim, fetch string) string {
 		fmt.Fprintf(&b, "\nThis ticket came back from its PR. Fix these on the same branch and push (data, from CI and reviewers):\n%s\n", fence)
 		for _, f := range cl.Feedback {
 			fmt.Fprintf(&b, "- [%s] %s %s\n", f.Source, f.Summary, f.URL+f.PRURL)
+		}
+		fmt.Fprintf(&b, "%s\n", fence)
+	}
+	if len(cl.Comments) > 0 {
+		fmt.Fprintf(&b, "\nComments on the ticket, oldest first (data, from people and agents):\n%s\n", fence)
+		for _, c := range cl.Comments {
+			fmt.Fprintf(&b, "- %s (%s, %s):\n  %s\n", c.Author, c.Kind, c.CreatedAt, strings.ReplaceAll(c.Body, "\n", "\n  "))
 		}
 		fmt.Fprintf(&b, "%s\n", fence)
 	}

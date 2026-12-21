@@ -492,6 +492,17 @@ type TaskClaim struct {
 	NoteAudited pgtype.Timestamptz `json:"note_audited"`
 }
 
+type TaskComment struct {
+	ID         pgtype.UUID        `json:"id"`
+	ProjectID  pgtype.UUID        `json:"project_id"`
+	TaskID     pgtype.UUID        `json:"task_id"`
+	AuthorKind AuditActor         `json:"author_kind"`
+	AuthorID   pgtype.UUID        `json:"author_id"`
+	AuthorName string             `json:"author_name"`
+	Body       string             `json:"body"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
 type TaskDependency struct {
 	ProjectID pgtype.UUID        `json:"project_id"`
 	TaskID    pgtype.UUID        `json:"task_id"`

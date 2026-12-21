@@ -27,6 +27,7 @@ const usage = `osf: claim and work factory tickets
   osf done --summary "…" [--pr-url URL] [--no-push] [--check "npm test: pass"]…
   osf done --refine refinement.json          hand back a refinement
   osf release --reason needs_info|blocked|failed [--note "…"]
+  osf comment "markdown"                     comment on the claimed ticket
   osf file --title "…" [--description "…"]   file a follow-up ticket
   osf attachment <path>                      download a file attached to the claimed ticket into .osf/attachments/
   osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
@@ -215,6 +216,19 @@ func run(ctx context.Context, cmd string, args []string) error {
 		}
 		clearTask()
 		fmt.Println("released", cl.Task.Key)
+		return nil
+	case "comment":
+		if len(args) != 1 {
+			return errors.New(`usage: osf comment "markdown"`)
+		}
+		cl, err := loadTask()
+		if err != nil {
+			return err
+		}
+		if err := c.comment(ctx, cl.Task.ID, args[0]); err != nil {
+			return err
+		}
+		fmt.Println("commented on", cl.Task.Key)
 		return nil
 	case "file":
 		title := fs.String("title", "", "ticket title")
