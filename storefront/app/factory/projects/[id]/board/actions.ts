@@ -1,7 +1,7 @@
 "use server";
 
 import { refresh } from "next/cache";
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 
 import { factory } from "@/lib/auth";
 
@@ -24,7 +24,8 @@ async function call(path: string, method: string, body?: unknown): Promise<Resul
   let res;
   try {
     res = await factory(path, { method, body });
-  } catch {
+  } catch (e) {
+    unstable_rethrow(e); // factory() may redirect to login
     refresh();
     return { error: "The server had a problem. Try again." };
   }
@@ -115,7 +116,8 @@ export async function createTagOnTask(projectId: Id, taskId: Id, name: string, c
   let res;
   try {
     res = await factory<{ id: string } | string>(`${p(projectId)}/tags`, { method: "POST", body: { name: String(name), color: String(color) } });
-  } catch {
+  } catch (e) {
+    unstable_rethrow(e); // factory() may redirect to login
     return { error: "The server had a problem. Try again." };
   }
   if (res.status === 401) redirect("/");
@@ -146,7 +148,8 @@ export async function createIssue(projectId: Id, taskId: Id, repoId: Id) {
   let res;
   try {
     res = await factory(`${p(projectId)}/tasks/${seg(taskId)}/issue`, { method: "POST", body: { repo_id: Number(repoId) } });
-  } catch {
+  } catch (e) {
+    unstable_rethrow(e); // factory() may redirect to login
     return { error: "The server had a problem. Try again." };
   }
   if (res.status === 401) redirect("/");
@@ -197,7 +200,8 @@ async function queue(path: string): Promise<Result & { queued?: number }> {
   let res;
   try {
     res = await factory<{ queued: number } | string>(path, { method: "POST" });
-  } catch {
+  } catch (e) {
+    unstable_rethrow(e); // factory() may redirect to login
     return { error: "The server had a problem. Try again." };
   }
   if (res.status === 401) redirect("/");
@@ -229,7 +233,8 @@ export async function createAgentToken(projectId: Id, name: string) {
   let res;
   try {
     res = await factory<{ token: string } | string>(`${p(projectId)}/agent-tokens`, { method: "POST", body: { name: String(name) } });
-  } catch {
+  } catch (e) {
+    unstable_rethrow(e); // factory() may redirect to login
     return { error: "The server had a problem. Try again." };
   }
   if (res.status === 401) redirect("/");
@@ -262,7 +267,8 @@ export async function addMember(projectId: Id, login: string) {
   let res;
   try {
     res = await factory(`${p(projectId)}/members`, { method: "POST", body: { login: String(login) } });
-  } catch {
+  } catch (e) {
+    unstable_rethrow(e); // factory() may redirect to login
     return { error: "The server had a problem. Try again." };
   }
   if (res.status === 401) redirect("/");
@@ -284,7 +290,8 @@ async function fileCall(path: string, method: string, body?: unknown): Promise<R
   let res;
   try {
     res = await factory(path, { method, body });
-  } catch {
+  } catch (e) {
+    unstable_rethrow(e); // factory() may redirect to login
     return { error: "The server had a problem. Try again." };
   }
   if (res.status === 401) redirect("/");

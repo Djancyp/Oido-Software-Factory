@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,10 @@ type Server struct {
 	// reaper (audit.md step 6). 0 keeps everything.
 	AuditRetentionMonths int
 
+	// ReauthMaxAge: oldest login allowed to start a repo write (reauth.go).
+	// 0 means DefaultReauthMaxAge, never "off".
+	ReauthMaxAge time.Duration
+
 	live hub // board change streams (live.go)
 }
 
@@ -49,7 +54,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PATCH /projects/{id}", requireUser(s.renameProject))
 	mux.Handle("DELETE /projects/{id}", requireUser(s.deleteProject))
 	mux.Handle("PUT /projects/{id}/protected-paths", requireUser(s.setProtectedPaths))
-	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.allocateRepo))
+	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.allocateRepo)))
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
 	s.boardRoutes(mux)
 	s.syncRoutes(mux)

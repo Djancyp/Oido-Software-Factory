@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
 	"sync"
 	"time"
 
@@ -43,10 +44,13 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /me", s.requireSession(s.me))
 	mux.Handle("GET /me/settings", s.requireSession(s.settings))
 	mux.Handle("PATCH /me/settings", s.requireSession(s.updateSettings))
-	// Traefik forwardAuth target for other services: 2xx + X-User-Id, else 401.
-	// Traefik always calls it with GET, so services must do their own CSRF check.
+	// Traefik forwardAuth target for other services: 2xx + X-User-Id and
+	// X-Login-Age (seconds since login), else 401. Traefik always calls it with
+	// GET, so services must do their own CSRF check and decide themselves which
+	// routes need a recent login (ADR-005).
 	mux.Handle("GET /auth/verify", s.requireSession(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-User-Id", userID(r.Context()).String())
+		w.Header().Set("X-Login-Age", strconv.FormatInt(loginAge(r.Context()), 10))
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	if s.App != nil {
@@ -64,6 +68,15 @@ type ctxKey struct{}
 
 func userID(ctx context.Context) pgtype.UUID { return ctx.Value(ctxKey{}).(pgtype.UUID) }
 
+type loginAtKey struct{}
+
+// loginAge is the seconds since the session's login. A session without a
+// recorded login time has the zero time, so its age is centuries: always stale.
+func loginAge(ctx context.Context) int64 {
+	at := ctx.Value(loginAtKey{}).(time.Time)
+	return max(0, int64(time.Since(at)/time.Second))
+}
+
 func (s *Server) requireSession(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(sessionCookie)
@@ -71,7 +84,7 @@ func (s *Server) requireSession(next http.HandlerFunc) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		uid, refreshed, err := s.Sessions.Get(r.Context(), c.Value)
+		sess, refreshed, err := s.Sessions.Get(r.Context(), c.Value)
 		if errors.Is(err, session.ErrNotFound) {
 			clearCookie(w, sessionCookie)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -81,14 +94,15 @@ func (s *Server) requireSession(next http.HandlerFunc) http.Handler {
 			return
 		}
 		var id pgtype.UUID
-		if err := id.Scan(uid); err != nil {
+		if err := id.Scan(sess.UserID); err != nil {
 			s.fail(w, r, err)
 			return
 		}
 		if refreshed {
 			setCookie(w, sessionCookie, c.Value, session.TTL)
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, id)))
+		ctx := context.WithValue(r.Context(), ctxKey{}, id)
+		next(w, r.WithContext(context.WithValue(ctx, loginAtKey{}, sess.LoginAt)))
 	})
 }
 

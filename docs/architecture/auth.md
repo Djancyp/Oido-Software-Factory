@@ -59,7 +59,7 @@ sequenceDiagram
     G->>GH: GET /user/installations (user token, then discarded)
     G->>GH: per installation: App JWT → installation token → GET /installation/repositories
     G->>P: sync github_installations, user_installations, installation_repos
-    G->>R: SET sess:<id> user_id EX 30d
+    G->>R: SET sess:<id> user_id|login_unix EX 30d
     G-->>B: 302 / + Set-Cookie sid (HttpOnly, Secure, SameSite=Lax)
     B->>G: GET /api/me (cookie)
     G->>R: GET sess:<id>
@@ -133,7 +133,7 @@ once factory needs them often (clone/push). User tokens are not stored either (A
 migration 000003 drops the planned `github_user_tokens`).
 
 Sessions live in Redis only:
-- `sess:<sid>` → `user_id`, TTL 30 days, refreshed when under half left.
+- `sess:<sha256(sid)>` → `user_id|login_unix`, TTL 30 days, refreshed when under half left. The login time never changes (ADR-005).
 - `user_sess:<user_id>` → set of sids, for "sign out everywhere" / bans.
 
 ## API (gateway paths; public URL adds `/api`)
@@ -147,7 +147,7 @@ Sessions live in Redis only:
 | GET | `/me/settings` | session | Settings object. |
 | PATCH | `/me/settings` | session | Partial update; unknown fields → 400. |
 | GET | `/github/install` | session | 302 to `github.com/apps/<slug>/installations/new`. |
-| GET | `/auth/verify` | session | Traefik forwardAuth target: 204 + `X-User-Id`, or 401 (factory.md). |
+| GET | `/auth/verify` | session | Traefik forwardAuth target: 204 + `X-User-Id` and `X-Login-Age` (seconds), or 401 (factory.md). |
 | GET | `/github/setup` | – | Post-install/update redirect. Ignores `installation_id` (untrusted); 302 → `/api/auth/github?next=/factory`, whose login re-syncs. |
 | POST | `/github/webhook` | HMAC | `installation` (deleted → delete row, cascades; else re-read), `installation_repositories`, `installation_target` → re-read installation + repos from GitHub. |
 | GET | `/me/installations` | session | `[{id, account_login, account_type, suspended, repos:[{id, full_name, private}]}]` from DB. |
@@ -167,6 +167,7 @@ Sessions live in Redis only:
 - **Webhooks**: verify `X-Hub-Signature-256` (HMAC-SHA256, constant-time compare) before parsing. No delivery dedupe needed: every handler re-reads current state from GitHub, so replays and reordering are harmless.
 - **Repo sync never deletes unchanged repos**: `installation_repos` rows are pruned by diff, because a delete cascades to factory's `project_repos`.
 - **Revocation**: uninstall → webhook deletes installation (cascades repos + allocations). User losing org access → their `user_installations` link drops at next login (see ADR-005 risk).
+- **Fresh login for repo writes**: factory rejects user-initiated repo writes with 403 `reauth_required` when the login is older than `REAUTH_MAX_AGE` (default 8h), so the links above are at most that old. The age comes from the session via `/auth/verify`'s `X-Login-Age`; Traefik overwrites a client-sent value, as with `X-User-Id`. Which routes: ADR-005.
 - Session lookup is the only thing on the hot path: one Redis GET per request.
 
 ## Config (new env)
@@ -179,6 +180,7 @@ GITHUB_CLIENT_ID=                      # the App's client id/secret
 GITHUB_CLIENT_SECRET=
 GITHUB_WEBHOOK_SECRET=
 PUBLIC_URL=https://${DOMAIN}           # builds callback URL
+REAUTH_MAX_AGE=8h                      # factory: oldest login allowed to start a repo write (Go duration)
 ```
 
 Dev webhooks: GitHub can't reach `oido.localhost` → forward with `gh webhook forward` or smee.io.
@@ -222,7 +224,16 @@ GitHub OAuth App callback URL: `https://oido.localhost/api/auth/github/callback`
 - **Decision**: Use the token during the login request only. `/github/setup` sends the user through login (instant once authorized), so every install/update re-syncs with a fresh token. Webhooks keep installations and repo lists fresh in between.
 - **Alternatives**: *Encrypted tokens + refresh* (original plan) — membership can be re-checked any time, but ~200 lines of crypto/rotation/locking and a key that must never leak with a DB dump.
 - **Consequences**: + no tokens at rest, no `TOKEN_ENC_KEY`. − A user removed from an org keeps their `user_installations` link until their next login (sessions last 30d). Today that only lets them allocate org repos to their own projects (metadata).
-- **Revisit when**: factory acts on repos (clone/push with installation tokens). Then either require a login younger than N hours for write actions, or store tokens as originally planned.
+- **Revisited 2026-12-21 (OSF-24): fresh login chosen, tokens stay unstored.** The original trigger was "factory acts on repos"; the options were a login younger than N hours for write actions, or stored tokens. Factory already writes issues with installation tokens, so the trigger is met.
+  - *Session format*: `sess:<sha256(sid)>` → `user_id|login_unix`, set once at login. The sliding TTL refresh doesn't touch it. Values without a login time (older sessions) count as infinitely old, so they stay signed in but need one new login before a repo write.
+  - *Gateway*: `/auth/verify` adds `X-Login-Age` (whole seconds; an age, so services need no clock agreement). It doesn't gate: forwardAuth always calls it with GET, so it can't see the real method.
+  - *Factory*: `freshLogin` (`factory/internal/api/reauth.go`) answers 403 `reauth_required` when the age is over `REAUTH_MAX_AGE` (default `8h`, the lifetime of a GitHub user token), missing or malformed.
+  - *Gated*: user requests that give a project access to a repo or start GitHub work on it: allocate repo, switch issue sync, resync, create issue. New routes that clone, push or open PRs for a user must use it too.
+  - *Not gated*: removing a repo (gives access up); board edits of a linked task, which only queue a push for the background syncer; the syncer and webhooks, which have no user session; agents (own port, bearer tokens).
+  - *Storefront*: `factory()` in `lib/auth.ts` redirects to `/api/auth/github?next=<current page>`. The user repeats the action after login; it isn't replayed.
+  - *Why*: one Redis GET per request as before, nothing at rest, instant revocation. Stored tokens still need key management and refresh rotation.
+  - *Limit*: a user removed from an org can still start repo writes until their login is `REAUTH_MAX_AGE` old, and their linked-task edits still sync after that.
+- **Revisit when**: that window, or background pushes of a former member's edits, is too loose. Then re-check membership per write, or store tokens as originally planned.
 
 ## Risks
 
@@ -233,7 +244,7 @@ GitHub OAuth App callback URL: `https://oido.localhost/api/auth/github/callback`
 | User has no public/verified email | `email` nullable; UI must not assume it. |
 | GitHub username changes | Keyed on numeric id; `login` refreshed each sign-in. |
 | Client secret / App key leak | Env + mounted secret file only, never `NEXT_PUBLIC_*`; rotate in App settings. Key leak = write access to all installs → treat as incident. |
-| Stale org membership (ADR-005) | Re-synced every login; must be tightened before factory writes to repos. |
+| Stale org membership (ADR-005) | Re-synced every login; user-initiated repo writes need a login younger than `REAUTH_MAX_AGE`. |
 | Missed webhook (dev, outage) | Re-sync on each login and on `/github/setup`. |
 
 ## Build order

@@ -26,6 +26,7 @@ Uninstall the App on GitHub and access ends immediately; allocations and issue l
 - Every project route resolves the project through your membership (or ownership, for owner-only actions). Another project's ids are always **404**, never 403, so ids don't leak.
 - The database enforces boundaries with composite foreign keys: a task can't point at another project's column or tag; a repo can't be allocated unless your installation granted it.
 - `X-User-Id` reaches the factory only from the gateway via Traefik forwardAuth, which overwrites any client value. The factory has no published port.
+- **Fresh sign-in for repo writes**: adding a repo, switching or rerunning issue sync and creating an issue need a sign-in from the last 8 hours (`REAUTH_MAX_AGE`), because your GitHub access is re-read only at sign-in. Otherwise the API answers `403 reauth_required` and the web app sends you through GitHub and back.
 
 ## Agents
 

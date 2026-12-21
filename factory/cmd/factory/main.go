@@ -66,11 +66,15 @@ func run() error {
 	if err != nil || retention < 0 {
 		return fmt.Errorf("AUDIT_RETENTION_MONTHS must be a whole number of months (0 = keep all): %q", os.Getenv("AUDIT_RETENTION_MONTHS"))
 	}
+	reauth, err := time.ParseDuration(envOr("REAUTH_MAX_AGE", api.DefaultReauthMaxAge.String()))
+	if err != nil || reauth < time.Second {
+		return fmt.Errorf("REAUTH_MAX_AGE must be a duration of at least 1s, like 8h or 30m: %q", os.Getenv("REAUTH_MAX_AGE"))
+	}
 	fs, err := newFiles(ctx)
 	if err != nil {
 		return err
 	}
-	apiSrv := &api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri, Files: fs, AuditRetentionMonths: retention}
+	apiSrv := &api.Server{Q: store.New(pool), DB: pool, Sync: sync, Triage: tri, Files: fs, AuditRetentionMonths: retention, ReauthMaxAge: reauth}
 	go apiSrv.ReapClaims(ctx)
 	go apiSrv.Listen(ctx, pool)
 	mux := http.NewServeMux()

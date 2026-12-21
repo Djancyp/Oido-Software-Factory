@@ -182,6 +182,7 @@ services:
       GATEWAY_INTERNAL_URL: http://auth-gateway:8081
       INTERNAL_TOKEN_FILE: /run/secrets/internal.token
       TRIAGE_KEY_FILE: /run/secrets/triage.key # seals projects' TypeSafe keys (triage.md)
+      REAUTH_MAX_AGE: ${REAUTH_MAX_AGE:-8h} # repo writes need a login this recent (auth.md ADR-005)
       # project files (files.md); dev uses RustFS's root keys
       S3_ENDPOINT: http://rustfs:9000
       S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
@@ -198,9 +199,9 @@ services:
       - "traefik.http.routers.factory.entrypoints=websecure"
       - "traefik.http.routers.factory.middlewares=factory-auth,factory-strip"
       - "traefik.http.middlewares.factory-strip.stripprefix.prefixes=/api/factory"
-      # session check: gateway returns X-User-Id (overwrites any client value) or 401
+      # session check: gateway returns X-User-Id and X-Login-Age (both overwrite any client value) or 401
       - "traefik.http.middlewares.factory-auth.forwardauth.address=http://auth-gateway:8080/auth/verify"
-      - "traefik.http.middlewares.factory-auth.forwardauth.authResponseHeaders=X-User-Id"
+      - "traefik.http.middlewares.factory-auth.forwardauth.authResponseHeaders=X-User-Id,X-Login-Age"
       - "traefik.http.middlewares.factory-auth.forwardauth.addAuthCookiesToResponse=sid"
       - "traefik.http.routers.factory.service=factory"
       - "traefik.http.services.factory.loadbalancer.server.port=8080"
