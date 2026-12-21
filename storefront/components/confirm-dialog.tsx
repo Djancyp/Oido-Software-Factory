@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,23 @@ import { Input } from "@/components/ui/input";
 // ConfirmDialog: a button that opens a confirmation before running a form
 // action. `trigger` is the opening button's content, `children` the form's
 // hidden fields; with `confirmText` the confirm button waits until it's typed.
-export function ConfirmDialog({ trigger, title, description, confirmLabel, confirmText, action, children }) {
+export function ConfirmDialog({
+  trigger,
+  title,
+  description,
+  confirmLabel,
+  confirmText,
+  action,
+  children,
+}: {
+  trigger: ReactNode;
+  title: ReactNode;
+  description: ReactNode;
+  confirmLabel: string;
+  confirmText?: string;
+  action: (formData: FormData) => void | Promise<void>;
+  children?: ReactNode;
+}) {
   const [typed, setTyped] = useState("");
   return (
     <Dialog onOpenChange={(open) => !open && setTyped("")}>
@@ -58,7 +74,7 @@ export function ConfirmDialog({ trigger, title, description, confirmLabel, confi
   );
 }
 
-function Confirm({ label, disabled }) {
+function Confirm({ label, disabled }: { label: string; disabled: boolean }) {
   const { pending } = useFormStatus();
   return (
     <Button type="submit" variant="destructive" disabled={disabled || pending}>

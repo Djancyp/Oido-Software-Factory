@@ -113,7 +113,7 @@ CREATE TABLE project_repos (
 - Factory has no published port; reachable only via Traefik, so `X-User-Id` always comes from the gateway (forwardAuth's `authResponseHeaders` replaces any client-sent value — verified with a spoofed header).
 - forwardAuth calls `/auth/verify` with GET regardless of the original method, so the gateway's cross-origin check never sees writes. Factory wraps its mux in `http.NewCrossOriginProtection` itself.
 - Allocating a repo: the client sends only a repo id; installation is derived server-side, and the insert happens only if `user_installations` has (user, installation) and the repo is in that installation's repo list.
-- Storefront server code calls `http://factory:8080` directly, so it must first verify the session at the gateway (`/auth/verify`) and pass that `X-User-Id` — never a user id from the browser (`storefront/lib/auth.js` `factory()`).
+- Storefront server code calls `http://factory:8080` directly, so it must first verify the session at the gateway (`/auth/verify`) and pass that `X-User-Id` — never a user id from the browser (`storefront/lib/auth.ts` `factory()`).
 
 ## Decisions
 

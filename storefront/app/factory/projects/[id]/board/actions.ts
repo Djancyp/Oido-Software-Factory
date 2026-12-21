@@ -10,14 +10,17 @@ import { factory } from "@/lib/auth";
 // user's own project, so ids from the client can't reach other projects.
 // Always refresh(): on failure the optimistic state falls back to server truth.
 
-const seg = (v) => encodeURIComponent(String(v ?? ""));
+type Id = string | number;
+export type Result = { error: string | null };
 
-const MESSAGES = {
+const seg = (v: unknown) => encodeURIComponent(String(v ?? ""));
+
+const MESSAGES: Record<number, string> = {
   409: "That conflicts with the board's current state. It has been reloaded.",
   404: "That item no longer exists. The board has been reloaded.",
 };
 
-async function call(path, method, body) {
+async function call(path: string, method: string, body?: unknown): Promise<Result> {
   let res;
   try {
     res = await factory(path, { method, body });
@@ -34,37 +37,37 @@ async function call(path, method, body) {
   return { error: null };
 }
 
-const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) + "." : s);
-const p = (projectId) => `/projects/${seg(projectId)}`;
+const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) + "." : s);
+const p = (projectId: Id) => `/projects/${seg(projectId)}`;
 
-export async function createTask(projectId, statusId, title) {
+export async function createTask(projectId: Id, statusId: Id, title: string) {
   return call(`${p(projectId)}/tasks`, "POST", { status_id: String(statusId), title: String(title) });
 }
 
-export async function moveTask(projectId, taskId, statusId, afterId) {
+export async function moveTask(projectId: Id, taskId: Id, statusId: Id, afterId: Id | null) {
   return call(`${p(projectId)}/tasks/${seg(taskId)}/move`, "POST", {
     status_id: String(statusId),
     after_id: afterId ? String(afterId) : null,
   });
 }
 
-export async function archiveTask(projectId, taskId) {
+export async function archiveTask(projectId: Id, taskId: Id) {
   return call(`${p(projectId)}/tasks/${seg(taskId)}`, "PATCH", { archived: true });
 }
 
-export async function createStatus(projectId, name) {
+export async function createStatus(projectId: Id, name: string) {
   return call(`${p(projectId)}/statuses`, "POST", { name: String(name) });
 }
 
-export async function renameStatus(projectId, statusId, name) {
+export async function renameStatus(projectId: Id, statusId: Id, name: string) {
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", { name: String(name) });
 }
 
-export async function moveStatus(projectId, statusId, afterId) {
+export async function moveStatus(projectId: Id, statusId: Id, afterId: Id | null) {
   return call(`${p(projectId)}/statuses/${seg(statusId)}/move`, "POST", { after_id: afterId ? String(afterId) : null });
 }
 
-export async function deleteStatus(projectId, statusId) {
+export async function deleteStatus(projectId: Id, statusId: Id) {
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "DELETE");
 }
 
@@ -72,24 +75,24 @@ export async function deleteStatus(projectId, statusId) {
 // estimate_min, archived; null clears. The service validates every field.
 const TASK_FIELDS = ["title", "description", "priority", "start_at", "due_at", "estimate_min", "archived", "actionable"];
 
-export async function updateTask(projectId, taskId, patch) {
+export async function updateTask(projectId: Id, taskId: Id, patch: Record<string, unknown> | null | undefined) {
   const body = Object.fromEntries(Object.entries(patch ?? {}).filter(([k]) => TASK_FIELDS.includes(k)));
   return call(`${p(projectId)}/tasks/${seg(taskId)}`, "PATCH", body);
 }
 
-export async function deleteTask(projectId, taskId) {
+export async function deleteTask(projectId: Id, taskId: Id) {
   return call(`${p(projectId)}/tasks/${seg(taskId)}`, "DELETE");
 }
 
-export async function setTaskTag(projectId, taskId, tagId, on) {
+export async function setTaskTag(projectId: Id, taskId: Id, tagId: Id, on: boolean) {
   return call(`${p(projectId)}/tasks/${seg(taskId)}/tags/${seg(tagId)}`, on ? "PUT" : "DELETE");
 }
 
 // Creates a tag and attaches it to the task in one go.
-export async function createTagOnTask(projectId, taskId, name, color) {
+export async function createTagOnTask(projectId: Id, taskId: Id, name: string, color: string) {
   let res;
   try {
-    res = await factory(`${p(projectId)}/tags`, { method: "POST", body: { name: String(name), color: String(color) } });
+    res = await factory<{ id: string } | string>(`${p(projectId)}/tags`, { method: "POST", body: { name: String(name), color: String(color) } });
   } catch {
     return { error: "The server had a problem. Try again." };
   }
@@ -102,22 +105,22 @@ export async function createTagOnTask(projectId, taskId, name, color) {
     refresh();
     return { error: typeof res.data === "string" && res.data ? cap(res.data) : "Couldn't create the tag." };
   }
-  return setTaskTag(projectId, taskId, res.data.id, true);
+  return setTaskTag(projectId, taskId, (res.data as { id: string }).id, true);
 }
 
-export async function deleteTag(projectId, tagId) {
+export async function deleteTag(projectId: Id, tagId: Id) {
   return call(`${p(projectId)}/tags/${seg(tagId)}`, "DELETE");
 }
 
 // patch: any of name, color, category, wip_limit (null clears the limit).
-export async function updateStatus(projectId, statusId, patch) {
+export async function updateStatus(projectId: Id, statusId: Id, patch: Record<string, unknown> | null | undefined) {
   const body = Object.fromEntries(
     Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_role"].includes(k)),
   );
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", body);
 }
 
-export async function createIssue(projectId, taskId, repoId) {
+export async function createIssue(projectId: Id, taskId: Id, repoId: Id) {
   let res;
   try {
     res = await factory(`${p(projectId)}/tasks/${seg(taskId)}/issue`, { method: "POST", body: { repo_id: Number(repoId) } });
@@ -135,95 +138,95 @@ export async function createIssue(projectId, taskId, repoId) {
 
 // The key goes to the factory once, is checked with TypeSafe and stored
 // sealed; it is never sent back to the browser.
-export async function setTriageKey(projectId, key) {
+export async function setTriageKey(projectId: Id, key: string) {
   return call(`${p(projectId)}/triage-key`, "PUT", { key: String(key ?? "") });
 }
 
-export async function deleteTriageKey(projectId) {
+export async function deleteTriageKey(projectId: Id) {
   return call(`${p(projectId)}/triage-key`, "DELETE");
 }
 
-export async function setTriageAutoApply(projectId, on) {
+export async function setTriageAutoApply(projectId: Id, on: boolean) {
   return call(`${p(projectId)}/triage`, "PATCH", { auto_apply: Boolean(on) });
 }
 
-export async function setStatusHint(projectId, statusId, hint) {
+export async function setStatusHint(projectId: Id, statusId: Id, hint: string | null | undefined) {
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", { triage_hint: String(hint ?? "") });
 }
 
-export async function setTagHint(projectId, tagId, hint) {
+export async function setTagHint(projectId: Id, tagId: Id, hint: string | null | undefined) {
   return call(`${p(projectId)}/tags/${seg(tagId)}`, "PATCH", { triage_hint: String(hint ?? "") });
 }
 
-export async function triageTask(projectId, taskId) {
+export async function triageTask(projectId: Id, taskId: Id) {
   return call(`${p(projectId)}/tasks/${seg(taskId)}/triage`, "POST");
 }
 
-export async function triageUntriaged(projectId) {
+export async function triageUntriaged(projectId: Id) {
   return queue(`${p(projectId)}/triage`);
 }
 
 // Re-queues every open task in the column, triaged before or not.
-export async function triageStatus(projectId, statusId) {
+export async function triageStatus(projectId: Id, statusId: Id) {
   return queue(`${p(projectId)}/statuses/${seg(statusId)}/triage`);
 }
 
-async function queue(path) {
+async function queue(path: string): Promise<Result & { queued?: number }> {
   let res;
   try {
-    res = await factory(path, { method: "POST" });
+    res = await factory<{ queued: number } | string>(path, { method: "POST" });
   } catch {
     return { error: "The server had a problem. Try again." };
   }
   if (res.status === 401) redirect("/");
   refresh();
-  if (res.status === 202) return { error: null, queued: res.data.queued };
+  if (res.status === 202) return { error: null, queued: (res.data as { queued: number }).queued };
   return { error: typeof res.data === "string" && res.data ? cap(res.data) : "Couldn't start triage." };
 }
 
-export async function answerSuggestion(projectId, runId, index, accept) {
+export async function answerSuggestion(projectId: Id, runId: Id, index: number, accept: boolean) {
   return call(
     `${p(projectId)}/triage-runs/${seg(runId)}/suggestions/${seg(Number(index))}/${accept ? "accept" : "dismiss"}`,
     "POST",
   );
 }
 
-export async function undoTriage(projectId, runId) {
+export async function undoTriage(projectId: Id, runId: Id) {
   return call(`${p(projectId)}/triage-runs/${seg(runId)}/undo`, "POST");
 }
 
 // taskId is blocked by blockerId (agent-queue.md). 409 = would form a cycle.
-export async function setBlocker(projectId, taskId, blockerId, on) {
+export async function setBlocker(projectId: Id, taskId: Id, blockerId: Id, on: boolean) {
   const res = await call(`${p(projectId)}/tasks/${seg(taskId)}/blockers/${seg(blockerId)}`, on ? "PUT" : "DELETE");
   return on && res.error === MESSAGES[409] ? { error: "That task already depends on this one, directly or through others." } : res;
 }
 
 // ---- agent tokens (agent-queue.md). The token comes back once, here only.
 
-export async function createAgentToken(projectId, name) {
+export async function createAgentToken(projectId: Id, name: string) {
   let res;
   try {
-    res = await factory(`${p(projectId)}/agent-tokens`, { method: "POST", body: { name: String(name) } });
+    res = await factory<{ token: string } | string>(`${p(projectId)}/agent-tokens`, { method: "POST", body: { name: String(name) } });
   } catch {
     return { error: "The server had a problem. Try again." };
   }
   if (res.status === 401) redirect("/");
   refresh();
   if (res.status !== 201) return { error: typeof res.data === "string" && res.data ? cap(res.data) : "Couldn't create the token." };
-  return { error: null, token: res.data.token };
+  return { error: null, token: (res.data as { token: string }).token };
 }
 
-export async function revokeAgentToken(projectId, tokenId) {
+export async function revokeAgentToken(projectId: Id, tokenId: Id) {
   return call(`${p(projectId)}/agent-tokens/${seg(tokenId)}`, "DELETE");
 }
 
 // ---- refinement (pipeline.md step 3)
 
-export async function approveTask(projectId, taskId) {
+export async function approveTask(projectId: Id, taskId: Id) {
   return call(`${p(projectId)}/tasks/${seg(taskId)}/approve`, "POST");
 }
 
-export async function setProtectedPaths(projectId, text) {
+export async function setProtectedPaths(projectId: Id, text: string) {
   const paths = String(text ?? "")
     .split("\n")
     .map((s) => s.trim())
@@ -233,7 +236,7 @@ export async function setProtectedPaths(projectId, text) {
 
 // ---- members (pipeline.md). Owner adds by GitHub login; anyone can leave.
 
-export async function addMember(projectId, login) {
+export async function addMember(projectId: Id, login: string) {
   let res;
   try {
     res = await factory(`${p(projectId)}/members`, { method: "POST", body: { login: String(login) } });
@@ -247,7 +250,7 @@ export async function addMember(projectId, login) {
   return { error: null };
 }
 
-export async function removeMember(projectId, userId) {
+export async function removeMember(projectId: Id, userId: Id) {
   return call(`${p(projectId)}/members/${seg(userId)}`, "DELETE");
 }
 
@@ -255,7 +258,7 @@ export async function removeMember(projectId, userId) {
 // factory (PUT /api/factory/projects/{id}/files), past Next's body limit.
 
 // The factory's messages here ("folder is not empty") are written for people.
-async function fileCall(path, method, body) {
+async function fileCall(path: string, method: string, body?: unknown): Promise<Result> {
   let res;
   try {
     res = await factory(path, { method, body });
@@ -268,24 +271,24 @@ async function fileCall(path, method, body) {
   return { error: null };
 }
 
-export async function createFolder(projectId, path) {
+export async function createFolder(projectId: Id, path: string) {
   return fileCall(`${p(projectId)}/folders`, "POST", { path: String(path) });
 }
 
 // recursive: a folder with everything in it (the UI confirms the count first).
-export async function deleteFile(projectId, path, recursive = false) {
+export async function deleteFile(projectId: Id, path: string, recursive: boolean = false) {
   return fileCall(`${p(projectId)}/files?path=${seg(path)}${recursive ? "&recursive=1" : ""}`, "DELETE");
 }
 
 // Rename or move a file or folder; attachments follow (files.md ADR-F1).
-export async function moveFile(projectId, from, to) {
+export async function moveFile(projectId: Id, from: string, to: string) {
   return fileCall(`${p(projectId)}/files/move`, "POST", { from: String(from), to: String(to) });
 }
 
-export async function attachFile(projectId, taskId, path) {
+export async function attachFile(projectId: Id, taskId: Id, path: string) {
   return fileCall(`${p(projectId)}/tasks/${seg(taskId)}/attachments`, "POST", { path: String(path) });
 }
 
-export async function detachFile(projectId, taskId, path) {
+export async function detachFile(projectId: Id, taskId: Id, path: string) {
   return fileCall(`${p(projectId)}/tasks/${seg(taskId)}/attachments?path=${seg(path)}`, "DELETE");
 }

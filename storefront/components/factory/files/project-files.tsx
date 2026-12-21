@@ -46,9 +46,14 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import type { FileEntry } from "@/lib/types";
+
+// A row on the page; stat is filled in while a delete is being confirmed.
+type Stat = { error?: boolean; files?: number; attached?: number; too_many?: boolean };
+type Entry = FileEntry & { folder?: boolean; stat?: Stat };
 
 // Local time, formatted in the browser only (the server's zone would be wrong).
-function When({ iso }) {
+function When({ iso }: { iso: string }) {
   const [text, setText] = useState("");
   useEffect(() => setText(new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })), [iso]);
   return <time dateTime={iso}>{text}</time>;
@@ -58,38 +63,51 @@ function When({ iso }) {
 // folders, upload, download, preview, rename/move and delete (folders with
 // everything in them, after a counted confirmation). Uploads go from the browser to the
 // factory through Traefik (session cookie), so no file passes through Next.
-export function ProjectFiles({ projectId, prefix, folders, files }) {
+export function ProjectFiles({
+  projectId,
+  prefix,
+  folders,
+  files,
+}: {
+  projectId: string;
+  prefix: string;
+  folders: FileEntry[];
+  files: FileEntry[];
+}) {
   const router = useRouter();
   const [pending, start] = useTransition();
-  const [errors, setErrors] = useState([]);
+  const [errors, setErrors] = useState<string[]>([]);
   const [progress, setProgress] = useState("");
   const [replace, setReplace] = useState(false);
   const [folderOpen, setFolderOpen] = useState(false);
-  const [folderError, setFolderError] = useState(null);
-  const [toDelete, setToDelete] = useState(null); // {name, path, folder, stat?}
-  const [toMove, setToMove] = useState(null);
-  const [moveError, setMoveError] = useState(null);
-  const [preview, setPreview] = useState(null);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [toDelete, setToDelete] = useState<Entry | null>(null);
+  const [toMove, setToMove] = useState<Entry | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<FileEntry | null>(null);
 
   const api = `/api/factory/projects/${encodeURIComponent(projectId)}`;
-  const here = (p) => `/factory/projects/${encodeURIComponent(projectId)}/files${p ? `?prefix=${encodeURIComponent(p)}` : ""}`;
-  const join = (name) => (prefix ? `${prefix}/${name}` : name);
+  const here = (p: string) => `/factory/projects/${encodeURIComponent(projectId)}/files${p ? `?prefix=${encodeURIComponent(p)}` : ""}`;
+  const join = (name: string) => (prefix ? `${prefix}/${name}` : name);
   const crumbs = prefix ? prefix.split("/") : [];
 
   // What a delete takes (files, and how many are attached to tasks), so the
   // confirmation can say it before anything goes.
-  async function askDelete(entry) {
+  async function askDelete(entry: Entry) {
     setToDelete(entry);
-    let stat = { error: true };
+    let stat: Stat = { error: true };
     try {
       const res = await fetch(`${api}/files/stat?path=${encodeURIComponent(entry.path)}`, { credentials: "same-origin" });
-      if (res.status === 401) return window.location.assign("/");
+      if (res.status === 401) {
+        window.location.assign("/");
+        return;
+      }
       if (res.ok) stat = await res.json();
     } catch {}
     setToDelete((cur) => (cur?.path === entry.path ? { ...cur, stat } : cur));
   }
 
-  const actions = (entry) => (
+  const actions = (entry: Entry) => (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" />} aria-label={`Actions for ${entry.name}`}>
         <EllipsisIcon />
@@ -114,9 +132,9 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
     </DropdownMenu>
   );
 
-  async function upload(list) {
+  async function upload(list: FileList) {
     const picked = [...list];
-    const failed = [];
+    const failed: string[] = [];
     for (const [i, f] of picked.entries()) {
       setProgress(`Uploading ${f.name} (${i + 1} of ${picked.length})…`);
       if (f.size > MAX_UPLOAD) {
@@ -179,7 +197,11 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
           onChange={(e) => {
             const list = e.currentTarget.files;
             const input = e.currentTarget;
-            if (list?.length) start(() => upload(list).then(() => (input.value = "")));
+            if (list?.length)
+              start(async () => {
+                await upload(list);
+                input.value = "";
+              });
           }}
         />
         <FieldDescription aria-live="polite">{progress || "Up to 100 MB per file."}</FieldDescription>
@@ -303,7 +325,7 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
             onSubmit={(e) => {
               e.preventDefault();
               const to = String(new FormData(e.currentTarget).get("to") ?? "").trim().replace(/^\/+|\/+$/g, "");
-              if (!to || to === toMove.path) return setToMove(null);
+              if (!toMove || !to || to === toMove.path) return setToMove(null);
               const from = toMove.path;
               start(async () => {
                 const res = await moveFile(projectId, from, to);
@@ -357,6 +379,7 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
               disabled={pending || !toDelete?.stat || toDelete.stat.error || toDelete.stat.too_many}
               onClick={() => {
                 const target = toDelete;
+                if (!target) return;
                 setToDelete(null);
                 start(async () => {
                   const res = await deleteFile(projectId, target.path, target.folder);
@@ -373,9 +396,9 @@ export function ProjectFiles({ projectId, prefix, folders, files }) {
   );
 }
 
-const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
-function deleteText(t) {
+function deleteText(t: Entry | null) {
   if (!t) return "";
   const st = t.stat;
   if (!st) return "Checking what it holds…";

@@ -13,7 +13,7 @@ export const metadata = {
   description: "Describe a change. Oido works on a branch in your repo and opens a pull request for you to review.",
 };
 
-export default function RootLayout({ children }) {
+export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={instrument.variable}>
       <body className="antialiased">{children}</body>

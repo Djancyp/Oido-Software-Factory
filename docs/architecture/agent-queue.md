@@ -275,7 +275,7 @@ tasks not claimed).
 
 ## Build order
 1. ✅ Migration 000006 deps + cycle check + board payload (`deps`) + `blocker_ids` on GET task + card "Blocked"
-   badge + sheet "Blocked by / Blocks". Tests: `TestBoardFlow` dependency block, `model.test.mjs`.
+   badge + sheet "Blocked by / Blocks". Tests: `TestBoardFlow` dependency block, `model.test.ts`.
 2. ✅ `agent_ready` flag (todo columns only, DB CHECK; cleared when the column changes category),
    `actionable` column, `QueueFacts` query + pure gate/rank in `internal/queue` (table test), `GET /ready`,
    `ready` in `GET /board`. UI: column switch, card "#n" / "Held" with reasons, "Ready for an agent" in

@@ -36,7 +36,7 @@ export function AgentTokens({ projectId, tokens, isOwner }: { projectId: string;
           if (!name) return;
           run(async () => {
             const res = await createAgentToken(projectId, name);
-            if (!res.error) {
+            if (!res.error && res.token) {
               setCreated({ name, token: res.token });
               setCopied(false);
               form.reset();

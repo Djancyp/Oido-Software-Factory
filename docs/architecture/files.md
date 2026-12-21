@@ -123,7 +123,7 @@ graph TD
 - **Alternatives.**
   - *A separate preview origin* (`files.` subdomain): the strongest isolation, but it needs a new route, cookies and DNS.
   - *Server-side thumbnails*: needs an image pipeline. Neither is needed yet.
-- **Verified.** Chrome's PDF viewer renders under `CSP: sandbox` (2026-12-21). If a browser refuses it, PDF falls back to download; the sandbox is never dropped. The UI keeps a copy of the extension table (`file-preview.jsx`) to decide what to offer: change both together.
+- **Verified.** Chrome's PDF viewer renders under `CSP: sandbox` (2026-12-21). If a browser refuses it, PDF falls back to download; the sandbox is never dropped. The UI keeps a copy of the extension table (`file-preview.tsx`) to decide what to offer: change both together.
 
 ### ADR-F4: Agents read attachments through their claim
 

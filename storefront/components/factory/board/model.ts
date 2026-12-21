@@ -1,3 +1,5 @@
+import type { AgentClient, Attachment } from "@/lib/types";
+
 // Pure board state: server payload → ordered view, and the optimistic
 // reducer. Positions compare bytewise, like the DB's COLLATE "C".
 
@@ -50,7 +52,7 @@ export type Claim = {
   role: AgentRole;
   lease_until: string;
   claimed_at: string;
-  client: string;
+  client: AgentClient | null; // as the agent reports itself; unverified
   note: string;
   note_at: string | null;
 };
@@ -75,6 +77,17 @@ export type Board = {
   claims: Record<string, Claim>; // task id →
   prs: Record<string, PullRequest[]>; // task id →
   triage: { enabled: boolean; tasks: Record<string, number> }; // task id → open suggestions
+};
+
+// GET /projects/{id}/ready .tasks (factory internal/queue Entry); rank absent = held back.
+export type QueueEntry = {
+  id: string;
+  number: number;
+  title: string;
+  priority: Priority;
+  role: AgentRole;
+  rank?: number;
+  reasons: string[] | null;
 };
 
 export type Columns = Record<string, Task[]>; // status id → ordered tasks
@@ -162,7 +175,7 @@ export function reduce(view: View, a: Action): View {
 // Where an id sits in an ordered list, as the API wants it.
 export const afterIdOf = (ids: string[], id: string) => ids[ids.indexOf(id) - 1] ?? null;
 
-export function isOverdue(task: Pick<Task, "due_at" | "completed_at">, today = new Date().toISOString().slice(0, 10)) {
+export function isOverdue(task: Pick<Task, "due_at"> & Partial<Pick<Task, "completed_at">>, today = new Date().toISOString().slice(0, 10)) {
   return Boolean(task.due_at) && !task.completed_at && task.due_at! < today;
 }
 
@@ -185,7 +198,10 @@ export function parseFilters(params: { get(k: string): string | null }): Filters
 export const hasFilters = (f: Filters) => Boolean(f.q || f.priority.length || f.tag.length || f.due);
 
 // today: YYYY-MM-DD (UTC, like due_at dates).
-export function matches(task: Task, f: Filters, today = new Date().toISOString().slice(0, 10)) {
+export function matches(
+  task: Pick<Task, "title" | "number" | "priority" | "tag_ids" | "due_at"> & Partial<Pick<Task, "completed_at">>,
+  f: Filters,
+  today = new Date().toISOString().slice(0, 10)) {
   if (f.q && !task.title.toLowerCase().includes(f.q) && !String(task.number ?? "").startsWith(f.q.replace(/^.*-/, "")))
     return false;
   if (f.priority.length && !f.priority.includes(task.priority)) return false;
@@ -204,7 +220,7 @@ export function matches(task: Task, f: Filters, today = new Date().toISOString()
 // task id → { blockers: [id], blocks: [id], open: n }. open counts blockers not
 // done; a blocker missing from the payload (archived, hidden) counts as open,
 // like the server's ready check (only a done column unblocks).
-export function dependencyIndex(deps: Dependency[] | null | undefined, tasks: Pick<Task, "id" | "completed_at">[]) {
+export function dependencyIndex(deps: Dependency[] | null | undefined, tasks: (Pick<Task, "id"> & Partial<Pick<Task, "completed_at">>)[]) {
   const done = new Map(tasks.map((t) => [t.id, Boolean(t.completed_at)]));
   const idx: Record<string, { blockers: string[]; blocks: string[]; open: number }> = {};
   const at = (id: string) => (idx[id] ??= { blockers: [], blocks: [], open: 0 });
@@ -239,9 +255,58 @@ const inside = (path: string, prefix: string) => {
 
 // Files the last coding agent changed that the refiner's touches didn't
 // predict. null when there's nothing to compare (not refined, or no report).
-export type AgentEvent = { kind: string; detail?: { role?: string; touched?: string[] } | null; created_at?: string; agent?: string };
+// GET /projects/{id}/tasks/{tid} .agent_events, newest first. detail is free-form per kind.
+export type AgentEvent = {
+  kind: string;
+  agent: string;
+  created_at: string;
+  detail?: {
+    role?: string;
+    touched?: string[];
+    source?: string;
+    reason?: string;
+    summary?: string;
+    note?: string;
+    pr_url?: string;
+    branch?: string;
+    client?: { osf?: string; runtime?: string; model?: string; host?: string };
+    commits?: string[];
+    checks?: string[];
+  } | null;
+};
 
-export function unpredicted(touches: string[] | null | undefined, events: AgentEvent[] | null | undefined) {
+// One triage decision (factory internal/triage Action). p = Jev's probability.
+// ?task=KEY on the board: the task, "not found", or nothing open.
+export type OpenTask = TaskDetail | { notFound: string } | null;
+
+export type SyncedRepo = { id: number; name: string };
+
+export type DepInfo = { blockers: string[]; blocks: string[]; open: number };
+
+export type TriageAction = { kind: string; target_id?: string; value: string; from?: string; p: number; state: string };
+
+// GET /projects/{id}/tasks/{tid}/triage.
+export type TaskTriage = {
+  run: { id: string; model: string; created_at: string; undone_at: string | null; applied: TriageAction[] | null; suggested: TriageAction[] | null } | null;
+  job: { attempts: number; error: string; gave_up: boolean } | null;
+};
+
+// GET /projects/{id}/tasks/{tid} (factory api/board.go taskJSON over store.Task),
+// plus the triage the board page adds.
+export type TaskDetail = Task & {
+  description: string;
+  touches: string[] | null;
+  refined_at: string | null;
+  approval_required: boolean;
+  approved_at: string | null;
+  github?: IssueLink;
+  blocker_ids?: string[];
+  agent_events?: AgentEvent[];
+  attachments: Attachment[] | null; // null = no file storage
+  triage: TaskTriage | null;
+};
+
+export function unpredicted(touches: string[] | null | undefined, events: Pick<AgentEvent, "kind" | "detail">[] | null | undefined) {
   const done = (events ?? []).find((e) => e.kind === "complete" && e.detail?.role === "code" && e.detail?.touched?.length);
   if (!touches?.length || !done) return null;
   const touched = done.detail!.touched!;

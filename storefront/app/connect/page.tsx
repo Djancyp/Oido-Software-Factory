@@ -5,7 +5,10 @@ import { ApproveForm } from "@/components/connect/approve-form";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import type { ReactNode } from "react";
+
 import { factory, getMe } from "@/lib/auth";
+import type { AgentLogin, Project } from "@/lib/types";
 
 export const metadata = { title: "Connect an agent | Oido Software Factory" };
 
@@ -13,7 +16,7 @@ export const metadata = { title: "Connect an agent | Oido Software Factory" };
 // layout sends signed-out visitors to "/" and would drop the code.
 const CODE = /^[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}$/;
 
-function Shell({ children }) {
+function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="mx-auto flex min-h-svh max-w-lg flex-col justify-center gap-6 px-5 py-12">
       <a href="/" className="text-[17px] font-semibold tracking-tight">
@@ -24,7 +27,7 @@ function Shell({ children }) {
   );
 }
 
-function Gone({ title, children }) {
+function Gone({ title, children }: { title: string; children: ReactNode }) {
   return (
     <Shell>
       <Empty className="border">
@@ -42,9 +45,9 @@ function Gone({ title, children }) {
   );
 }
 
-const when = (iso) => new Date(iso).toISOString().slice(11, 16) + " UTC";
+const when = (iso: string) => new Date(iso).toISOString().slice(11, 16) + " UTC";
 
-export default async function ConnectPage({ searchParams }) {
+export default async function ConnectPage({ searchParams }: PageProps<"/connect">) {
   const sp = await searchParams;
   if (sp.denied) return <Gone title="Request denied">Nothing was connected. You can close this page.</Gone>;
   const raw = String(sp.code ?? "").toUpperCase();
@@ -55,14 +58,15 @@ export default async function ConnectPage({ searchParams }) {
   const me = await getMe();
   if (!me) redirect(`/api/auth/github?next=${encodeURIComponent(`/connect?code=${shown}`)}`);
 
-  const [login, projects] = await Promise.all([factory(`/agent-logins/${code}`), factory("/projects")]);
+  const [login, projects] = await Promise.all([factory<AgentLogin>(`/agent-logins/${code}`), factory<Project[]>("/projects")]);
   if (login.status === 401) redirect(`/api/auth/github?next=${encodeURIComponent(`/connect?code=${shown}`)}`);
   if (login.status !== 200) {
     return <Gone title="This request expired">Codes last 10 minutes and work once. Run osf login again.</Gone>;
   }
-  const c = login.data.client ?? {};
+  const data = login.data!;
+  const c = data.client ?? {};
   const machine = [c.runtime, c.model].filter(Boolean).join(" · ");
-  const list = projects.status === 200 ? projects.data : [];
+  const list = (projects.status === 200 && projects.data) || [];
 
   return (
     <Shell>
@@ -92,7 +96,7 @@ export default async function ConnectPage({ searchParams }) {
         )}
         <dt className="text-muted-foreground">Requested</dt>
         <dd>
-          {when(login.data.created_at)}, expires {when(login.data.expires_at)}
+          {when(data.created_at)}, expires {when(data.expires_at)}
         </dd>
       </dl>
       <p className="-mt-3 text-xs text-muted-foreground">As the machine reports itself. Not verified.</p>

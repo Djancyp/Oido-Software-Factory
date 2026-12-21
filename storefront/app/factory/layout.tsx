@@ -16,15 +16,16 @@ import {
   SidebarProvider,
 } from "@/components/ui/sidebar";
 import { factory, getMe, getSettings } from "@/lib/auth";
+import type { Project } from "@/lib/types";
 import themes from "@/lib/themes.json";
 
 import "./themes.css";
 
 // Dashboard shell: full-height main area, projects in a sidebar on the left.
-export default async function FactoryLayout({ children }) {
+export default async function FactoryLayout({ children }: LayoutProps<"/factory">) {
   const [me, { status, data: projects }, settings, jar] = await Promise.all([
     getMe(),
-    factory("/projects"),
+    factory<Project[]>("/projects"),
     getSettings(),
     cookies(),
   ]);
@@ -44,7 +45,7 @@ export default async function FactoryLayout({ children }) {
         </SidebarHeader>
         <SidebarContent>
           <SidebarGroup>
-            <ProjectNav projects={projects} />
+            <ProjectNav projects={projects ?? []} />
           </SidebarGroup>
         </SidebarContent>
         <SidebarFooter>

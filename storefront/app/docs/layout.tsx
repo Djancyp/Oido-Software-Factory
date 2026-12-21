@@ -20,7 +20,7 @@ export const metadata = {
 };
 
 // Public docs: readable signed in or not.
-export default async function DocsLayout({ children }) {
+export default async function DocsLayout({ children }: LayoutProps<"/docs">) {
   const [me, jar] = await Promise.all([getMe(), cookies()]);
   return (
     <SidebarProvider defaultOpen={jar.get("sidebar_state")?.value !== "false"}>

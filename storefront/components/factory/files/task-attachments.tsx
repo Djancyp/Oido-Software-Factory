@@ -4,27 +4,43 @@ import { ArrowUpIcon, DownloadIcon, FileIcon, FolderIcon, PaperclipIcon, UploadI
 import { useEffect, useRef, useState } from "react";
 
 import { attachFile, detachFile } from "@/app/factory/projects/[id]/board/actions";
-import { contentURL, FilePreview, fmtSize, MAX_UPLOAD, previewKind } from "@/components/factory/files/file-preview";
+import type { Result } from "@/app/factory/projects/[id]/board/actions";
+import { contentURL, FilePreview, fmtSize, MAX_UPLOAD, previewKind, type PreviewFile } from "@/components/factory/files/file-preview";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
+import type { Attachment, FileEntry } from "@/lib/types";
 
 // Project files attached to a task (files.md ADR-F2): attach from the
 // project's files, or upload into tasks/{KEY}/ and attach; detach keeps the
 // file. run() is the sheet's transition wrapper (shows errors, refreshes).
-export function TaskAttachments({ projectId, taskId, taskKey, attachments, disabled, run }) {
+export function TaskAttachments({
+  projectId,
+  taskId,
+  taskKey,
+  attachments,
+  disabled,
+  run,
+}: {
+  projectId: string;
+  taskId: string;
+  taskKey: string;
+  attachments: Attachment[];
+  disabled: boolean;
+  run: (fn: () => Promise<Result | undefined>) => void;
+}) {
   const api = `/api/factory/projects/${encodeURIComponent(projectId)}`;
-  const [preview, setPreview] = useState(null);
+  const [preview, setPreview] = useState<PreviewFile | null>(null);
   const [picking, setPicking] = useState(false);
   const [uploading, setUploading] = useState("");
-  const inputRef = useRef(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const busy = disabled || Boolean(uploading);
 
   // Upload goes browser → factory (past Next's body limit), then attaches.
-  function upload(list) {
+  function upload(list: FileList) {
     const picked = [...list];
     run(async () => {
       try {
@@ -35,7 +51,7 @@ export function TaskAttachments({ projectId, taskId, taskKey, attachments, disab
     });
   }
 
-  async function uploadAll(picked) {
+  async function uploadAll(picked: File[]): Promise<Result | undefined> {
     for (const [i, f] of picked.entries()) {
       setUploading(`Uploading ${f.name} (${i + 1} of ${picked.length})…`);
       if (f.size > MAX_UPLOAD) return { error: `${f.name} is larger than 100 MB.` };
@@ -51,7 +67,10 @@ export function TaskAttachments({ projectId, taskId, taskKey, attachments, disab
       } catch {
         return { error: `${f.name}: the upload was interrupted.` };
       }
-      if (res.status === 401) return window.location.assign("/");
+      if (res.status === 401) {
+        window.location.assign("/");
+        return;
+      }
       if (res.status === 409)
         return {
           error: `${path} already exists. Attach it from the project's files instead.`,
@@ -169,9 +188,21 @@ export function TaskAttachments({ projectId, taskId, taskKey, attachments, disab
 }
 
 // Browse the project's files (GET …/files?prefix=) and pick one.
-function FilePicker({ api, open, attached, onClose, onPick }) {
+function FilePicker({
+  api,
+  open,
+  attached,
+  onClose,
+  onPick,
+}: {
+  api: string;
+  open: boolean;
+  attached: Set<string>;
+  onClose: () => void;
+  onPick: (path: string) => void;
+}) {
   const [prefix, setPrefix] = useState("");
-  const [list, setList] = useState({
+  const [list, setList] = useState<{ folders: FileEntry[]; files: FileEntry[]; error: string | null; loading: boolean }>({
     folders: [],
     files: [],
     error: null,
@@ -187,7 +218,7 @@ function FilePicker({ api, open, attached, onClose, onPick }) {
       signal: ctl.signal,
     })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d) =>
+      .then((d: { folders: FileEntry[]; files: FileEntry[] }) =>
         setList({
           folders: d.folders,
           files: d.files,
