@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,12 +32,13 @@ func TestRunDaemon(t *testing.T) {
 	// OSF-1 fails its first run then commits a file and succeeds
 	os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
 p=$(cat)
-say() { printf '{"type":"result","is_error":false,"result":%s}\n' "$1"; }
+say() { printf '{"type":"result","is_error":false,"result":%s,"total_cost_usd":0.42,"duration_ms":360000,"num_turns":14,"usage":{"input_tokens":120000,"output_tokens":8000,"cache_read_input_tokens":95000}}\n' "$1"; }
 case "$p" in
 *"You are REFINING"*) say '"Here: {\"summary\":\"spec\",\"blast_radius\":\"low\"}"' ;;
 *OSF-3*) say '"{\"release\":\"needs_info\",\"note\":\"which page?\"}"' ;;
 *OSF-4*) echo "agent failed" >&2; exit 1 ;;
 *) if [ ! -e "$FAKE_CLAUDE_STATE" ]; then : > "$FAKE_CLAUDE_STATE"; echo "first attempt failed" >&2; exit 1; fi
+   echo '{"type":"system","subtype":"init","model":"claude-sonnet-5-5","apiKeySource":"ANTHROPIC_API_KEY"}'
    echo x > work.txt && git add work.txt && git commit -qm "OSF-1 work" && echo y > left.txt && say '"{\"summary\":\"did it\",\"checks\":[\"go test: pass\"]}"' ;;
 esac
 `), 0o755)
@@ -68,6 +70,7 @@ exit 1
 	queue := []string{"code:OSF-1", "refine:OSF-2", "code:OSF-3", "code:OSF-4"}
 	done := map[string]map[string]any{}
 	released := map[string]string{}
+	releasedUsage := map[string][]any{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -93,9 +96,10 @@ exit 1
 			done[parts[3]] = b
 			w.WriteHeader(204)
 		case len(parts) == 5 && parts[4] == "release":
-			var b map[string]string
+			var b map[string]any
 			json.NewDecoder(r.Body).Decode(&b)
-			released[parts[3]] = b["reason"] + ": " + b["note"]
+			released[parts[3]] = fmt.Sprint(b["reason"], ": ", b["note"])
+			releasedUsage[parts[3]], _ = b["usage"].([]any)
 			w.WriteHeader(204)
 		default:
 			http.NotFound(w, r)
@@ -113,6 +117,18 @@ exit 1
 	if code["pr_url"] != "https://github.com/a/b/pull/9" || code["summary"] != "did it" || code["branch"] != "osf-1-x" ||
 		fmt.Sprint(code["touched"]) != "[left.txt work.txt]" || fmt.Sprint(code["checks"]) != "[go test: pass]" || len(code["commits"].([]any)) != 2 {
 		t.Fatalf("code hand-back: %+v", code)
+	}
+	// usage per attempt: the crash is not metered, the API-key run costs $
+	if u, _ := json.Marshal(code["usage"]); !strings.Contains(string(u), `{"agent":"claude","attempt":1,"cache_read_tokens":0,"cache_write_tokens":0,"duration_ms":`) ||
+		!strings.Contains(string(u), `"kind":"not_metered"`) ||
+		!strings.Contains(string(u), `{"agent":"claude","attempt":2,"cache_read_tokens":95000,"cache_write_tokens":0,"cost_usd":0.42,"duration_ms":360000,"input_tokens":120000,"kind":"cost","model":"claude-sonnet-5-5","num_turns":14,"output_tokens":8000}`) {
+		t.Fatalf("code usage: %s", u)
+	}
+	if u, _ := json.Marshal(done["OSF-2"]["usage"]); !strings.Contains(string(u), `"kind":"tokens"`) || strings.Contains(string(u), "cost_usd") {
+		t.Fatalf("subscription usage must have no $: %s", u)
+	}
+	if u := releasedUsage["OSF-4"]; len(u) != 2 || u[1].(map[string]any)["kind"] != "not_metered" {
+		t.Fatalf("release usage: %v", u)
 	}
 	if _, err := git(ctx, "-C", origin, "rev-parse", "--verify", "refs/heads/osf-1-x"); err != nil {
 		t.Fatal("branch not pushed")
@@ -140,7 +156,8 @@ exit 1
 	}
 	b, _ := os.ReadFile(".osf/logs/OSF-1.log")
 	if !strings.Contains(string(b), `"type":"result"`) ||
-		!strings.Contains(string(b), "retrying, attempt 2 of 2; previous error: agent: claude: exit status 1") {
+		!strings.Contains(string(b), "retrying, attempt 2 of 2; previous error: agent: claude: exit status 1") ||
+		!strings.Contains(string(b), "usage: $0.42, 120k in / 8k out (95k cached), 14 turns, 6m0s") {
 		t.Fatalf("retry log: %s", b)
 	}
 	if b, _ := os.ReadFile(".osf/logs/OSF-3.log"); strings.Contains(string(b), "retrying") {
@@ -249,9 +266,10 @@ exec "`+realGit+`" "$@"
 			done[parts[3]] = true
 			w.WriteHeader(204)
 		case parts[len(parts)-1] == "release":
-			var b map[string]string
+			var b map[string]any
 			json.NewDecoder(r.Body).Decode(&b)
-			released[parts[3]] = b["reason"] + ": " + b["note"]
+			u, _ := json.Marshal(b["usage"])
+			released[parts[3]] = fmt.Sprint(b["reason"], ": ", b["note"], " ", string(u))
 			w.WriteHeader(204)
 		}
 	}))
@@ -307,7 +325,8 @@ exec "`+realGit+`" "$@"
 	case <-time.After(15 * time.Second):
 		t.Fatal("daemon didn't stop while paused")
 	}
-	if released["OSF-2"] != "failed: osf run was stopped" && !strings.HasPrefix(released["OSF-2"], "failed: osf run couldn't make a worktree") {
+	if r := released["OSF-2"]; !(strings.HasPrefix(r, "failed: osf run was stopped [{") && strings.Contains(r, `"attempt":1,`) && strings.Contains(r, `"kind":"not_metered"`)) &&
+		!strings.HasPrefix(r, "failed: osf run couldn't make a worktree") {
 		t.Fatalf("released: %v", released)
 	}
 	if _, err := os.Stat(flag); err != nil {
@@ -431,16 +450,20 @@ printf '%s\n' \
   '{"type":"text","part":{"type":"text","text":"working {not json}"}}' \
   '{"type":"step_start"}' \
   '{"type":"text","part":{"type":"text","text":"Done: {\"summary\":\"did it\",\"checks\":[\"go test: pass\"]}"}}' \
-  '{"type":"step_finish","part":{"reason":"stop"}}'
+  '{"type":"step_finish","part":{"reason":"tool-calls","tokens":{"input":100,"output":20,"cache":{"read":50,"write":5}}}}' \
+  '{"type":"step_finish","part":{"reason":"stop","tokens":{"input":200,"output":30,"cache":{"read":60,"write":0}}}}'
 `), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var log strings.Builder
-	res, err := runOpencode(context.Background(), work, "code", "bruna/oidostudio", "PROMPT", &log)
+	res, u, err := runOpencode(context.Background(), work, "code", "bruna/oidostudio", "PROMPT", &log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res["summary"] != "did it" {
 		t.Fatalf("result: %+v", res)
+	}
+	if u.Kind != "tokens" || u.CostUSD != nil || u.InputTokens != 300 || u.OutputTokens != 50 || u.CacheReadTokens != 110 || u.CacheWriteTokens != 5 || u.NumTurns != 2 {
+		t.Fatalf("usage: %+v", u)
 	}
 	args, _ := os.ReadFile(filepath.Join(tmp, "args"))
 	if got := strings.Fields(string(args)); !slices.Equal(got, []string{
@@ -473,7 +496,7 @@ echo '{"type":"error","error":{"message":"Model unavailable: nope/nope"}}'
 exit 1
 `), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if _, err := runOpencode(context.Background(), t.TempDir(), "refine", "nope/nope", "PROMPT", &strings.Builder{}); err == nil ||
+	if _, _, err := runOpencode(context.Background(), t.TempDir(), "refine", "nope/nope", "PROMPT", &strings.Builder{}); err == nil ||
 		!strings.Contains(err.Error(), "opencode: Model unavailable: nope/nope") {
 		t.Fatalf("err: %v", err)
 	}
@@ -589,5 +612,30 @@ exit 1
 	}
 	if _, err := os.Stat(filepath.Join(primary, ".osf/logs/OSF-2.log")); err != nil {
 		t.Fatal("logs not in the primary checkout")
+	}
+}
+
+// readClaude: usage from the init and result events; a subscription login
+// (apiKeySource none) reports tokens and no $; no result is "".
+func TestReadClaudeUsage(t *testing.T) {
+	stream := func(src string) string {
+		return `{"type":"system","subtype":"init","model":"claude-opus-5-5","apiKeySource":"` + src + `"}
+not json
+{"type":"result","is_error":false,"result":"{}","total_cost_usd":1.5,"duration_ms":2000,"num_turns":3,"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":30,"cache_creation_input_tokens":40}}
+`
+	}
+	_, _, u := readClaude(strings.NewReader(stream("ANTHROPIC_API_KEY")), io.Discard)
+	if u.Kind != "cost" || *u.CostUSD != 1.5 || u.Model != "claude-opus-5-5" || u.InputTokens != 10 || u.OutputTokens != 20 ||
+		u.CacheReadTokens != 30 || u.CacheWriteTokens != 40 || u.DurationMS != 2000 || u.NumTurns != 3 {
+		t.Fatalf("api key: %+v", u)
+	}
+	if _, _, u := readClaude(strings.NewReader(stream("none")), io.Discard); u.Kind != "tokens" || u.CostUSD != nil || u.OutputTokens != 20 {
+		t.Fatalf("subscription: %+v", u)
+	}
+	if _, _, u := readClaude(strings.NewReader(`{"type":"system","subtype":"init"}`+"\n"), io.Discard); u.Kind != "" {
+		t.Fatalf("no result: %+v", u)
+	}
+	if s := (runUsage{Kind: "not_metered", DurationMS: 90_000}).String(); s != "not metered, 1m30s" {
+		t.Fatalf("String: %q", s)
 	}
 }

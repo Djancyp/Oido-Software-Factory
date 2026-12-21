@@ -245,6 +245,61 @@ func (q *Queries) FlowThroughput(ctx context.Context, arg FlowThroughputParams) 
 	return items, nil
 }
 
+const flowUsage = `-- name: FlowUsage :many
+SELECT (e.created_at AT TIME ZONE 'UTC')::date AS day,
+       COALESCE(sum((u->>'cost_usd')::numeric) FILTER (WHERE u->>'kind' = 'cost'), 0)::float8 AS cost_usd,
+       count(*) FILTER (WHERE u->>'kind' = 'cost')::int AS cost_entries,
+       COALESCE(sum(COALESCE((u->>'input_tokens')::bigint, 0) + COALESCE((u->>'output_tokens')::bigint, 0)
+         + COALESCE((u->>'cache_read_tokens')::bigint, 0) + COALESCE((u->>'cache_write_tokens')::bigint, 0)), 0)::bigint AS tokens,
+       count(*) FILTER (WHERE u->>'kind' = 'not_metered')::int AS not_metered
+FROM audit_events e
+CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.detail->'usage') = 'array' THEN e.detail->'usage' ELSE '[]' END) u
+WHERE e.project_id = $1 AND e.action IN ('agent.complete', 'agent.release') AND e.created_at >= $2::timestamptz
+GROUP BY 1 ORDER BY 1
+`
+
+type FlowUsageParams struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
+type FlowUsageRow struct {
+	Day         pgtype.Date `json:"day"`
+	CostUsd     float64     `json:"cost_usd"`
+	CostEntries int32       `json:"cost_entries"`
+	Tokens      int64       `json:"tokens"`
+	NotMetered  int32       `json:"not_metered"`
+}
+
+// What osf run's agent runs used, per UTC day: the usage entries of the
+// window's hand-backs (agent-runner.md, Usage). cost_entries: how many
+// carried a $ amount (0: show no $, never $0). tokens: all four counts.
+func (q *Queries) FlowUsage(ctx context.Context, arg FlowUsageParams) ([]FlowUsageRow, error) {
+	rows, err := q.db.Query(ctx, flowUsage, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FlowUsageRow
+	for rows.Next() {
+		var i FlowUsageRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.CostUsd,
+			&i.CostEntries,
+			&i.Tokens,
+			&i.NotMetered,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listActivity = `-- name: ListActivity :many
 SELECT id, task_id, task_key, actor_kind, actor_name, action, detail, created_at FROM audit_events
 WHERE project_id = $1

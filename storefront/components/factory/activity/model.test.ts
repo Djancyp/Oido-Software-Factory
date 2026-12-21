@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { describe, duration, merge, quiet, quote } from "./model.ts";
+import { describe, duration, merge, quiet, quote, sumUsage, usageLine, usageTotal, type Usage } from "./model.ts";
 
 test("describe", () => {
   assert.equal(describe({ action: "task.move", task_key: "OE-1", detail: { from: "To do", to: "Ready" } }), "moved OE-1 from To do to Ready");
@@ -33,4 +33,16 @@ test("duration", () => {
   assert.equal(duration(3600), "1 h");
   assert.equal(duration(11100), "3 h 5 min");
   assert.equal(duration(187200), "2 d 4 h");
+});
+
+test("usage: $ only when a price is known, never $0", () => {
+  const base = { agent: "claude", input_tokens: 120000, output_tokens: 8000, cache_read_tokens: 95000, cache_write_tokens: 0, duration_ms: 360000, num_turns: 14 };
+  const cost: Usage = { ...base, attempt: 2, model: "sonnet", kind: "cost", cost_usd: 0.42 };
+  const sub: Usage = { ...base, attempt: 1, kind: "tokens" };
+  const none: Usage = { ...base, attempt: 1, kind: "not_metered", input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, num_turns: 0, duration_ms: 5000 };
+  assert.equal(usageLine(cost), "attempt 2 · claude sonnet · $0.42 · 120K in / 8K out (95K cached) · 14 turns · 6 min");
+  assert.equal(usageLine(sub), "attempt 1 · claude · 120K in / 8K out (95K cached) · 14 turns · 6 min");
+  assert.equal(usageLine(none), "attempt 1 · claude · not metered · 5 s");
+  assert.equal(usageTotal(sumUsage([cost, sub, none])), "$0.42 · 446K tokens · 1 not metered");
+  assert.equal(usageTotal(sumUsage([sub])), "223K tokens");
 });

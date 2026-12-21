@@ -199,8 +199,19 @@ func TestAgentFlow(t *testing.T) {
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x","pr_url":"http://evil"}`), 400, "non-https pr")
 	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x"}`), 410, "complete someone else's")
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x","commits":["not-a-sha"]}`), 400, "bad commit")
+	for name, u := range map[string]string{
+		"bad kind":           `[{"kind":"free"}]`,
+		"negative tokens":    `[{"kind":"tokens","input_tokens":-1}]`,
+		"$ with kind tokens": `[{"kind":"tokens","cost_usd":0}]`,
+		"cost without $":     `[{"kind":"cost"}]`,
+		"multi-line model":   `[{"kind":"not_metered","model":"a\nb"}]`,
+		"over 20":            "[" + strings.Repeat(`{"kind":"not_metered"},`, 20) + `{"kind":"not_metered"}]`,
+	} {
+		must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"x","usage":`+u+`}`), 400, "usage: "+name)
+	}
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/complete", `{"summary":"Fixed it","branch":"osf-1","pr_url":"https://github.com/o/r/pull/1",
-		"commits":["abc1234"],"checks":["go test ./...: pass"]}`), 204, "complete")
+		"commits":["abc1234"],"checks":["go test ./...: pass"],"usage":[{"attempt":1,"agent":"claude","kind":"not_metered","duration_ms":5},
+		{"attempt":2,"agent":"claude","model":"claude-sonnet-5-5","kind":"cost","cost_usd":0.42,"input_tokens":120000,"output_tokens":8000,"num_turns":14}]}`), 204, "complete")
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 410, "heartbeat after complete")
 	var withEvents struct {
 		StatusID string `json:"status_id"`
@@ -211,13 +222,21 @@ func TestAgentFlow(t *testing.T) {
 	}
 	must(do(alice, "GET", P+"/tasks/1", ""), 200, "completed task", &withEvents)
 	if withEvents.StatusID != review || len(withEvents.Events) != 3 || withEvents.Events[0].Kind != "complete" ||
-		withEvents.Events[0].Detail["pr_url"] != "https://github.com/o/r/pull/1" || !strings.HasPrefix(withEvents.Events[0].Agent, "claude-1 · ") {
+		withEvents.Events[0].Detail["pr_url"] != "https://github.com/o/r/pull/1" || !strings.HasPrefix(withEvents.Events[0].Agent, "claude-1 · ") ||
+		fmt.Sprint(withEvents.Events[0].Detail["usage"]) != "[map[agent:claude attempt:1 cache_read_tokens:0 cache_write_tokens:0 duration_ms:5 input_tokens:0 kind:not_metered num_turns:0 output_tokens:0] "+
+			"map[agent:claude attempt:2 cache_read_tokens:0 cache_write_tokens:0 cost_usd:0.42 duration_ms:0 input_tokens:120000 kind:cost model:claude-sonnet-5-5 num_turns:14 output_tokens:8000]]" {
 		t.Fatalf("after complete: %+v", withEvents)
 	}
 
 	// --- release → back to Ready, marked not actionable, held
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"meh"}`), 400, "bad reason")
-	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"needs_info","note":"Which page?"}`), 204, "release")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"failed","usage":[{"kind":"tokens","cost_usd":1}]}`), 400, "release: bad usage")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"needs_info","note":"Which page?","usage":[{"attempt":1,"agent":"opencode","kind":"tokens","input_tokens":7}]}`), 204, "release")
+	var relUsage string
+	pool.QueryRow(ctx, "SELECT detail->'usage'->0->>'input_tokens' FROM audit_events WHERE task_id = $1 AND action = 'agent.release'", ids[1]).Scan(&relUsage)
+	if relUsage != "7" {
+		t.Fatalf("release usage stored: %q", relUsage)
+	}
 	must(do(alice, "GET", P+"/tasks/2", ""), 200, "released task", &cur)
 	if cur.StatusID != ready.ID || cur.Actionable == nil || *cur.Actionable {
 		t.Fatalf("after release: %+v", cur)

@@ -1,3 +1,4 @@
+import type { Usage } from "@/components/factory/activity/model";
 import type { AgentClient, Attachment, ChecklistItem } from "@/lib/types";
 
 // Pure board state: server payload → ordered view, and the optimistic
@@ -377,6 +378,7 @@ export type AgentEvent = {
     client?: { osf?: string; runtime?: string; model?: string; host?: string };
     commits?: string[];
     checks?: string[];
+    usage?: Usage[]; // osf run hand-backs: one per agent run
   } | null;
 };
 

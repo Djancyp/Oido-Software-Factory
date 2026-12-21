@@ -318,7 +318,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 	logf, err := os.OpenFile(filepath.Join(".osf/logs", key+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		log.Printf("%s %s: %v", key, cl.Role, err)
-		release(c, o, cl, "failed", "osf run: "+err.Error())
+		release(c, o, cl, "failed", "osf run: "+err.Error(), nil)
 		return
 	}
 	defer logf.Close()
@@ -344,7 +344,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 	wt, base, err := worktree(ctx, root, cl)
 	if err != nil {
 		say("worktree: %v", err)
-		release(c, o, cl, "failed", "osf run couldn't make a worktree: "+err.Error())
+		release(c, o, cl, "failed", "osf run couldn't make a worktree: "+err.Error(), nil)
 		return
 	}
 	fetch := "not downloaded"
@@ -352,21 +352,25 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 		fetch = "downloaded to " + strings.Join(paths, ", ")
 	}
 	prompt := runPrompt(cl, fetch)
+	var used []runUsage // one per agent run, sent with every hand-back
 	for attempt := 1; ; attempt++ {
 		agentCtx, stopAgent := context.WithTimeout(held, o.timeout)
-		res, err := runAgent(agentCtx, agentName(o), wt, cl.Role, o.model[cl.Role], prompt, logf)
+		res, u, err := runAgent(agentCtx, agentName(o), wt, cl.Role, o.model[cl.Role], prompt, logf)
 		stopAgent() // keeps an earlier DeadlineExceeded
+		u.Attempt = attempt
+		used = append(used, u)
+		say("usage: %s", u)
 		switch {
 		case isStatus(context.Cause(held), 410):
 			say("%v; worktree kept: %s", context.Cause(held), wt)
 			return
 		case ctx.Err() != nil:
 			say("stopped; worktree kept: %s", wt)
-			release(c, o, cl, "failed", "osf run was stopped")
+			release(c, o, cl, "failed", "osf run was stopped", used)
 			return
 		case errors.Is(agentCtx.Err(), context.DeadlineExceeded): // no retry: it would spend another timeout
 			say("timed out after %s; worktree kept: %s", o.timeout, wt)
-			release(c, o, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout))
+			release(c, o, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout), used)
 			return
 		}
 		stage := "agent: "
@@ -374,10 +378,10 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 			if reason, _ := res["release"].(string); reason != "" {
 				note, _ := res["note"].(string)
 				say("agent gives it back (%s): %s; worktree kept: %s", reason, note, wt)
-				release(c, o, cl, reason, note)
+				release(c, o, cl, reason, note, used)
 				return
 			}
-			res, stage, err = handBack(ctx, c, wt, base, cl, res)
+			res, stage, err = handBack(ctx, c, wt, base, cl, res, used)
 		}
 		if err == nil {
 			if url, _ := res["pr_url"].(string); url != "" {
@@ -402,7 +406,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 		}
 		if attempt > o.retries || ctx.Err() != nil {
 			say("%s%v; worktree kept: %s", stage, err, wt)
-			release(c, o, cl, "failed", stage+oneLine(err.Error()))
+			release(c, o, cl, "failed", stage+oneLine(err.Error()), used)
 			return
 		}
 		say("retrying, attempt %d of %d; previous error: %s%v", attempt+1, o.retries+1, stage, err)
@@ -413,7 +417,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 // handBack completes the claim with the agent's answer, for code after
 // pushing it as a PR. It runs on its own clock, and Ctrl-C doesn't cut it
 // short. On an error, stage prefixes it in the release note.
-func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map[string]any) (body map[string]any, stage string, err error) {
+func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map[string]any, used []runUsage) (body map[string]any, stage string, err error) {
 	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 	if cl.Role == "code" {
@@ -421,6 +425,7 @@ func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map
 			return nil, "", err
 		}
 	}
+	res["usage"] = used
 	return res, "hand-back rejected: ", c.complete(hctx, cl.Task.ID, res)
 }
 
@@ -501,11 +506,13 @@ func rebaseOnDefault(ctx context.Context, wt, branch string) (base, lease string
 	return mergeBase(ctx, wt), lease, true
 }
 
-// release gives the ticket back and tells the person why.
-func release(c *client, o runOpts, cl claim, reason, note string) {
+// release gives the ticket back with what its agent runs used, and tells
+// the person why. ponytail: a lost lease (410) sends nothing, so that usage
+// is only in .osf/logs/{KEY}.log; add a usage-only call if lost leases are common.
+func release(c *client, o runOpts, cl claim, reason, note string, used []runUsage) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := c.release(ctx, cl.Task.ID, reason, note); err != nil && !isStatus(err, 410) {
+	if err := c.release(ctx, cl.Task.ID, reason, note, used); err != nil && !isStatus(err, 410) {
 		log.Printf("%s: release: %v", cl.Task.Key, err)
 	}
 	notify(o, cl.Task.Key, reason, note)
@@ -621,22 +628,84 @@ func agentLabel(agent string) string {
 	return "osf run (claude -p)"
 }
 
+// runUsage: what one agent run used, as its CLI reported it
+// (agent-runner.md, Usage). Kind cost: a price is known (an API key);
+// tokens: only tokens (a subscription login, whose reported cost is an
+// estimate, not spend; or opencode); not_metered: the agent reported nothing.
+type runUsage struct {
+	Attempt          int      `json:"attempt"`
+	Agent            string   `json:"agent"`
+	Model            string   `json:"model,omitempty"`
+	Kind             string   `json:"kind"`
+	CostUSD          *float64 `json:"cost_usd,omitempty"`
+	InputTokens      int64    `json:"input_tokens"`
+	OutputTokens     int64    `json:"output_tokens"`
+	CacheReadTokens  int64    `json:"cache_read_tokens"`
+	CacheWriteTokens int64    `json:"cache_write_tokens"`
+	DurationMS       int64    `json:"duration_ms"`
+	NumTurns         int      `json:"num_turns"`
+}
+
+// String: the log line, e.g. "$0.42, 120k in / 8k out (95k cached), 14 turns, 6m0s".
+func (u runUsage) String() string {
+	var p []string
+	switch u.Kind {
+	case "not_metered":
+		p = append(p, "not metered")
+	case "cost":
+		p = append(p, fmt.Sprintf("$%.2f", *u.CostUSD))
+	}
+	if u.Kind != "not_metered" {
+		t := fmt.Sprintf("%s in / %s out", kilo(u.InputTokens), kilo(u.OutputTokens))
+		if c := u.CacheReadTokens + u.CacheWriteTokens; c > 0 {
+			t += fmt.Sprintf(" (%s cached)", kilo(c))
+		}
+		p = append(p, t)
+	}
+	if u.NumTurns > 0 {
+		p = append(p, fmt.Sprintf("%d turns", u.NumTurns))
+	}
+	return strings.Join(append(p, (time.Duration(u.DurationMS)*time.Millisecond).Round(time.Second).String()), ", ")
+}
+
+func kilo(n int64) string {
+	if n < 1000 {
+		return fmt.Sprint(n)
+	}
+	return fmt.Sprintf("%dk", (n+500)/1000)
+}
+
 // runAgent runs the selected agent CLI in dir and returns the JSON object of
-// its final answer.
-func runAgent(ctx context.Context, agent, dir, role, model, prompt string, logw io.Writer) (map[string]any, error) {
+// its final answer, and what the run used (also on an error).
+func runAgent(ctx context.Context, agent, dir, role, model, prompt string, logw io.Writer) (map[string]any, runUsage, error) {
+	start := time.Now()
+	var res map[string]any
+	var u runUsage
+	var err error
 	switch agent {
 	case "claude":
-		return runClaude(ctx, dir, role, model, prompt, logw)
+		res, u, err = runClaude(ctx, dir, role, model, prompt, logw)
 	case "opencode":
-		return runOpencode(ctx, dir, role, model, prompt, logw)
+		res, u, err = runOpencode(ctx, dir, role, model, prompt, logw)
 	default:
-		return nil, fmt.Errorf("unknown agent %q", agent)
+		err = fmt.Errorf("unknown agent %q", agent)
 	}
+	u.Agent = agent
+	if u.Model == "" {
+		u.Model = model
+	}
+	if u.Kind == "" {
+		u.Kind = "not_metered"
+	}
+	if u.DurationMS == 0 { // the agent didn't say: measured here
+		u.DurationMS = time.Since(start).Milliseconds()
+	}
+	return res, u, err
 }
 
 // runClaude runs `claude -p` in dir, streams its transcript to logw and
 // returns the JSON object of its final answer.
-func runClaude(ctx context.Context, dir, role, model, prompt string, logw io.Writer) (map[string]any, error) {
+func runClaude(ctx context.Context, dir, role, model, prompt string, logw io.Writer) (map[string]any, runUsage, error) {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk", "--strict-mcp-config",
 		"--setting-sources", "project,local"}
 	if model != "" {
@@ -650,33 +719,64 @@ func runClaude(ctx context.Context, dir, role, model, prompt string, logw io.Wri
 	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return nil, runUsage{}, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, runUsage{}, err
 	}
-	var final string
-	var failed bool
+	final, failed, u := readClaude(out, logw)
+	if err := cmd.Wait(); err != nil {
+		return nil, u, fmt.Errorf("claude: %w", err)
+	}
+	if failed {
+		return nil, u, fmt.Errorf("claude: %s", final)
+	}
+	res, err := resultJSON(final)
+	return res, u, err
+}
+
+// readClaude reads claude's stream-json to its end, copying it to logw: the
+// final answer, and the usage of the result event (kind "" if there was none).
+func readClaude(out io.Reader, logw io.Writer) (final string, failed bool, u runUsage) {
+	keySource := ""
 	sc := bufio.NewScanner(out)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
 	for sc.Scan() {
 		logw.Write(append(sc.Bytes(), '\n'))
 		var ev struct {
-			Type    string `json:"type"`
-			IsError bool   `json:"is_error"`
-			Result  string `json:"result"`
+			Type         string   `json:"type"`
+			Subtype      string   `json:"subtype"`
+			Model        string   `json:"model"`
+			APIKeySource string   `json:"apiKeySource"`
+			IsError      bool     `json:"is_error"`
+			Result       string   `json:"result"`
+			CostUSD      *float64 `json:"total_cost_usd"`
+			DurationMS   int64    `json:"duration_ms"`
+			NumTurns     int      `json:"num_turns"`
+			Usage        struct {
+				Input      int64 `json:"input_tokens"`
+				Output     int64 `json:"output_tokens"`
+				CacheRead  int64 `json:"cache_read_input_tokens"`
+				CacheWrite int64 `json:"cache_creation_input_tokens"`
+			} `json:"usage"`
 		}
-		if json.Unmarshal(sc.Bytes(), &ev) == nil && ev.Type == "result" {
+		if json.Unmarshal(sc.Bytes(), &ev) != nil {
+			continue
+		}
+		switch {
+		case ev.Type == "system" && ev.Subtype == "init":
+			u.Model, keySource = ev.Model, ev.APIKeySource
+		case ev.Type == "result":
 			final, failed = ev.Result, ev.IsError
+			u.Kind, u.CostUSD = "tokens", nil
+			if keySource != "" && keySource != "none" && ev.CostUSD != nil { // an API key: real spend
+				u.Kind, u.CostUSD = "cost", ev.CostUSD
+			}
+			u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens = ev.Usage.Input, ev.Usage.Output, ev.Usage.CacheRead, ev.Usage.CacheWrite
+			u.DurationMS, u.NumTurns = ev.DurationMS, ev.NumTurns
 		}
 	}
-	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf("claude: %w", err)
-	}
-	if failed {
-		return nil, fmt.Errorf("claude: %s", final)
-	}
-	return resultJSON(final)
+	return final, failed, u
 }
 
 // resultJSON: the JSON object in the agent's final answer (it may wrap it
@@ -785,23 +885,23 @@ func projectShellAllows(dir string) []string {
 
 // runOpencode runs `opencode run` in dir with an isolated overlay config,
 // streams its NDJSON events to logw and returns the final answer's JSON.
-func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.Writer) (map[string]any, error) {
+func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.Writer) (map[string]any, runUsage, error) {
 	cfg, err := opencodeConfig(role, dir)
 	if err != nil {
-		return nil, err
+		return nil, runUsage{}, err
 	}
 	f, err := os.CreateTemp("", "osf-opencode-*.json")
 	if err != nil {
-		return nil, err
+		return nil, runUsage{}, err
 	}
 	path := f.Name()
 	defer os.Remove(path)
 	if _, err := f.Write(cfg); err != nil {
 		f.Close()
-		return nil, err
+		return nil, runUsage{}, err
 	}
 	if err := f.Close(); err != nil {
-		return nil, err
+		return nil, runUsage{}, err
 	}
 	args := []string{"--standalone", "run", "--format", "json", "--archived", "--agent", "osf-" + role}
 	if model != "" {
@@ -815,11 +915,12 @@ func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.W
 	cmd.Env = withEnv(os.Environ(), "OPENCODE_CONFIG="+path, "OPENCODE_CONFIG_PROJECT_DISABLE=1")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return nil, runUsage{}, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, runUsage{}, err
 	}
+	var u runUsage // tokens only: opencode's cost is its own price table, not spend
 	var final strings.Builder
 	var errMsg string
 	sc := bufio.NewScanner(out)
@@ -832,8 +933,16 @@ func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.W
 				Message string `json:"message"`
 			} `json:"error"`
 			Part struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type   string `json:"type"`
+				Text   string `json:"text"`
+				Tokens *struct {
+					Input  int64 `json:"input"`
+					Output int64 `json:"output"`
+					Cache  struct {
+						Read  int64 `json:"read"`
+						Write int64 `json:"write"`
+					} `json:"cache"`
+				} `json:"tokens"`
 			} `json:"part"`
 		}
 		if json.Unmarshal(sc.Bytes(), &ev) != nil {
@@ -842,6 +951,15 @@ func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.W
 		switch ev.Type {
 		case "step_start":
 			final.Reset()
+		case "step_finish":
+			if t := ev.Part.Tokens; t != nil {
+				u.Kind = "tokens"
+				u.InputTokens += t.Input
+				u.OutputTokens += t.Output
+				u.CacheReadTokens += t.Cache.Read
+				u.CacheWriteTokens += t.Cache.Write
+				u.NumTurns++
+			}
 		case "text":
 			if ev.Part.Type == "text" {
 				final.WriteString(ev.Part.Text)
@@ -855,14 +973,15 @@ func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.W
 	}
 	if err := cmd.Wait(); err != nil {
 		if errMsg != "" {
-			return nil, fmt.Errorf("opencode: %s", errMsg)
+			return nil, u, fmt.Errorf("opencode: %s", errMsg)
 		}
-		return nil, fmt.Errorf("opencode: %w", err)
+		return nil, u, fmt.Errorf("opencode: %w", err)
 	}
 	if errMsg != "" {
-		return nil, fmt.Errorf("opencode: %s", errMsg)
+		return nil, u, fmt.Errorf("opencode: %s", errMsg)
 	}
-	return resultJSON(final.String())
+	res, err := resultJSON(final.String())
+	return res, u, err
 }
 
 func withEnv(env []string, kv ...string) []string {

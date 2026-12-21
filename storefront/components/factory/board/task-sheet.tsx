@@ -33,6 +33,7 @@ import {
   undoTriage,
   updateTask,
 } from "@/app/factory/projects/[id]/board/actions";
+import { sumUsage, usageLine, usageTotal } from "@/components/factory/activity/model";
 import { TaskAttachments } from "@/components/factory/files/task-attachments";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -818,10 +819,13 @@ function clientText(c: NonNullable<AgentEvent["detail"]>["client"]) {
 }
 
 // What agents did with this task, newest first (claims, hand-backs, results).
+// ponytail: the total covers the events shown (the latest 10); a server sum if tickets run longer.
 function AgentActivity({ events }: { events: AgentEvent[] }) {
+  const usage = events.flatMap((e) => e.detail?.usage ?? []);
   return (
     <Field>
       <FieldLabel id="agent-activity-label">Agent activity</FieldLabel>
+      {usage.length > 0 && <FieldDescription>Agent runs used {usageTotal(sumUsage(usage))}, as reported by the agent</FieldDescription>}
       <ul className="flex flex-col gap-2 text-sm" aria-labelledby="agent-activity-label">
         {events.map((e, i) => (
           <li key={i} className="flex flex-col gap-0.5">
@@ -852,6 +856,13 @@ function AgentActivity({ events }: { events: AgentEvent[] }) {
               <span className="font-mono text-xs text-muted-foreground">
                 {e.detail.commits.length} commit(s): {e.detail.commits.map((c) => c.slice(0, 7)).join(" ")}
               </span>
+            )}
+            {!!e.detail?.usage?.length && (
+              <ul className="text-xs text-muted-foreground tabular-nums" aria-label="What each agent run used">
+                {e.detail.usage.map((u, j) => (
+                  <li key={j}>{usageLine(u)}</li>
+                ))}
+              </ul>
             )}
             {!!e.detail?.checks?.length && (
               <ul className="text-xs text-muted-foreground" aria-label="Checks the agent reports it ran">

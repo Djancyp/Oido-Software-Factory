@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { duration, type Flow as FlowData, type Stage } from "@/components/factory/activity/model";
+import { duration, type Flow as FlowData, type Stage, usageTotal } from "@/components/factory/activity/model";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -122,6 +122,27 @@ export function Flow({ projectId, initial }: { projectId: string; initial: FlowD
             value={f.predictions.checked ? `${f.predictions.missed} of ${f.predictions.checked}` : "—"}
             hint="changed files outside the predicted paths"
           />
+        </div>
+        <div className="flex flex-col gap-2 md:col-span-2">
+          <span className="text-xs text-muted-foreground">Agent usage (osf run, as reported by the agent)</span>
+          {f.usage.per_day.length ? (
+            <table className="w-fit text-sm">
+              <tbody className="tabular-nums">
+                {f.usage.per_day.map((d) => (
+                  <tr key={d.day}>
+                    <td className="pr-4 text-muted-foreground">{dayLabel(d.day)}</td>
+                    <td>{usageTotal(d)}</td>
+                  </tr>
+                ))}
+                <tr className="font-medium">
+                  <td className="pr-4">Total</td>
+                  <td>{usageTotal(f.usage.total)}</td>
+                </tr>
+              </tbody>
+            </table>
+          ) : (
+            <span className="text-sm text-muted-foreground">No agent runs reported usage in this period.</span>
+          )}
         </div>
       </CardContent>
     </Card>

@@ -224,8 +224,13 @@ func (c *client) complete(ctx context.Context, taskID string, body map[string]an
 	return c.do(ctx, "/agent/claims/"+taskID+"/complete", body, nil)
 }
 
-func (c *client) release(ctx context.Context, taskID, reason, note string) error {
-	return c.do(ctx, "/agent/claims/"+taskID+"/release", map[string]string{"reason": reason, "note": note}, nil)
+// release gives the claim back; u: what osf run's agent runs used (nil: none).
+func (c *client) release(ctx context.Context, taskID, reason, note string, u []runUsage) error {
+	body := map[string]any{"reason": reason, "note": note}
+	if len(u) > 0 {
+		body["usage"] = u
+	}
+	return c.do(ctx, "/agent/claims/"+taskID+"/release", body, nil)
 }
 
 // comment adds a markdown comment to the claimed ticket.

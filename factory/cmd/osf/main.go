@@ -212,7 +212,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := c.release(ctx, cl.Task.ID, *reason, *note); err != nil {
+		if err := c.release(ctx, cl.Task.ID, *reason, *note, nil); err != nil {
 			return err
 		}
 		clearTask()

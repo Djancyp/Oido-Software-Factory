@@ -86,5 +86,20 @@ WHERE e.project_id = $1 AND e.action = 'agent.complete' AND coalesce(e.detail->>
   AND e.created_at >= sqlc.arg(since)::timestamptz
   AND jsonb_array_length(COALESCE(e.detail->'touched', '[]')) > 0 AND cardinality(t.touches) > 0;
 
+-- What osf run's agent runs used, per UTC day: the usage entries of the
+-- window's hand-backs (agent-runner.md, Usage). cost_entries: how many
+-- carried a $ amount (0: show no $, never $0). tokens: all four counts.
+-- name: FlowUsage :many
+SELECT (e.created_at AT TIME ZONE 'UTC')::date AS day,
+       COALESCE(sum((u->>'cost_usd')::numeric) FILTER (WHERE u->>'kind' = 'cost'), 0)::float8 AS cost_usd,
+       count(*) FILTER (WHERE u->>'kind' = 'cost')::int AS cost_entries,
+       COALESCE(sum(COALESCE((u->>'input_tokens')::bigint, 0) + COALESCE((u->>'output_tokens')::bigint, 0)
+         + COALESCE((u->>'cache_read_tokens')::bigint, 0) + COALESCE((u->>'cache_write_tokens')::bigint, 0)), 0)::bigint AS tokens,
+       count(*) FILTER (WHERE u->>'kind' = 'not_metered')::int AS not_metered
+FROM audit_events e
+CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.detail->'usage') = 'array' THEN e.detail->'usage' ELSE '[]' END) u
+WHERE e.project_id = $1 AND e.action IN ('agent.complete', 'agent.release') AND e.created_at >= sqlc.arg(since)::timestamptz
+GROUP BY 1 ORDER BY 1;
+
 -- name: DropOldAuditPartitions :many
 SELECT audit_drop_partitions(sqlc.arg(keep_months)::int)::text AS dropped;

@@ -92,6 +92,29 @@ func (s *Server) getFlow(w http.ResponseWriter, r *http.Request) {
 			missed++
 		}
 	}
+	used, err := s.Q.FlowUsage(ctx, store.FlowUsageParams{ProjectID: pid, Since: since})
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	type usageDay struct { // days with agent runs only
+		Day         string  `json:"day"`
+		CostUSD     float64 `json:"cost_usd"`
+		CostEntries int32   `json:"cost_entries"` // 0: no $ known, show none
+		Tokens      int64   `json:"tokens"`
+		NotMetered  int32   `json:"not_metered"`
+	}
+	usage := struct {
+		Total  usageDay   `json:"total"`
+		PerDay []usageDay `json:"per_day"`
+	}{PerDay: []usageDay{}}
+	for _, u := range used {
+		d := usageDay{u.Day.Time.Format(time.DateOnly), u.CostUsd, u.CostEntries, u.Tokens, u.NotMetered}
+		usage.PerDay = append(usage.PerDay, d)
+		usage.Total.CostUSD += d.CostUSD
+		usage.Total.CostEntries += d.CostEntries
+		usage.Total.Tokens += d.Tokens
+		usage.Total.NotMetered += d.NotMetered
+	}
 	stage := func(xs []float64, n int) map[string]any {
 		return map[string]any{"count": len(xs), "median_secs": median(xs), "handed_back": n}
 	}
@@ -104,6 +127,7 @@ func (s *Server) getFlow(w http.ResponseWriter, r *http.Request) {
 		"review":      map[string]any{"count": len(reviews), "median_secs": median(reviews)},
 		"feedback":    map[string]any{"tasks": len(fb), "rounds": rounds},
 		"predictions": map[string]any{"checked": len(preds), "missed": missed},
+		"usage":       usage,
 	})
 }
 
