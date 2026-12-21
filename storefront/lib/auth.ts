@@ -1,4 +1,5 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
 
 // Server-only helpers. The storefront calls services on the Docker network,
 // forwarding the browser's session cookie to the gateway.
@@ -75,9 +76,23 @@ export async function getInstallations(): Promise<Installation[] | null> {
   return res.json();
 }
 
+// Repo writes need a recent login (auth.md ADR-005): sign in again, then come
+// back to the page the action was called from. That is the Referer (same
+// origin, so it has the full path); the gateway checks `next` again.
+async function reauth(): Promise<never> {
+  let next = "/factory";
+  try {
+    const page = new URL((await headers()).get("referer") ?? "");
+    next = page.pathname + page.search;
+  } catch {} // no Referer
+  redirect(`/api/auth/github?next=${encodeURIComponent(next)}`);
+}
+
 // Calls the factory service directly (not via Traefik), so it does what
 // Traefik's forwardAuth would: verify the session at the gateway, then pass
-// the verified user id. Returns { status, data }; throws on 5xx.
+// the verified user id and login age. Returns { status, data }; throws on 5xx.
+// When the factory wants a fresher login it redirects, which also throws: a
+// caller that catches must unstable_rethrow() first.
 // T is the caller's expected JSON shape; non-JSON bodies come back as text.
 // ponytail: T is trusted, not validated; parse with zod where a wrong shape would hurt.
 export async function factory<T = unknown>(
@@ -89,11 +104,17 @@ export async function factory<T = unknown>(
   if (!uid) return { status: 401, data: null };
   const f = await fetch(`${process.env.FACTORY_URL}${path}`, {
     method,
-    headers: { "x-user-id": uid, ...(body ? { "content-type": "application/json" } : {}) },
+    headers: {
+      "x-user-id": uid,
+      "x-login-age": res.headers.get("x-login-age") ?? "",
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
   });
   if (f.status >= 500) throw new Error(`${method} ${path}: ${f.status}`);
   const json = f.headers.get("content-type")?.includes("application/json");
-  return { status: f.status, data: json ? await f.json() : ((await f.text()).trim() as T) };
+  const data = json ? await f.json() : (await f.text()).trim();
+  if (f.status === 403 && data === "reauth_required") return reauth();
+  return { status: f.status, data: data as T };
 }

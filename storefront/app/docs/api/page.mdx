@@ -11,6 +11,7 @@ export const metadata = { title: "HTTP API" };
 - **JSON.** Request bodies are JSON; unknown fields are rejected with **400**.
 - **Writes** from a browser must be same-origin.
 - **Not yours = 404.** Anything in a project you're not a member of returns 404, never 403.
+- **Fresh sign-in.** Allocating a repo, `issues_sync`, `resync` and creating an issue return **403** `reauth_required` when you signed in more than 8 hours ago (`REAUTH_MAX_AGE`). Sign in again and retry.
 - **Task ids.** `{tid}` is the task's UUID. `GET /projects/{id}/tasks/{tid}` also accepts a key, `OSF-42` or `42`.
 - **Errors** are plain-text messages with the status code: 400 invalid, 401 not signed in, 404 not found, 409 conflict, 410 claim gone, 422 unprocessable, 429 rate-limited, 502/503 upstream unavailable.
 
@@ -28,7 +29,7 @@ export const metadata = { title: "HTTP API" };
 | GET | `/github/install` | session | Redirect to install the App |
 | GET | `/github/setup` | — | Post-install redirect; re-syncs via sign-in |
 | POST | `/github/webhook` | HMAC | GitHub webhooks |
-| GET | `/auth/verify` | session | Traefik forwardAuth: 204 + `X-User-Id`, or 401 |
+| GET | `/auth/verify` | session | Traefik forwardAuth: 204 + `X-User-Id` and `X-Login-Age` (seconds), or 401 |
 | GET | `/healthz` | — | Database ping |
 
 Internal port only (not routed by Traefik): `POST /internal/installations/{id}/token` with the shared secret, returning `{token, expires_at}`.

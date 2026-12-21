@@ -40,8 +40,8 @@ sequenceDiagram
     B->>T: GET /api/factory/me (sid cookie)
     T->>G: GET /auth/verify (copied headers incl. cookie)
     alt valid session
-        G-->>T: 204 X-User-Id (+ Set-Cookie sid if TTL refreshed)
-        T->>F: GET /me, X-User-Id overwritten from gateway
+        G-->>T: 204 X-User-Id, X-Login-Age (+ Set-Cookie sid if TTL refreshed)
+        T->>F: GET /me, both headers overwritten from gateway
         F-->>B: 200 {"user_id": ...}
     else
         G-->>B: 401
@@ -59,10 +59,13 @@ sequenceDiagram
 | GET | `/projects/{id}` | session | `{project, repos:[{repo_id, full_name, private, installation_id}]}` |
 | PATCH | `/projects/{id}` | session | `{"name"}` rename. |
 | DELETE | `/projects/{id}` | session | 204. |
-| PUT | `/projects/{id}/repos/{github_repo_id}` | session | Allocate, idempotent. 204; 404 if project not yours or repo not granted to you. |
+| PUT | `/projects/{id}/repos/{github_repo_id}` | fresh login | Allocate, idempotent. 204; 404 if project not yours or repo not granted to you. |
 | DELETE | `/projects/{id}/repos/{github_repo_id}` | session | Unallocate. 204 / 404. |
 
-Gateway adds `GET /auth/verify`: 204 + `X-User-Id`, or 401.
+*Fresh login*: a session whose login is at most `REAUTH_MAX_AGE` old (default 8h), else 403 `reauth_required`.
+Also on the issue sync routes (github-issues.md): `PATCH /projects/{id}/repos/{repo_id}`, `POST …/resync`, `POST /projects/{id}/tasks/{tid}/issue`.
+
+Gateway adds `GET /auth/verify`: 204 + `X-User-Id` and `X-Login-Age` (seconds since login), or 401.
 Another user's project is always 404, never 403.
 
 ## Data model
@@ -110,16 +113,17 @@ CREATE TABLE project_repos (
 
 ## Security
 
-- Factory has no published port; reachable only via Traefik, so `X-User-Id` always comes from the gateway (forwardAuth's `authResponseHeaders` replaces any client-sent value — verified with a spoofed header).
+- Factory has no published port; reachable only via Traefik, so `X-User-Id` always comes from the gateway (forwardAuth's `authResponseHeaders` replaces any client-sent value — verified with a spoofed header). `X-Login-Age` is in the same list, so it can't be spoofed either.
+- User-initiated repo writes need a fresh login (auth.md ADR-005): `freshLogin` in `internal/api/reauth.go` wraps the routes marked above. A missing or malformed age is rejected. Enforced here, not in the gateway: forwardAuth hides the method, and the internal token endpoint has no user. Background sync and the agent port don't pass through it.
 - forwardAuth calls `/auth/verify` with GET regardless of the original method, so the gateway's cross-origin check never sees writes. Factory wraps its mux in `http.NewCrossOriginProtection` itself.
 - Allocating a repo: the client sends only a repo id; installation is derived server-side, and the insert happens only if `user_installations` has (user, installation) and the repo is in that installation's repo list.
-- Storefront server code calls `http://factory:8080` directly, so it must first verify the session at the gateway (`/auth/verify`) and pass that `X-User-Id` — never a user id from the browser (`storefront/lib/auth.ts` `factory()`).
+- Storefront server code calls `http://factory:8080` directly, so it must first verify the session at the gateway (`/auth/verify`) and pass that `X-User-Id` and `X-Login-Age` — never values from the browser (`storefront/lib/auth.ts` `factory()`).
 
 ## Decisions
 
 ### ADR-F01: Separate factory service, auth via Traefik forwardAuth
 - **Context**: Project management is a new domain; must reuse gateway sessions. ADR-001 already named forwardAuth as the path once a second service exists.
-- **Decision**: New Go service `factory`. Traefik router `/api/factory` with middlewares `factory-auth` (forwardAuth → `auth-gateway:8080/auth/verify`, `authResponseHeaders=X-User-Id`, `addAuthCookiesToResponse=sid`) and `factory-strip`.
+- **Decision**: New Go service `factory`. Traefik router `/api/factory` with middlewares `factory-auth` (forwardAuth → `auth-gateway:8080/auth/verify`, `authResponseHeaders=X-User-Id,X-Login-Age`, `addAuthCookiesToResponse=sid`) and `factory-strip`.
 - **Alternatives**: *Module inside auth-gateway* — simplest (no hop, one deploy), but mixes session/identity with product domain; user asked for separate service. *Factory reads Redis sessions itself* — no extra hop, but duplicates session code and couples to the key format (`sha256` hashing, TTL refresh). *JWT* — rejected in ADR-001.
 - **Consequences**: + one session owner, factory has no auth code beyond reading a header. − one extra internal HTTP hop + Redis GET per factory request; gateway down ⇒ factory 401/5xx.
 

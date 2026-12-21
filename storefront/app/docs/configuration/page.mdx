@@ -58,6 +58,7 @@ Create them with `umask 077`.
 | `TRIAGE_KEY_FILE` | | Master key sealing projects' TypeSafe keys. Unset = triage unavailable |
 | `TYPESAFE_API_URL` | `https://api.typesafe.ai` | TypeSafe base URL |
 | `AUDIT_RETENTION_MONTHS` | `13` | Drop audit partitions older than this. `0` keeps everything |
+| `REAUTH_MAX_AGE` | `8h` | Oldest sign-in allowed to add a repo, switch or rerun issue sync, or create an issue. Older ones must sign in again. Go duration; set it in `.env` |
 | `S3_ENDPOINT` | | S3-compatible storage, e.g. `http://rustfs:9000`. Unset = project files unavailable |
 | `S3_ACCESS_KEY`, `S3_SECRET_KEY` | | Its credentials |
 | `S3_BUCKET` | `oido-files` | Bucket for project files; created at startup if missing |

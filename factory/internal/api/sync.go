@@ -16,9 +16,9 @@ import (
 )
 
 func (s *Server) syncRoutes(mux *http.ServeMux) {
-	mux.Handle("PATCH /projects/{id}/repos/{repo_id}", requireUser(s.setIssuesSync))
-	mux.Handle("POST /projects/{id}/repos/{repo_id}/resync", requireUser(s.resync))
-	mux.Handle("POST /projects/{id}/tasks/{tid}/issue", requireUser(s.createIssue))
+	mux.Handle("PATCH /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.setIssuesSync)))
+	mux.Handle("POST /projects/{id}/repos/{repo_id}/resync", requireUser(s.freshLogin(s.resync)))
+	mux.Handle("POST /projects/{id}/tasks/{tid}/issue", requireUser(s.freshLogin(s.createIssue)))
 }
 
 type linkJSON struct {

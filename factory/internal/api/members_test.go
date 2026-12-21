@@ -48,6 +48,7 @@ func TestMembersFlow(t *testing.T) {
 	do := func(user, method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("X-User-Id", user)
+		req.Header.Set("X-Login-Age", "0")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
