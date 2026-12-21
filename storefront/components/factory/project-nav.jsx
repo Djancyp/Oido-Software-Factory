@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpenIcon, ChevronLeftIcon, FolderIcon, KanbanIcon, LayoutDashboardIcon, SettingsIcon } from "lucide-react";
+import { ChevronLeftIcon, FolderIcon, KanbanIcon, LayoutDashboardIcon, SettingsIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -15,7 +15,6 @@ const PROJECT_PAGES = [
   { path: "", label: "Overview", icon: LayoutDashboardIcon },
   { path: "/board", label: "Project Board", icon: KanbanIcon },
   { path: "/files", label: "Project Files", icon: FolderIcon },
-  { path: "/docs", label: "Project Documentation", icon: BookOpenIcon },
   { path: "/settings", label: "Project Settings", icon: SettingsIcon },
 ];
 
