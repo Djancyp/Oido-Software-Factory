@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { describe, duration, merge, quiet, quote } from "./model.js";
+import { describe, duration, merge, quiet, quote } from "./model.ts";
 
 test("describe", () => {
   assert.equal(describe({ action: "task.move", task_key: "OE-1", detail: { from: "To do", to: "Ready" } }), "moved OE-1 from To do to Ready");
