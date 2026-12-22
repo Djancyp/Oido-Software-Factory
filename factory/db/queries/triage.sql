@@ -124,7 +124,9 @@ WHERE project_id = $1 AND triage_hint IS NOT NULL
 ORDER BY name;
 
 -- Duplicate candidates: older open tasks sharing words with the title,
--- best text match first. ponytail: no FTS index, a scan of ≤5 000 rows
+-- best text match first. Linked tasks (a dependency either way, parent or
+-- subtask) are related work, not duplicates: a refine split's parts block
+-- their parent and share its words. ponytail: no FTS index, a scan of ≤5 000 rows
 -- (ADR-B06 cap); add a GIN index on the expression if boards outgrow it.
 -- name: DuplicateCandidates :many
 WITH q AS (
@@ -138,6 +140,11 @@ WHERE t.project_id = sqlc.arg(project_id) AND t.number < sqlc.arg(number)
   AND t.archived_at IS NULL AND s.category <> 'done'
   AND q.query IS NOT NULL
   AND to_tsvector('english', t.title || ' ' || t.description) @@ q.query
+  AND t.id IS DISTINCT FROM (SELECT x.parent_id FROM tasks x WHERE x.id = sqlc.arg(task_id))
+  AND t.parent_id IS DISTINCT FROM sqlc.arg(task_id)
+  AND NOT EXISTS (SELECT 1 FROM task_dependencies d
+                  WHERE (d.task_id = sqlc.arg(task_id) AND d.blocker_id = t.id)
+                     OR (d.blocker_id = sqlc.arg(task_id) AND d.task_id = t.id))
 ORDER BY ts_rank(to_tsvector('english', t.title || ' ' || t.description), q.query) DESC, t.number DESC
 LIMIT 10;
 

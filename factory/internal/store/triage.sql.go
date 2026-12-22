@@ -100,6 +100,11 @@ WHERE t.project_id = $1 AND t.number < $2
   AND t.archived_at IS NULL AND s.category <> 'done'
   AND q.query IS NOT NULL
   AND to_tsvector('english', t.title || ' ' || t.description) @@ q.query
+  AND t.id IS DISTINCT FROM (SELECT x.parent_id FROM tasks x WHERE x.id = $4)
+  AND t.parent_id IS DISTINCT FROM $4
+  AND NOT EXISTS (SELECT 1 FROM task_dependencies d
+                  WHERE (d.task_id = $4 AND d.blocker_id = t.id)
+                     OR (d.blocker_id = $4 AND d.task_id = t.id))
 ORDER BY ts_rank(to_tsvector('english', t.title || ' ' || t.description), q.query) DESC, t.number DESC
 LIMIT 10
 `
@@ -108,6 +113,7 @@ type DuplicateCandidatesParams struct {
 	ProjectID pgtype.UUID `json:"project_id"`
 	Number    int32       `json:"number"`
 	Title     string      `json:"title"`
+	TaskID    pgtype.UUID `json:"task_id"`
 }
 
 type DuplicateCandidatesRow struct {
@@ -118,10 +124,17 @@ type DuplicateCandidatesRow struct {
 }
 
 // Duplicate candidates: older open tasks sharing words with the title,
-// best text match first. ponytail: no FTS index, a scan of ≤5 000 rows
+// best text match first. Linked tasks (a dependency either way, parent or
+// subtask) are related work, not duplicates: a refine split's parts block
+// their parent and share its words. ponytail: no FTS index, a scan of ≤5 000 rows
 // (ADR-B06 cap); add a GIN index on the expression if boards outgrow it.
 func (q *Queries) DuplicateCandidates(ctx context.Context, arg DuplicateCandidatesParams) ([]DuplicateCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, duplicateCandidates, arg.ProjectID, arg.Number, arg.Title)
+	rows, err := q.db.Query(ctx, duplicateCandidates,
+		arg.ProjectID,
+		arg.Number,
+		arg.Title,
+		arg.TaskID,
+	)
 	if err != nil {
 		return nil, err
 	}

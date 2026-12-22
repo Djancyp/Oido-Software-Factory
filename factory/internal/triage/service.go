@@ -178,7 +178,7 @@ func (s *Service) input(ctx context.Context, t store.TriageTaskRow) (Input, erro
 	for _, o := range tags {
 		in.Tags = append(in.Tags, Option{ID: o.ID.String(), Name: o.Name, Hint: o.Hint})
 	}
-	dups, err := s.Q.DuplicateCandidates(ctx, store.DuplicateCandidatesParams{ProjectID: t.ProjectID, Number: t.Number, Title: t.Title})
+	dups, err := s.Q.DuplicateCandidates(ctx, store.DuplicateCandidatesParams{ProjectID: t.ProjectID, Number: t.Number, Title: t.Title, TaskID: t.ID})
 	if err != nil {
 		return in, err
 	}
