@@ -278,6 +278,9 @@ CREATE TABLE task_tags (
   browser (`useLiveBoard`) debounces 300 ms and `router.refresh()`es through the normal owner-checked
   read. It also refreshes on stream reconnect and tab focus, covering notifications lost while
   LISTEN reconnects. The stream goes straight to factory via Traefik (cookie forwardAuth).
+  An agent heartbeat only moves `task_claims.lease_until`; that update doesn't notify (migration
+  000034), else one running agent would refresh every open board on each heartbeat. Claim,
+  release, note and any other claim change still do.
   Since ADR-B08 the refresh brings only each column's first page. It doesn't replace the columns:
   the board keeps the pages it loaded further down and re-merges the fresh first page with them
   (`mergeLoaded` in `components/factory/board/model.ts`, pure and idempotent, so an SSE burst plus
