@@ -214,3 +214,53 @@ test("unpredicted: files outside the refiner's touches", () => {
   const r = unpredicted(["src/", "cart.js"], ev(["src/a.js", "cart.js", "srcx/b.js", "README.md"]));
   assert.deepEqual(r?.extra, ["srcx/b.js", "README.md"]);
 });
+
+// ---- paged columns
+
+import { applyTaskPage, mergeTaskPages, pageStateOf, remainingCount, statusTotals } from "./model.ts";
+
+const row = (id: string, position: string, updated_at: string, title = id) => ({ id, position, updated_at, title }) as unknown as Task;
+
+test("mergeTaskPages: dedupes by id, freshest wins, position order", () => {
+  const current = [row("a", "a1", "2026-01-01T00:00:00Z"), row("b", "a3", "2026-01-02T00:00:00Z", "old b"), row("c", "a5", "2026-01-05T00:00:00Z", "new c")];
+  const incoming = [
+    row("b", "a3", "2026-01-03T00:00:00Z", "new b"), // newer: wins
+    row("c", "a5", "2026-01-04T00:00:00Z", "old c"), // older: loses
+    row("d", "a2", "2026-01-01T00:00:00Z"),
+    row("e", "B9", "2026-01-01T00:00:00Z"), // bytewise: "B" < "a"
+  ];
+  const m = mergeTaskPages(current, incoming);
+  assert.deepEqual(m.map((t) => t.id), ["e", "a", "d", "b", "c"]);
+  assert.equal(m.find((t) => t.id === "b")!.title, "new b");
+  assert.equal(m.find((t) => t.id === "c")!.title, "new c");
+  assert.deepEqual(mergeTaskPages([], []), []);
+});
+
+test("mergeTaskPages: compares instants, not strings; incoming wins a tie", () => {
+  // Same instant written two ways, and an offset that string compare gets wrong.
+  const tie = mergeTaskPages([row("a", "a1", "2026-01-01T00:00:00Z", "cur")], [row("a", "a1", "2026-01-01T00:00:00.000+00:00", "inc")]);
+  assert.equal(tie[0].title, "inc");
+  // 10:00+05:00 is 05:00Z, earlier than 06:00Z, though it sorts later as a string.
+  const tz = mergeTaskPages([row("a", "a1", "2026-01-01T06:00:00Z", "cur")], [row("a", "a1", "2026-01-01T10:00:00+05:00", "inc")]);
+  assert.equal(tz[0].title, "cur");
+});
+
+test("pageStateOf defaults for missing statuses; applyTaskPage stores the new cursor", () => {
+  const b = { task_pages: { todo: { next_cursor: "YTE=", has_more: true } } } as unknown as Board;
+  assert.deepEqual(pageStateOf(b, "todo"), { next_cursor: "YTE=", has_more: true });
+  assert.deepEqual(pageStateOf(b, "done"), { next_cursor: null, has_more: false });
+  assert.deepEqual(pageStateOf(board, "todo"), { next_cursor: null, has_more: false }); // older server: no task_pages
+  const s = pageStateOf(b, "todo");
+  assert.deepEqual(applyTaskPage(s, { next_cursor: "YTI=", has_more: true }), { next_cursor: "YTI=", has_more: true });
+  assert.deepEqual(applyTaskPage(s, { next_cursor: null, has_more: false }), { next_cursor: null, has_more: false });
+  assert.deepEqual(s, { next_cursor: "YTE=", has_more: true }); // pure
+});
+
+test("statusTotals and remainingCount", () => {
+  const b = { task_counts: { todo: { total: 30 }, done: { total: 0 } } } as unknown as Board;
+  assert.deepEqual(statusTotals(b), { todo: 30, done: 0 });
+  assert.deepEqual(statusTotals(board), {});
+  assert.equal(remainingCount(30, 25), 5);
+  assert.equal(remainingCount(25, 25), 0);
+  assert.equal(remainingCount(20, 25), 0); // clamped: loaded can run ahead of a stale count
+});

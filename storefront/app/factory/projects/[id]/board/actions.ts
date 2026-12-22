@@ -3,6 +3,7 @@
 import { refresh } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
 
+import type { TaskPage } from "@/components/factory/board/model";
 import { factory } from "@/lib/auth";
 
 // Board mutations, called from the client inside transitions (useOptimistic).
@@ -40,6 +41,33 @@ async function call(path: string, method: string, body?: unknown): Promise<Resul
 
 const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) + "." : s);
 const p = (projectId: Id) => `/projects/${seg(projectId)}`;
+
+// ---- paging (board.md ADR-B08). A read: no call(), no refresh().
+
+export async function loadTaskPage(
+  projectId: Id,
+  statusId: Id,
+  cursor: string | null,
+  opts: { limit?: number; archived?: boolean } = {},
+): Promise<TaskPage | { error: string }> {
+  const q = [`status_id=${seg(statusId)}`];
+  if (cursor) q.push(`cursor=${seg(cursor)}`);
+  if (opts.limit != null) q.push(`limit=${seg(Math.trunc(Number(opts.limit)))}`);
+  if (opts.archived) q.push(`archived=${seg(1)}`);
+  let res;
+  try {
+    res = await factory<TaskPage | string>(`${p(projectId)}/tasks?${q.join("&")}`);
+  } catch (e) {
+    unstable_rethrow(e); // factory() may redirect to login
+    return { error: "The server had a problem. Try again." };
+  }
+  if (res.status === 401) redirect("/");
+  const data = res.data;
+  if (res.status !== 200 || !data || typeof data === "string") {
+    return { error: typeof data === "string" && data ? cap(data) : "Couldn't load more tasks." };
+  }
+  return { tasks: data.tasks ?? [], next_cursor: data.next_cursor ?? null, has_more: Boolean(data.has_more) };
+}
 
 export async function createTask(projectId: Id, statusId: Id, title: string, parentId?: Id | null) {
   const body: Record<string, unknown> = { status_id: String(statusId), title: String(title) };
