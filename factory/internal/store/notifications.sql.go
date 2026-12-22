@@ -17,10 +17,6 @@ SELECT count(*)::bigint AS count
 FROM notifications n
 WHERE n.recipient_id = $1
   AND n.read_at IS NULL
-  AND EXISTS (
-      SELECT 1 FROM project_members pm
-      WHERE pm.project_id = n.project_id AND pm.user_id = n.recipient_id
-  )
   AND ($2::uuid IS NULL OR n.project_id = $2)
   AND ($3::uuid IS NULL OR n.task_id = $3)
 `
@@ -78,10 +74,6 @@ const listNotifications = `-- name: ListNotifications :many
 SELECT n.id, n.recipient_id, n.project_id, n.task_id, n.kind, n.payload, n.read_at, n.created_at
 FROM notifications n
 WHERE n.recipient_id = $1
-  AND EXISTS (
-      SELECT 1 FROM project_members pm
-      WHERE pm.project_id = n.project_id AND pm.user_id = n.recipient_id
-  )
   AND ($2::uuid IS NULL OR n.project_id = $2)
   AND ($3::uuid IS NULL OR n.task_id = $3)
   AND (NOT $4::bool OR n.read_at IS NULL)
@@ -140,10 +132,6 @@ UPDATE notifications n
 SET read_at = COALESCE(n.read_at, now())
 WHERE n.id = $1
   AND n.recipient_id = $2
-  AND EXISTS (
-      SELECT 1 FROM project_members pm
-      WHERE pm.project_id = n.project_id AND pm.user_id = n.recipient_id
-  )
   AND ($3::uuid IS NULL OR n.project_id = $3)
   AND ($4::uuid IS NULL OR n.task_id = $4)
 RETURNING n.id
@@ -173,10 +161,6 @@ UPDATE notifications n
 SET read_at = COALESCE(n.read_at, now())
 WHERE n.recipient_id = $1
   AND n.read_at IS NULL
-  AND EXISTS (
-      SELECT 1 FROM project_members pm
-      WHERE pm.project_id = n.project_id AND pm.user_id = n.recipient_id
-  )
   AND ($2::uuid IS NULL OR n.project_id = $2)
   AND ($3::uuid IS NULL OR n.task_id = $3)
 `
