@@ -60,7 +60,7 @@ func TestQuality(t *testing.T) {
 	ev := func(key string, payload map[string]any) {
 		t.Helper()
 		payload["repository"] = map[string]any{"id": repoID}
-		if err := s.HandleEvent(ctx, key, mustJSON(payload)); err != nil {
+		if err := s.HandleEvent(ctx, key, mustJSON(payload), ""); err != nil {
 			t.Fatalf("%s: %v", key, err)
 		}
 	}
@@ -263,5 +263,144 @@ func TestClassify(t *testing.T) {
 		if got := classify(c.name, c.app); got != c.want {
 			t.Errorf("classify(%q, %q) = %q, want %q", c.name, c.app, got, c.want)
 		}
+	}
+}
+
+// A replayed delivery (GitHub redelivery, the retry queue) must not feed a
+// task twice: DATABASE_URL=... go test ./internal/syncer -run TestFeedbackDedup
+func TestFeedbackDedup(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	one := func(dst any, sql string, args ...any) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, sql, args...).Scan(dst); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	n := time.Now().UnixNano()
+	inst, repoID := n, n+1
+	var user string
+	one(&user, "INSERT INTO users (name) VALUES ('t') RETURNING id::text")
+	defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", user)
+	defer pool.Exec(ctx, "DELETE FROM github_installations WHERE id = $1", inst)
+	defer pool.Exec(ctx, "DELETE FROM pr_checks WHERE github_repo_id = $1", repoID)
+	exec("INSERT INTO github_installations (id, account_login, account_type) VALUES ($1, 'acme', 'User')", inst)
+	exec("INSERT INTO installation_repos (installation_id, repo_id, full_name, private) VALUES ($1, $2, 'acme/app', false)", inst, repoID)
+	p, err := store.New(pool).CreateProject(ctx, store.CreateProjectParams{OwnerID: mustUUID(user), Name: "D", Key: "DD"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec("INSERT INTO project_repos (project_id, installation_id, github_repo_id) VALUES ($1, $2, $3)", p.ID, inst, repoID)
+	exec("INSERT INTO board_statuses (project_id, name, color, category, position, agent_role) VALUES ($1, 'Ready', '#87909e', 'todo', 'a1V', 'code')", p.ID)
+	var task string
+	one(&task, `INSERT INTO tasks (project_id, number, status_id, position, title, priority, actionable)
+		SELECT $1, 1, id, 'a1', 'Fix login', 'high', true FROM board_statuses WHERE project_id = $1 AND name = 'Review' RETURNING id::text`, p.ID)
+	exec("UPDATE projects SET next_task_number = 2 WHERE id = $1", p.ID)
+	defer pool.Exec(ctx, "DELETE FROM processed_deliveries WHERE task_id = $1", task)
+	s := New(pool, nil)
+	ev := func(key, delivery string, payload map[string]any) error {
+		payload["repository"] = map[string]any{"id": repoID}
+		return s.HandleEvent(ctx, key, mustJSON(payload), delivery)
+	}
+	count := func(sql string) (k int) {
+		t.Helper()
+		one(&k, sql, task)
+		return
+	}
+	feedbacks := func() int {
+		return count("SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback'")
+	}
+	notes := func() int {
+		return count("SELECT count(*) FROM notifications WHERE task_id = $1 AND kind = 'pr.feedback'")
+	}
+	marks := func() int { return count("SELECT count(*) FROM processed_deliveries WHERE task_id = $1") }
+	column := func() (c string) {
+		one(&c, "SELECT s.name FROM tasks t JOIN board_statuses s ON s.id = t.status_id WHERE t.id = $1", task)
+		return
+	}
+	toReview := func() {
+		exec("UPDATE tasks SET status_id = (SELECT id FROM board_statuses WHERE project_id = $1 AND name = 'Review') WHERE id = $2", p.ID, task)
+	}
+	t0 := time.Now()
+	if err := ev("pull_request.opened", "", map[string]any{"pull_request": map[string]any{"number": 7, "title": "DD-1 fix login", "html_url": "https://github.com/acme/app/pull/7", "state": "open", "updated_at": t0, "head": map[string]any{"ref": "dd-1-fix"}}}); err != nil {
+		t.Fatal(err)
+	}
+	run := map[string]any{"check_run": map[string]any{"name": "build", "head_sha": "abcdef1234", "status": "completed", "conclusion": "failure",
+		"completed_at": t0.Add(time.Minute), "app": map[string]any{"slug": "github-actions", "name": "GitHub Actions"}, "pull_requests": []any{map[string]any{"number": 7}}}}
+
+	// the same check failure delivered twice: one feedback, one notification fan-out, one move
+	for range 2 {
+		if err := ev("check_run.completed", "d1", run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := notes()
+	if feedbacks() != 1 || column() != "Ready" || marks() != 1 {
+		t.Fatalf("replayed check_run: %d feedbacks, column %q, %d marks", feedbacks(), column(), marks())
+	}
+	// a different delivery id is a different event: today's rules decide (the id is the key, not the payload)
+	toReview()
+	if err := ev("check_run.completed", "d2", run); err != nil {
+		t.Fatal(err)
+	}
+	if feedbacks() != 2 || notes() < first || marks() != 2 {
+		t.Fatalf("second delivery id: %d feedbacks, %d marks", feedbacks(), marks())
+	}
+
+	// a change request delivered twice
+	toReview()
+	review := map[string]any{"pull_request": map[string]any{"number": 7}, "review": map[string]any{
+		"state": "changes_requested", "body": "Add a test", "html_url": "https://github.com/acme/app/pull/7#r1", "user": map[string]any{"login": "ana"}}}
+	for range 2 {
+		if err := ev("pull_request_review.submitted", "d3", review); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if feedbacks() != 3 || column() != "Ready" {
+		t.Fatalf("replayed review: %d feedbacks, column %q", feedbacks(), column())
+	}
+
+	// a failing transaction leaves no mark, and the retry applies the feedback
+	toReview()
+	exec(`CREATE OR REPLACE FUNCTION osf79_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced'; END $$`)
+	exec("CREATE TRIGGER osf79_fail BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.action = 'pr.feedback') EXECUTE FUNCTION osf79_fail()")
+	failed := ev("pull_request_review.submitted", "d4", review)
+	exec("DROP TRIGGER osf79_fail ON audit_events")
+	exec("DROP FUNCTION osf79_fail()")
+	if failed == nil || marks() != 3 || feedbacks() != 3 {
+		t.Fatalf("forced failure: err %v, %d marks, %d feedbacks", failed, marks(), feedbacks())
+	}
+	if err := ev("pull_request_review.submitted", "d4", review); err != nil || feedbacks() != 4 || marks() != 4 {
+		t.Fatalf("retry: err %v, %d feedbacks, %d marks", err, feedbacks(), marks())
+	}
+
+	// no delivery id (tests, an old gateway): works as before, writes no mark
+	toReview()
+	if err := ev("pull_request_review.submitted", "", review); err != nil || feedbacks() != 5 || marks() != 4 {
+		t.Fatalf("empty id: err %v, %d feedbacks, %d marks", err, feedbacks(), marks())
+	}
+
+	// pruning: older than 7 days goes, newer stays
+	exec("UPDATE processed_deliveries SET processed_at = now() - interval '8 days' WHERE task_id = $1 AND delivery_id IN ('d1', 'd2')", task)
+	exec("UPDATE processed_deliveries SET processed_at = now() - interval '6 days' WHERE task_id = $1 AND delivery_id = 'd3'", task)
+	if _, err := s.Q.PruneDeliveries(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if marks() != 2 {
+		t.Fatalf("after prune: %d marks, want d3 and d4", marks())
 	}
 }

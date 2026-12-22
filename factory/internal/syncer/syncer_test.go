@@ -357,7 +357,7 @@ func TestSync(t *testing.T) {
 
 	// 7. label renamed on GitHub → reconcile requested
 	exec("UPDATE project_repos SET issues_synced_at = now() WHERE github_repo_id = $1", repoID)
-	if err := s.HandleEvent(ctx, "label.edited", []byte(fmt.Sprintf(`{"repository":{"id":%d},"label":{"name":"x"}}`, repoID))); err != nil {
+	if err := s.HandleEvent(ctx, "label.edited", []byte(fmt.Sprintf(`{"repository":{"id":%d},"label":{"name":"x"}}`, repoID)), ""); err != nil {
 		t.Fatal(err)
 	}
 	one(&synced, "SELECT issues_synced_at IS NOT NULL FROM project_repos WHERE github_repo_id = $1", repoID)
@@ -367,14 +367,14 @@ func TestSync(t *testing.T) {
 
 	// 8. issue deleted on GitHub → task deleted; transferred → link removed, task kept
 	_, tCreated := task(created.Number)
-	if err := s.HandleEvent(ctx, "issues.transferred", mustJSON(map[string]any{"issue": created, "repository": map[string]any{"id": repoID}})); err != nil {
+	if err := s.HandleEvent(ctx, "issues.transferred", mustJSON(map[string]any{"issue": created, "repository": map[string]any{"id": repoID}}), ""); err != nil {
 		t.Fatal(err)
 	}
 	one(&count, "SELECT count(*) FROM tasks WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM task_github WHERE task_id = $1)", tCreated)
 	if count != 1 {
 		t.Fatal("transferred: task should stay, unlinked")
 	}
-	if err := s.HandleEvent(ctx, "issues.deleted", mustJSON(map[string]any{"issue": gh.issues[1], "repository": map[string]any{"id": repoID}})); err != nil {
+	if err := s.HandleEvent(ctx, "issues.deleted", mustJSON(map[string]any{"issue": gh.issues[1], "repository": map[string]any{"id": repoID}}), ""); err != nil {
 		t.Fatal(err)
 	}
 	one(&count, "SELECT count(*) FROM tasks WHERE id = $1", t1)

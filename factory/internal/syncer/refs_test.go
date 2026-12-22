@@ -56,7 +56,7 @@ func TestRefs(t *testing.T) {
 	ev := func(key string, payload map[string]any) {
 		t.Helper()
 		payload["repository"] = map[string]any{"id": repoID}
-		if err := s.HandleEvent(ctx, key, mustJSON(payload)); err != nil {
+		if err := s.HandleEvent(ctx, key, mustJSON(payload), ""); err != nil {
 			t.Fatalf("%s: %v", key, err)
 		}
 	}
@@ -204,7 +204,7 @@ func TestReconcilePRs(t *testing.T) {
 	taskNum := map[int]int{}
 	for i := 1; i <= 4; i++ {
 		payload := map[string]any{"issue": gh.set(i, func(is *github.Issue) { is.Title = fmt.Sprintf("T%d", i) }), "repository": map[string]any{"id": repoID}}
-		if err := s.HandleEvent(ctx, "issues.opened", mustJSON(payload)); err != nil {
+		if err := s.HandleEvent(ctx, "issues.opened", mustJSON(payload), ""); err != nil {
 			t.Fatal(err)
 		}
 		var id string

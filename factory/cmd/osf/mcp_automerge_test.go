@@ -209,7 +209,7 @@ func TestMCPAutoMerge(t *testing.T) {
 		t.Helper()
 		payload["repository"] = map[string]any{"id": repoID}
 		b, _ := json.Marshal(payload)
-		if err := s.HandleEvent(ctx, key, b); err != nil { // never fails on a merge outcome
+		if err := s.HandleEvent(ctx, key, b, ""); err != nil { // never fails on a merge outcome
 			t.Fatalf("%s: %v", key, err)
 		}
 	}

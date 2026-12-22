@@ -64,21 +64,21 @@ type check struct {
 	prs                                  []github.CheckPR
 }
 
-func (s *Syncer) ApplyCheckSuite(ctx context.Context, repoID int64, cs github.CheckSuite) error {
-	return s.applyCheck(ctx, repoID, check{app: cs.App.Slug, appName: cs.App.Name, sha: cs.HeadSHA, status: cs.Status,
+func (s *Syncer) ApplyCheckSuite(ctx context.Context, repoID int64, cs github.CheckSuite, delivery string) error {
+	return s.applyCheck(ctx, repoID, delivery, check{app: cs.App.Slug, appName: cs.App.Name, sha: cs.HeadSHA, status: cs.Status,
 		conclusion: cs.Conclusion, at: cs.UpdatedAt, prs: cs.PullRequests})
 }
 
-func (s *Syncer) ApplyCheckRun(ctx context.Context, repoID int64, cr github.CheckRun) error {
+func (s *Syncer) ApplyCheckRun(ctx context.Context, repoID int64, cr github.CheckRun, delivery string) error {
 	at := cr.StartedAt
 	if cr.CompletedAt != nil {
 		at = *cr.CompletedAt
 	}
-	return s.applyCheck(ctx, repoID, check{app: cr.App.Slug, appName: cr.App.Name, name: clip(cr.Name, 200), url: clip(cr.HTMLURL, 500),
+	return s.applyCheck(ctx, repoID, delivery, check{app: cr.App.Slug, appName: cr.App.Name, name: clip(cr.Name, 200), url: clip(cr.HTMLURL, 500),
 		sha: cr.HeadSHA, status: cr.Status, conclusion: cr.Conclusion, at: at, prs: cr.PullRequests})
 }
 
-func (s *Syncer) applyCheck(ctx context.Context, repoID int64, c check) error {
+func (s *Syncer) applyCheck(ctx context.Context, repoID int64, delivery string, c check) error {
 	app := c.app
 	if app == "" {
 		app = "ci"
@@ -128,14 +128,14 @@ func (s *Syncer) applyCheck(ctx context.Context, repoID int64, c check) error {
 		if c.url != "" {
 			detail["url"] = c.url
 		}
-		if err := s.feedback(ctx, repoID, pr.Number, c.name, category, detail); err != nil {
+		if err := s.feedback(ctx, repoID, pr.Number, c.name, category, delivery, detail); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Syncer) ApplyReview(ctx context.Context, repoID int64, prNumber int, rv github.Review) error {
+func (s *Syncer) ApplyReview(ctx context.Context, repoID int64, prNumber int, rv github.Review, delivery string) error {
 	state := strings.ToLower(rv.State)
 	if state != "approved" && state != "changes_requested" && state != "commented" {
 		return nil // dismissed, pending
@@ -150,7 +150,7 @@ func (s *Syncer) ApplyReview(ctx context.Context, repoID int64, prNumber int, rv
 	if rv.Body != nil {
 		body = clip(*rv.Body, 4000)
 	}
-	return s.feedback(ctx, repoID, prNumber, "", "", map[string]any{
+	return s.feedback(ctx, repoID, prNumber, "", "", delivery, map[string]any{
 		"source": "review", "reviewer": rv.User.Login, "url": rv.HTMLURL,
 		"summary": "Changes requested by @" + rv.User.Login + ":\n" + body,
 	})
@@ -161,7 +161,10 @@ func (s *Syncer) ApplyReview(ctx context.Context, repoID int64, prNumber int, rv
 // → first code column; past it → parked for a person. category ("" for a
 // review) is the check's default; the task's project may override it by
 // checkName, and a static or dynamic one leads the summary.
-func (s *Syncer) feedback(ctx context.Context, repoID int64, prNumber int, checkName, category string, detail map[string]any) error {
+// delivery (X-GitHub-Delivery, "" = none) makes a replayed event a no-op per
+// task: the mark shares the task's transaction with the effects, so a failed
+// attempt leaves none and its retry applies them.
+func (s *Syncer) feedback(ctx context.Context, repoID int64, prNumber int, checkName, category, delivery string, detail map[string]any) error {
 	tasks, err := s.Q.TasksForPR(ctx, store.TasksForPRParams{GithubRepoID: repoID, Number: int32(prNumber), CheckName: checkName})
 	if err != nil {
 		return err
@@ -183,6 +186,13 @@ func (s *Syncer) feedback(ctx context.Context, repoID int64, prNumber int, check
 			}
 		}
 		err := s.inProject(ctx, t.ProjectID, func(q *store.Queries) error {
+			if delivery != "" {
+				if n, err := q.MarkDelivery(ctx, store.MarkDeliveryParams{DeliveryID: delivery, TaskID: t.TaskID}); err != nil {
+					return err
+				} else if n == 0 {
+					return nil // replayed: already applied
+				}
+			}
 			if err := audit.Record(ctx, q, t.ProjectID, t.TaskID, audit.GitHub, "pr.feedback", detail); err != nil {
 				return err
 			}

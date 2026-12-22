@@ -242,6 +242,24 @@ func (q *Queries) ListProjectPRs(ctx context.Context, projectID pgtype.UUID) ([]
 	return items, nil
 }
 
+const markDelivery = `-- name: MarkDelivery :execrows
+INSERT INTO processed_deliveries (delivery_id, task_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type MarkDeliveryParams struct {
+	DeliveryID string      `json:"delivery_id"`
+	TaskID     pgtype.UUID `json:"task_id"`
+}
+
+// First time this delivery feeds this task? 0 rows = already applied: skip.
+func (q *Queries) MarkDelivery(ctx context.Context, arg MarkDeliveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markDelivery, arg.DeliveryID, arg.TaskID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markPRChecked = `-- name: MarkPRChecked :exec
 UPDATE task_pull_requests SET checked_at = $3 WHERE github_repo_id = $1 AND number = $2
 `
@@ -359,6 +377,18 @@ func (q *Queries) ProjectsWithRepo(ctx context.Context, githubRepoID int64) ([]P
 		return nil, err
 	}
 	return items, nil
+}
+
+const pruneDeliveries = `-- name: PruneDeliveries :execrows
+DELETE FROM processed_deliveries WHERE processed_at < now() - interval '7 days'
+`
+
+func (q *Queries) PruneDeliveries(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneDeliveries)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setPRReview = `-- name: SetPRReview :exec

@@ -98,7 +98,7 @@ func (s *Syncer) consume(ctx context.Context, url string) error {
 			if !ok {
 				return fmt.Errorf("delivery channel closed")
 			}
-			if err := s.settle(ch, d, s.HandleEvent(ctx, d.RoutingKey, d.Body)); err != nil {
+			if err := s.settle(ch, d, s.HandleEvent(ctx, d.RoutingKey, d.Body, d.MessageId)); err != nil {
 				return err
 			}
 		}
@@ -143,8 +143,15 @@ func deaths(d amqp.Delivery) int {
 	return 0
 }
 
-// HandleEvent applies one webhook payload. Exported for tests.
-func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte) error {
+// HandleEvent applies one webhook payload; delivery is its X-GitHub-Delivery
+// (the AMQP MessageId, "" in tests). Exported for tests.
+//
+// Replay audit (GitHub redeliveries, the retry queue): issues, pull_request
+// and label re-read or merge state, so a replay changes nothing. The one
+// non-idempotent effect is feedback() (check failures and change requests:
+// an audit row, notifications, a round counted); it dedupes by delivery
+// through MarkDelivery. A handler that adds audits or notifications must too.
+func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte, delivery string) error {
 	event, action, _ := strings.Cut(routingKey, ".")
 	var p struct {
 		Issue       *github.Issue       `json:"issue"`
@@ -180,7 +187,7 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 		if p.CheckSuite == nil || action != "completed" && action != "requested" && action != "rerequested" {
 			return nil
 		}
-		if err := s.ApplyCheckSuite(ctx, p.Repository.ID, *p.CheckSuite); err != nil {
+		if err := s.ApplyCheckSuite(ctx, p.Repository.ID, *p.CheckSuite, delivery); err != nil {
 			return err
 		}
 		if action == "completed" {
@@ -192,7 +199,7 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 		if p.CheckRun == nil || action != "created" && action != "completed" && action != "rerequested" {
 			return nil
 		}
-		if err := s.ApplyCheckRun(ctx, p.Repository.ID, *p.CheckRun); err != nil {
+		if err := s.ApplyCheckRun(ctx, p.Repository.ID, *p.CheckRun, delivery); err != nil {
 			return err
 		}
 		if action == "completed" {
@@ -205,7 +212,7 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 			return nil
 		}
 		if action == "submitted" {
-			if err := s.ApplyReview(ctx, p.Repository.ID, p.PullRequest.Number, *p.Review); err != nil {
+			if err := s.ApplyReview(ctx, p.Repository.ID, p.PullRequest.Number, *p.Review, delivery); err != nil {
 				return err
 			}
 		}

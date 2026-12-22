@@ -470,6 +470,12 @@ type PrCheck struct {
 	Url          string             `json:"url"`
 }
 
+type ProcessedDelivery struct {
+	DeliveryID  string             `json:"delivery_id"`
+	TaskID      pgtype.UUID        `json:"task_id"`
+	ProcessedAt pgtype.Timestamptz `json:"processed_at"`
+}
+
 type Project struct {
 	ID                       pgtype.UUID        `json:"id"`
 	OwnerID                  pgtype.UUID        `json:"owner_id"`
