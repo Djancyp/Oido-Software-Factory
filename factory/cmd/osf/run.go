@@ -81,6 +81,7 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 		}
 		os.WriteFile(filepath.Join(r, ".osf/.gitignore"), []byte("*\n"), 0o644)
 	}
+	cleanWorktrees(ctx, c, k.roots())
 	o.lim.probe(ctx)
 	log.Printf("osf run: %d slots, poll %s, timeout %s per agent run, %d retries, Ctrl-C stops (held tickets are released)", o.slots, o.poll, o.timeout, o.retries)
 	if _, err := exec.LookPath("notify-send"); err != nil && !o.noNotify {
@@ -543,6 +544,49 @@ func release(c *client, o runOpts, cl claim, reason, note string, used []runUsag
 		log.Printf("%s: release: %v", cl.Task.Key, err)
 	}
 	notify(o, cl.Task.Key, reason, note)
+}
+
+// cleanWorktrees runs at start: prunes git's worktree list, then removes the
+// leftover worktrees (a crash, kill -9 or lost lease) of tickets this token
+// doesn't hold, unless they carry uncommitted or unpushed work. Not knowing
+// what is held (the factory can't be asked) removes nothing.
+func cleanWorktrees(ctx context.Context, c *client, roots []string) {
+	for _, r := range roots {
+		if _, err := gitIn(ctx, r, "worktree", "prune"); err != nil {
+			log.Printf("worktree prune %s: %v", r, err)
+		}
+	}
+	held, err := c.heldClaims(ctx)
+	if err != nil {
+		log.Printf("worktree cleanup skipped: %v", err)
+		return
+	}
+	for _, r := range roots {
+		dirs, _ := os.ReadDir(filepath.Join(r, ".osf/wt"))
+		for _, d := range dirs {
+			key, wt := d.Name(), filepath.Join(r, ".osf/wt", d.Name())
+			if !d.IsDir() || slices.Contains(held, key) { // a held key may be another session's
+				continue
+			}
+			// .osf/wt sits inside the repo, so a plain directory still "is in" a work tree: it must be the worktree's own top
+			top, _ := gitIn(ctx, wt, "rev-parse", "--show-toplevel")
+			if a, _ := filepath.EvalSymlinks(wt); top == "" || top != a {
+				log.Printf("%s: not a git worktree, kept: %s", key, wt)
+				continue
+			}
+			dirty, err1 := gitIn(ctx, wt, "status", "--porcelain")
+			ahead, err2 := gitIn(ctx, wt, "rev-list", "--count", "HEAD", "--not", "--remotes")
+			if err1 != nil || err2 != nil || dirty != "" || ahead != "0" {
+				log.Printf("%s: unpushed work, kept: %s", key, wt)
+				continue
+			}
+			if _, err := gitIn(ctx, r, "worktree", "remove", wt); err != nil {
+				log.Printf("%s: can't remove the leftover worktree, kept: %v", key, err)
+				continue
+			}
+			log.Printf("%s: removed leftover worktree", key)
+		}
+	}
 }
 
 // worktree: {root}/.osf/wt/{key} ("" = the working directory), on the claim's branch for code (reused if a

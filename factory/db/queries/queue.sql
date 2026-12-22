@@ -118,6 +118,13 @@ RETURNING lease_until;
 -- name: GetClaim :one
 SELECT * FROM task_claims WHERE task_id = $1 AND token_id = $2;
 
+-- The token's claims whose lease still runs: what osf run must not clean up.
+-- name: LiveClaimsOfToken :many
+SELECT c.task_id, (p.key || '-' || t.number)::text AS key, c.lease_until
+FROM task_claims c JOIN tasks t ON t.id = c.task_id JOIN projects p ON p.id = c.project_id
+WHERE c.token_id = $1 AND c.lease_until > now()
+ORDER BY c.lease_until;
+
 -- A note (NULL = none sent) replaces the claim's progress note. audit is
 -- true when this note should also go to the audit trail: it changed and the
 -- last audited one is a minute old, so a chatty agent can't flood the log.

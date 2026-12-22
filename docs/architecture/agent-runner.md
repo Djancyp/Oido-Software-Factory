@@ -22,6 +22,9 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
     feedback round, else from the remote's default branch;
   - refine: detached at the default branch, so the spec reads the code as merged, not your checkout.
   `git fetch origin` runs before each claim. Removed once handed back done, kept on failure.
+  On start, `osf run` prunes git's worktree list and removes leftover worktrees of tickets the token
+  doesn't hold (`GET /agent/claims`) that have no uncommitted or unpushed work; the others are kept
+  and logged (`{KEY}: unpushed work, kept: <path>`). If the factory can't be asked, nothing is removed.
 - **Several repos per daemon.** `osf run --repo ../other` (repeatable) adds checkouts of the
   project's other repos, each mapped by its `origin` remote's owner/name. A GitHub-issue task runs
   in its repo's checkout (`{checkout}/.osf/wt/{KEY}`; push and `gh pr create` from there); a board

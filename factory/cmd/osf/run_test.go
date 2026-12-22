@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -582,6 +584,8 @@ exit 1
 			queue = queue[1:]
 			json.NewEncoder(w).Encode(map[string]any{"role": "code", "heartbeat_secs": 30,
 				"branch": strings.ToLower(task["key"].(string)) + "-x", "task": task})
+		case r.URL.Path == "/agent/claims": // startup worktree cleanup
+			w.Write([]byte(`{"claims":[]}`))
 		case len(parts) == 5 && parts[4] == "heartbeat":
 			w.Write([]byte("{}"))
 		case len(parts) == 5 && parts[4] == "complete":
@@ -697,4 +701,97 @@ func TestAgentEnv(t *testing.T) {
 	check(agentEnv("claude", nil), []string{"AWS_SECRET_ACCESS_KEY"}, []string{"GOOGLE_CLOUD_PROJECT"})
 	t.Setenv("CLAUDE_CODE_USE_VERTEX", "1")
 	check(agentEnv("claude", nil), []string{"GOOGLE_CLOUD_PROJECT"}, []string{"OSF_TOKEN", "GH_TOKEN"})
+}
+
+// Leftover worktrees at start: clean and pushed ones go, work is kept, held
+// keys and non-worktrees are left alone, a deleted directory is pruned.
+func TestCleanWorktrees(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	origin, repo := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "repo")
+	run(tmp, "init", "-q", "--bare", "-b", "main", origin)
+	run(tmp, "clone", "-q", origin, repo)
+	run(repo, "checkout", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("a"), 0o644)
+	run(repo, "add", ".")
+	run(repo, "commit", "-qm", "init")
+	run(repo, "push", "-q", "-u", "origin", "main")
+	os.MkdirAll(filepath.Join(repo, ".osf/wt"), 0o755)
+	os.WriteFile(filepath.Join(repo, ".osf/.gitignore"), []byte("*\n"), 0o644)
+	wt := func(key string) string {
+		p := filepath.Join(repo, ".osf/wt", key)
+		run(repo, "worktree", "add", "-q", "-b", "br-"+key, p, "main")
+		return p
+	}
+	exists := func(key string) bool { _, err := os.Stat(filepath.Join(repo, ".osf/wt", key)); return err == nil }
+	setup := func() {
+		wt("CLEAN")
+		wt("HELD")
+		os.WriteFile(filepath.Join(wt("DIRTY"), "a.txt"), []byte("edited"), 0o644)
+		ahead := wt("AHEAD")
+		os.WriteFile(filepath.Join(ahead, "b.txt"), []byte("b"), 0o644)
+		run(ahead, "add", ".")
+		run(ahead, "commit", "-qm", "local only")
+		os.MkdirAll(filepath.Join(repo, ".osf/wt/PLAIN"), 0o755)
+		gone := wt("GONE")
+		os.RemoveAll(gone) // deleted by hand: git still lists it
+	}
+	setup()
+
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+
+	// the factory can't be asked: nothing is removed
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "boom", 500) }))
+	defer bad.Close()
+	cleanWorktrees(ctx, newClient(config{URL: bad.URL, Token: "osf_x"}), []string{repo})
+	for _, k := range []string{"CLEAN", "HELD", "DIRTY", "AHEAD", "PLAIN"} {
+		if !exists(k) {
+			t.Fatalf("%s removed although the claims were unknown", k)
+		}
+	}
+	if !strings.Contains(logs.String(), "worktree cleanup skipped") {
+		t.Fatalf("log: %s", logs.String())
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/agent/claims" || r.Method != "GET" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"claims":[{"task_id":"x","key":"HELD","lease_until":"2099-01-01T00:00:00Z"}]}`)
+	}))
+	defer srv.Close()
+	logs.Reset()
+	cleanWorktrees(ctx, newClient(config{URL: srv.URL, Token: "osf_x"}), []string{repo})
+	if exists("CLEAN") || !strings.Contains(logs.String(), "CLEAN: removed leftover worktree") {
+		t.Errorf("clean leftover kept; log: %s", logs.String())
+	}
+	if strings.Contains(run(repo, "worktree", "list"), "/CLEAN") {
+		t.Error("CLEAN still in git's worktree list")
+	}
+	for _, k := range []string{"DIRTY", "AHEAD"} {
+		if !exists(k) || !strings.Contains(logs.String(), k+": unpushed work, kept: ") {
+			t.Errorf("%s must be kept and logged; log: %s", k, logs.String())
+		}
+	}
+	if !exists("HELD") {
+		t.Error("a held key's worktree was removed")
+	}
+	if !exists("PLAIN") || !strings.Contains(logs.String(), "PLAIN: not a git worktree, kept") {
+		t.Errorf("a non-git directory must be kept; log: %s", logs.String())
+	}
+	// the stale entry for GONE was pruned: the key's worktree can be made again
+	run(repo, "worktree", "add", "-q", "-b", "br-GONE2", filepath.Join(repo, ".osf/wt/GONE"), "main")
 }

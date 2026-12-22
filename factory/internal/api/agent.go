@@ -138,6 +138,7 @@ func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 func (s *Server) AgentRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /agent/claim", s.requireAgent(s.claim))
+	mux.Handle("GET /agent/claims", s.requireAgent(s.liveClaims))
 	mux.Handle("POST /agent/claims/{tid}/heartbeat", s.requireAgent(s.heartbeat))
 	mux.Handle("POST /agent/claims/{tid}/complete", s.requireAgent(s.complete))
 	mux.Handle("POST /agent/claims/{tid}/release", s.requireAgent(s.release))
@@ -438,6 +439,17 @@ func (s *Server) claimedAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.serveFile(w, r, pid.String(), p, false)
+}
+
+// liveClaims: GET /agent/claims → {claims: [{task_id, key, lease_until}]}, the
+// caller's own, lease not expired. osf run reads it at start to leave the
+// worktrees of tickets another session of the token still works on.
+func (s *Server) liveClaims(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Q.LiveClaimsOfToken(r.Context(), agentOf(r.Context()).ID)
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"claims": orEmpty(rows)})
 }
 
 func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {

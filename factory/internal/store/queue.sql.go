@@ -583,6 +583,40 @@ func (q *Queries) ListTaskAgentEvents(ctx context.Context, taskID pgtype.UUID) (
 	return items, nil
 }
 
+const liveClaimsOfToken = `-- name: LiveClaimsOfToken :many
+SELECT c.task_id, (p.key || '-' || t.number)::text AS key, c.lease_until
+FROM task_claims c JOIN tasks t ON t.id = c.task_id JOIN projects p ON p.id = c.project_id
+WHERE c.token_id = $1 AND c.lease_until > now()
+ORDER BY c.lease_until
+`
+
+type LiveClaimsOfTokenRow struct {
+	TaskID     pgtype.UUID        `json:"task_id"`
+	Key        string             `json:"key"`
+	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+}
+
+// The token's claims whose lease still runs: what osf run must not clean up.
+func (q *Queries) LiveClaimsOfToken(ctx context.Context, tokenID pgtype.UUID) ([]LiveClaimsOfTokenRow, error) {
+	rows, err := q.db.Query(ctx, liveClaimsOfToken, tokenID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LiveClaimsOfTokenRow
+	for rows.Next() {
+		var i LiveClaimsOfTokenRow
+		if err := rows.Scan(&i.TaskID, &i.Key, &i.LeaseUntil); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nextActiveStatus = `-- name: NextActiveStatus :one
 SELECT n.id FROM board_statuses n
 JOIN board_statuses c ON c.id = $1 AND c.project_id = n.project_id
