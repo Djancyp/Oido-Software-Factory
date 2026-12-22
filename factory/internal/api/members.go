@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/notify"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 
@@ -61,7 +63,11 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 		if id, err = q.AddMember(ctx, store.AddMemberParams{Login: login, ProjectID: pid, OwnerID: uid}); err != nil {
 			return err
 		}
-		return record(r, q, pid, noTask, "member.add", map[string]any{"user_id": id, "login": login})
+		detail := map[string]any{"user_id": id, "login": login}
+		if err = record(r, q, pid, noTask, "member.add", detail); err != nil {
+			return err
+		}
+		return notify.Fanout(ctx, q, pid, noTask, "member.add", detail, audit.User(uid))
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "no user with that GitHub login has signed in yet", http.StatusUnprocessableEntity)

@@ -20,7 +20,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/notify"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/queue"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
@@ -849,7 +851,10 @@ func (s *Server) approveTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return record(r, q, pid, tid, "task.approve", nil)
+		if err = record(r, q, pid, tid, "task.approve", nil); err != nil {
+			return err
+		}
+		return notify.Fanout(r.Context(), q, pid, tid, "task.approve", nil, audit.User(userID(r.Context())))
 	})
 	if errors.Is(err, errNothing) {
 		http.Error(w, "this task doesn't need approval, or is already approved", http.StatusConflict)
@@ -919,7 +924,11 @@ func (s *Server) taskPerson(action string, write func(q *store.Queries, ctx cont
 			if err := write(q, ctx, pid, tid, uid); err != nil {
 				return err
 			}
-			return record(r, q, pid, tid, action, map[string]any{"user_id": uid})
+			detail := map[string]any{"user_id": uid}
+			if err := record(r, q, pid, tid, action, detail); err != nil {
+				return err
+			}
+			return notify.Fanout(ctx, q, pid, tid, action, detail, audit.User(userID(ctx)))
 		})
 		if isPg(err, "23503") {
 			http.Error(w, "not a member of this project", http.StatusUnprocessableEntity)
