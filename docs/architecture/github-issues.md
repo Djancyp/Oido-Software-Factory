@@ -261,7 +261,7 @@ Gateway (internal port only, ADR-I02):
 |---|---|
 | Permission not accepted yet → 403 on every call | Per-repo `issues_sync_error`, shown on the overview page; worker backs off. |
 | Queue grows when factory is down long | Durable queue; backlog visible in RabbitMQ UI; processing is idempotent. |
-| RabbitMQ down | Webhooks get 503 (logged with delivery id); reconcile repairs; GitHub UI can redeliver. |
+| RabbitMQ down | Webhooks get 503 (logged with delivery id); reconcile repairs issues, and open PRs are re-read every 15 min; GitHub UI can redeliver. |
 | Bulk edits on GitHub (e.g. 500 issues relabelled) | Worker processes in batches; board refresh shows them on next load. |
 | Same field edited on both sides | GitHub wins; documented, shown in UI. |
 | Board limit 5 000 tasks | Open-only import; sync refuses to backfill past the limit with a clear error. |

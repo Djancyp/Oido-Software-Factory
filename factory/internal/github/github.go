@@ -310,6 +310,14 @@ func (c *Client) GetPull(ctx context.Context, r Repo, number int) (Pull, error) 
 	return p, err
 }
 
+// GetPullRequest reads a PR into the webhook's type, so the syncer can apply
+// it like a pull_request event.
+func (c *Client) GetPullRequest(ctx context.Context, r Repo, number int) (PullRequest, error) {
+	var p PullRequest
+	err := c.do(ctx, r, http.MethodGet, fmt.Sprintf("/repositories/%d/pulls/%d", r.ID, number), nil, &p)
+	return p, err
+}
+
 // ListPullFiles returns every path the PR changes, renames' old paths
 // included (a rename out of a protected path changes it too).
 func (c *Client) ListPullFiles(ctx context.Context, r Repo, number int) ([]string, error) {

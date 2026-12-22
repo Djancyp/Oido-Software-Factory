@@ -32,6 +32,8 @@ type Syncer struct {
 	GH *github.Client
 
 	kick chan struct{}
+
+	prPausedUntil time.Time // PR reconcile waits out a GitHub rate limit; only Run's goroutine touches it
 }
 
 func New(db *pgxpool.Pool, gh *github.Client) *Syncer {
@@ -64,6 +66,7 @@ func (s *Syncer) Run(ctx context.Context) {
 		if time.Since(lastReconcile) > time.Minute || len(s.kick) > 0 {
 			lastReconcile = time.Now()
 			s.ReconcileDue(ctx)
+			s.ReconcilePRsDue(ctx)
 		}
 		select {
 		case <-ctx.Done():
@@ -405,6 +408,49 @@ func (s *Syncer) ReconcileDue(ctx context.Context) {
 	for _, rs := range repos {
 		if err := s.Reconcile(ctx, store.SyncedRepoRow(rs)); err != nil {
 			slog.Warn("reconcile failed", "repo", rs.FullName, "err", err)
+		}
+	}
+}
+
+// prReconcileBatch: open PRs re-read per pass (once a minute).
+// ponytail: ≤1200 GETs/h, under the installation's 5000/h; a queue of more
+// open PRs than 300 is re-read less often than every 15 min.
+const prReconcileBatch = 20
+
+// ReconcilePRsDue re-reads open PRs from GitHub that no webhook has touched
+// for 15 minutes and applies each through ApplyPullRequest, so a missed
+// delivery can't leave a task in Review. No auto-merge: webhooks drive it.
+func (s *Syncer) ReconcilePRsDue(ctx context.Context) {
+	if time.Now().Before(s.prPausedUntil) {
+		return
+	}
+	due, err := s.Q.OpenPRsDueForReconcile(ctx, prReconcileBatch)
+	if err != nil {
+		slog.Warn("reconcile PRs: list", "err", err)
+		return
+	}
+	for _, d := range due {
+		repo := github.Repo{InstallationID: d.InstallationID, ID: d.GithubRepoID}
+		pr, err := s.GH.GetPullRequest(ctx, repo, int(d.Number))
+		var ae *github.APIError
+		if errors.As(err, &ae) && (ae.RetryAfter > 0 || ae.Status == 429) {
+			s.prPausedUntil = time.Now().Add(max(ae.RetryAfter, time.Minute))
+			slog.Warn("reconcile PRs: rate limited", "until", s.prPausedUntil)
+			return
+		}
+		if st := github.Status(err); err != nil && st != 404 && st != 403 {
+			slog.Warn("reconcile PRs: read", "repo", d.GithubRepoID, "pr", d.Number, "err", err)
+			continue // not marked: tried again next pass
+		} else if err != nil {
+			slog.Warn("reconcile PRs: gone or forbidden", "repo", d.GithubRepoID, "pr", d.Number, "status", st)
+		} else if err = s.ApplyPullRequest(ctx, d.GithubRepoID, pr); err != nil {
+			slog.Warn("reconcile PRs: apply", "repo", d.GithubRepoID, "pr", d.Number, "err", err)
+			continue
+		}
+		if err := s.Q.MarkPRChecked(ctx, store.MarkPRCheckedParams{
+			GithubRepoID: d.GithubRepoID, Number: d.Number, CheckedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		}); err != nil {
+			slog.Warn("reconcile PRs: mark", "err", err)
 		}
 	}
 }
