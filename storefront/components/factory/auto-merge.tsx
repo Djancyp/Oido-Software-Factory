@@ -33,6 +33,8 @@ export function AutoMerge({
   const [saved, setSaved] = useState(false);
   return (
     <form
+      // Uncontrolled fields: remount when the saved settings change, so defaults track the server.
+      key={`${project.auto_merge_enabled}|${project.auto_merge_require_approval}|${project.auto_merge_max_blast}|${project.auto_merge_method}`}
       onSubmit={(e) => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
