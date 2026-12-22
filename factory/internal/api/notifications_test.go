@@ -227,7 +227,7 @@ func TestMarkNotificationsReadScopeFromQueryOnly(t *testing.T) {
 	const pid = "00000000-0000-0000-0000-0000000000aa"
 	for _, c := range []struct{ name, path, body string }{
 		{"body only", "/notifications/read-all", `{"project_id":"` + pid + `"}`},
-		{"query and body", "/notifications/read?project_id=" + pid, `{"project_id":"` + pid + `"}`},
+		{"query and body", "/notifications/read-all?project_id=" + pid, `{"project_id":"` + pid + `"}`},
 		{"empty json body", "/notifications/read-all", `{}`},
 		{"bad query uuid", "/notifications/read-all?project_id=nope", ""},
 		{"task without project", "/notifications/read-all?task_id=" + pid, ""},
