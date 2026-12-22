@@ -1,3 +1,4 @@
+import { NotificationBell } from "@/components/notifications/notification-bell";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { UserMenu } from "@/components/user-menu";
 import type { Me } from "@/lib/auth";
@@ -14,7 +15,10 @@ export function AppHeader({ me }: { me: Me }) {
           Oido Software Factory
         </a>
       </div>
-      <UserMenu me={me} />
+      <div className="flex items-center gap-1">
+        <NotificationBell />
+        <UserMenu me={me} />
+      </div>
     </header>
   );
 }
