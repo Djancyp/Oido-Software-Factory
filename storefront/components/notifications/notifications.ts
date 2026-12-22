@@ -23,26 +23,48 @@ export function kindLabel(kind: string): string {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TASK_KEY = /^[A-Z][A-Z0-9]{1,9}-\d+$/;
 
-/**
- * Link target derived only from validated project_id. The board addresses tasks
- * by key (?task=KEY), which the API does not expose, so task_id alone cannot
- * produce a task anchor; tasks link to the project board.
- */
-export function notificationHref(n: Pick<Notification, "kind" | "project_id" | "task_id">): string | null {
-  if (!n.project_id || !UUID.test(n.project_id)) return null;
-  const base = `/factory/projects/${n.project_id}`;
-  return n.task_id && UUID.test(n.task_id) ? `${base}/board` : base;
+function str(payload: unknown, key: string): string {
+  if (!payload || typeof payload !== "object") return "";
+  const v = (payload as Record<string, unknown>)[key];
+  return typeof v === "string" ? v : "";
 }
 
-/** Short plain-text summary from untrusted payload (string fields only). */
+/** Validated task key (PROJECT-NUMBER) from an untrusted payload, or "". */
+export function taskKey(payload: unknown): string {
+  const key = str(payload, "key");
+  return TASK_KEY.test(key) ? key : "";
+}
+
+/**
+ * Link target derived only from validated project_id and task key. Task
+ * notifications open the task sheet on the board (?task=KEY); without a valid
+ * key they fall back to the board, and project notifications to the project.
+ */
+export function notificationHref(n: Pick<Notification, "kind" | "project_id" | "task_id" | "payload">): string | null {
+  if (!n.project_id || !UUID.test(n.project_id)) return null;
+  const base = `/factory/projects/${n.project_id}`;
+  if (!n.task_id || !UUID.test(n.task_id)) return base;
+  const key = taskKey(n.payload);
+  return key ? `${base}/board?task=${key}` : `${base}/board`;
+}
+
+/**
+ * Short plain-text summary from untrusted payload (string fields only): what
+ * the notification is about (task key and title, or project name), followed by
+ * any message the sender attached.
+ */
 export function payloadText(payload: unknown): string {
-  if (!payload || typeof payload !== "object") return "";
-  const p = payload as Record<string, unknown>;
-  for (const k of ["title", "message", "summary", "text"]) {
-    if (typeof p[k] === "string" && p[k]) return (p[k] as string).slice(0, 200);
+  const key = taskKey(payload);
+  const title = str(payload, "title");
+  const subject = key ? (title ? `${key} · ${title}` : key) : title || str(payload, "project");
+  let extra = "";
+  for (const k of ["message", "summary", "note", "reason", "text"]) {
+    extra = str(payload, k);
+    if (extra) break;
   }
-  return "";
+  return [subject, extra].filter(Boolean).join(" — ").slice(0, 200);
 }
 
 export function formatCount(n: number): string {

@@ -13,16 +13,35 @@ test("kindLabel falls back", () => {
 });
 
 test("notificationHref uses only valid ids", () => {
-  assert.equal(notificationHref({ kind: "x", project_id: P, task_id: null }), `/factory/projects/${P}`);
-  assert.equal(notificationHref({ kind: "x", project_id: P, task_id: T }), `/factory/projects/${P}/board`);
-  assert.equal(notificationHref({ kind: "x", project_id: "../evil", task_id: null }), null);
-  assert.equal(notificationHref({ kind: "x", project_id: null, task_id: T }), null);
+  assert.equal(notificationHref({ kind: "x", project_id: P, task_id: null, payload: {} }), `/factory/projects/${P}`);
+  assert.equal(notificationHref({ kind: "x", project_id: P, task_id: T, payload: {} }), `/factory/projects/${P}/board`);
+  assert.equal(notificationHref({ kind: "x", project_id: "../evil", task_id: null, payload: {} }), null);
+  assert.equal(notificationHref({ kind: "x", project_id: null, task_id: T, payload: {} }), null);
+});
+
+test("notificationHref deep-links validated task keys", () => {
+  const href = (key: unknown) => notificationHref({ kind: "x", project_id: P, task_id: T, payload: { key } });
+  assert.equal(href("OSF-51"), `/factory/projects/${P}/board?task=OSF-51`);
+  assert.equal(href("A1-7"), `/factory/projects/${P}/board?task=A1-7`);
+  for (const bad of ["osf-51", "O-1", "OSF-", "OSF-1&x=1", "../OSF-1", "ABCDEFGHIJK-1", 5]) {
+    assert.equal(href(bad), `/factory/projects/${P}/board`, String(bad));
+  }
+  assert.equal(notificationHref({ kind: "x", project_id: P, task_id: null, payload: { key: "OSF-1" } }), `/factory/projects/${P}`);
 });
 
 test("payloadText only reads strings", () => {
   assert.equal(payloadText({ title: "hi" }), "hi");
   assert.equal(payloadText({ title: { a: 1 } }), "");
   assert.equal(payloadText(null), "");
+});
+
+test("payloadText names the task or project", () => {
+  assert.equal(payloadText({ key: "OSF-51", title: "Fix bell", user_id: "u" }), "OSF-51 · Fix bell");
+  assert.equal(payloadText({ key: "OSF-51", title: "Fix bell", note: "stuck" }), "OSF-51 · Fix bell — stuck");
+  assert.equal(payloadText({ key: "OSF-51", title: "Fix bell", summary: "lint check failed" }), "OSF-51 · Fix bell — lint check failed");
+  assert.equal(payloadText({ key: "bad key", title: "Fix bell" }), "Fix bell");
+  assert.equal(payloadText({ project: "Factory", login: "x" }), "Factory");
+  assert.equal(payloadText({ title: "x".repeat(300) }).length, 200);
 });
 
 test("formatCount caps", () => {
