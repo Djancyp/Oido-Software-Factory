@@ -144,12 +144,22 @@ func TestNotifications(t *testing.T) {
 	must(do(bob, "POST", "/notifications/"+strconvInt64(p1.ID)+"/read", ""), 404, "cross-user mark")
 	must(do(alice, "POST", "/notifications/"+strconvInt64(foreign.ID)+"/read", ""), 404, "foreign mark")
 
-	must(do(alice, "POST", "/notifications/read-all", `{"project_id":"`+p.ID+`"}`), 204, "mark project all")
+	// Scope comes from the query only: a body (alone or alongside the query) is
+	// refused and nothing is marked.
+	must(do(alice, "POST", "/notifications/read-all", `{"project_id":"`+p.ID+`"}`), 400, "body scope refused")
+	must(do(alice, "POST", "/notifications/read-all?project_id="+bp.ID, `{"project_id":"`+p.ID+`"}`), 400, "query and body refused")
+	must(do(alice, "GET", "/notifications/unread-count?project_id="+p.ID, ""), 200, "count after refused", &count)
+	if count.Count != 1 {
+		t.Fatalf("unread count after refused mark: %+v", count)
+	}
+	must(do(alice, "POST", "/notifications/read-all?project_id=not-a-uuid", ""), 400, "bad query scope")
+
+	must(do(alice, "POST", "/notifications/read-all?project_id="+p.ID, ""), 204, "mark project all")
 	must(do(alice, "GET", "/notifications/unread-count?project_id="+p.ID, ""), 200, "count after read", &count)
 	if count.Count != 0 {
 		t.Fatalf("unread count after mark: %+v", count)
 	}
-	must(do(alice, "POST", "/notifications/read-all", `{"project_id":"`+bp.ID+`"}`), 404, "foreign mark-all")
+	must(do(alice, "POST", "/notifications/read-all?project_id="+bp.ID, ""), 404, "foreign mark-all")
 
 	storeRows, err := q.ListNotifications(ctx, store.ListNotificationsParams{
 		RecipientID: aid,
@@ -173,6 +183,30 @@ func TestNotifications(t *testing.T) {
 		t.Fatalf("store count: %d %v", storeCount, err)
 	}
 	_ = p2
+}
+
+// TestMarkNotificationsReadScopeFromQueryOnly needs no database: every case is
+// refused before the handler touches the store.
+func TestMarkNotificationsReadScopeFromQueryOnly(t *testing.T) {
+	h := (&Server{}).Routes()
+	const user = "00000000-0000-0000-0000-000000000001"
+	const pid = "00000000-0000-0000-0000-0000000000aa"
+	for _, c := range []struct{ name, path, body string }{
+		{"body only", "/notifications/read-all", `{"project_id":"` + pid + `"}`},
+		{"query and body", "/notifications/read?project_id=" + pid, `{"project_id":"` + pid + `"}`},
+		{"empty json body", "/notifications/read-all", `{}`},
+		{"bad query uuid", "/notifications/read-all?project_id=nope", ""},
+		{"task without project", "/notifications/read-all?task_id=" + pid, ""},
+	} {
+		req := httptest.NewRequest("POST", c.path, strings.NewReader(c.body))
+		req.Header.Set("X-User-Id", user)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 400 {
+			t.Errorf("%s: got %d %q, want 400", c.name, rec.Code, rec.Body.String())
+		}
+	}
 }
 
 func strconvInt64(n int64) string {
