@@ -425,6 +425,10 @@ func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map
 			return nil, "", err
 		}
 	}
+	// The factory caps summary at 4000 runes; the PR body keeps the full text.
+	if s, _ := res["summary"].(string); len([]rune(strings.TrimSpace(s))) > 4000 {
+		res["summary"] = string([]rune(strings.TrimSpace(s))[:3999]) + "…"
+	}
 	res["usage"] = used
 	return res, "hand-back rejected: ", c.complete(hctx, cl.Task.ID, res)
 }
@@ -607,7 +611,7 @@ func runPrompt(cl claim, fetch string) string {
 			"A denied command means that form isn't allowed, not that the shell is off: try the plain form once, "+
 			"else skip that check and report it as \"<command>: not run (denied)\".\n"+
 			"Your final answer is ONLY this JSON object:\n"+
-			"{\"summary\": what changed and why (it becomes the PR description), \"checks\": [\"<command>: pass|fail\"]}\n", cl.Branch, cl.Task.Key)
+			"{\"summary\": what changed and why, at most 4000 characters (it becomes the PR description), \"checks\": [\"<command>: pass|fail\"]}\n", cl.Branch, cl.Task.Key)
 	}
 	b.WriteString("If you can't finish, answer instead {\"release\": \"needs_info|blocked|failed\", \"note\": why, or the question for a person}.\n\n")
 	b.WriteString(ticketData(cl, fetch))
