@@ -2,10 +2,14 @@ package syncer
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
@@ -88,58 +92,93 @@ func blocker(c mergeCase) string {
 	return ""
 }
 
+// errMergedNoAudit: GitHub merged the PR, but its pr.auto_merge event failed.
+var errMergedNoAudit = errors.New("auto-merge: merged, but recording pr.auto_merge failed")
+
+// MergeResult is one project's auto-merge decision on one PR: Merged, or
+// Blocker (not eligible yet: the criterion that fails), or Err (GitHub or the
+// factory failed: reading the PR, or GitHub refused the merge, its status and
+// message in the error). Merged comes with Err only for errMergedNoAudit.
+type MergeResult struct {
+	ProjectID pgtype.UUID
+	PR        int
+	Merged    bool
+	Blocker   string
+	Err       error
+}
+
 // tryMerge merges the PR for every project that has auto-merge on and whose
 // criteria all hold. It only logs failures: GitHub refusing (not mergeable,
 // head moved, branch protection, permissions not accepted) or being down must
 // not fail the webhook it rides on, whose retry would re-apply it. The next
 // webhook re-evaluates.
 func (s *Syncer) tryMerge(ctx context.Context, repoID int64, number int) {
+	for _, r := range s.EvaluateMerge(ctx, repoID, number) {
+		switch {
+		case r.Err != nil:
+			slog.Warn("auto-merge failed", "repo", repoID, "pr", number, "project", r.ProjectID.String(),
+				"status", github.Status(r.Err), "err", r.Err)
+		case r.Blocker != "":
+			slog.Info("auto-merge: not yet", "repo", repoID, "pr", number, "project", r.ProjectID.String(), "why", r.Blocker)
+		case r.Merged:
+			slog.Info("auto-merge: merged", "repo", repoID, "pr", number, "project", r.ProjectID.String())
+		}
+	}
+}
+
+// EvaluateMerge decides (and does) the auto-merge of PR number for each
+// project of the repo that has auto-merge on and a task linked to that PR;
+// projects without a linked task are skipped (no result). Exported for tests.
+func (s *Syncer) EvaluateMerge(ctx context.Context, repoID int64, number int) []MergeResult {
 	if s.GH == nil {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	projects, err := s.Q.AutoMergeProjects(ctx, repoID)
 	if err != nil {
 		slog.Warn("auto-merge: projects", "repo", repoID, "err", err)
-		return
+		return nil
 	}
+	var out []MergeResult
 	for _, p := range projects {
 		tasks, err := s.Q.AutoMergeTasks(ctx, store.AutoMergeTasksParams{ProjectID: p.ID, GithubRepoID: repoID, Number: int32(number)})
 		if err != nil {
-			slog.Warn("auto-merge: tasks", "repo", repoID, "pr", number, "err", err)
+			out = append(out, MergeResult{ProjectID: p.ID, PR: number, Err: fmt.Errorf("auto-merge: linked tasks: %w", err)})
 			continue
 		}
-		c := mergeCase{project: p, tasks: tasks}
-		if len(tasks) == 0 { // not this project's PR: skip the GitHub reads
+		if len(tasks) == 0 { // not this project's PR (not linked to a task): skip the GitHub reads
 			continue
 		}
 		repo := github.Repo{InstallationID: p.InstallationID, ID: repoID, Merge: true}
-		if err := s.mergeIfClean(ctx, repo, number, c); err != nil {
-			slog.Info("auto-merge skipped", "repo", repoID, "pr", number, "err", err)
-		}
+		r := MergeResult{ProjectID: p.ID, PR: number}
+		r.Blocker, r.Err = s.mergeIfClean(ctx, repo, number, mergeCase{project: p, tasks: tasks})
+		r.Merged = r.Blocker == "" && (r.Err == nil || errors.Is(r.Err, errMergedNoAudit))
+		out = append(out, r)
 	}
+	return out
 }
 
-func (s *Syncer) mergeIfClean(ctx context.Context, repo github.Repo, number int, c mergeCase) (err error) {
+// mergeIfClean: why the PR can't merge yet, or the error reading or merging
+// it; both empty: merged and audited.
+func (s *Syncer) mergeIfClean(ctx context.Context, repo github.Repo, number int, c mergeCase) (why string, err error) {
 	if c.pull, err = s.GH.GetPull(ctx, repo, number); err != nil {
-		return err
+		return "", fmt.Errorf("auto-merge: read PR: %w", err)
 	}
 	if c.files, err = s.GH.ListPullFiles(ctx, repo, number); err != nil {
-		return err
+		return "", fmt.Errorf("auto-merge: list PR files: %w", err)
 	}
 	if c.runs, err = s.GH.ListCheckRuns(ctx, repo, c.pull.Head.SHA); err != nil {
-		return err
+		return "", fmt.Errorf("auto-merge: list check runs: %w", err)
 	}
 	if c.reviews, err = s.GH.ListReviews(ctx, repo, number); err != nil {
-		return err
+		return "", fmt.Errorf("auto-merge: list reviews: %w", err)
 	}
 	if why := blocker(c); why != "" {
-		slog.Debug("auto-merge: not yet", "repo", repo.ID, "pr", number, "why", why)
-		return nil
+		return why, nil
 	}
 	if err := s.GH.MergePull(ctx, repo, number, c.pull.Head.SHA, string(c.project.AutoMergeMethod)); err != nil {
-		return err
+		return "", fmt.Errorf("auto-merge: merge %s: %w", c.pull.Head.SHA, err)
 	}
 	checks := make([]map[string]string, len(c.runs))
 	for i, r := range c.runs {
@@ -158,7 +197,10 @@ func (s *Syncer) mergeIfClean(ctx context.Context, repo github.Repo, number int,
 	}
 	detail["tasks"] = ids
 	// one event, on the first task; the rest are listed
-	return s.inProject(ctx, c.project.ID, func(q *store.Queries) error {
+	if err := s.inProject(ctx, c.project.ID, func(q *store.Queries) error {
 		return audit.Record(ctx, q, c.project.ID, c.tasks[0].ID, audit.GitHub, "pr.auto_merge", detail)
-	})
+	}); err != nil {
+		return "", fmt.Errorf("%w: %w", errMergedNoAudit, err)
+	}
+	return "", nil
 }

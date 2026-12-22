@@ -167,8 +167,20 @@ func TestMCPFlow(t *testing.T) {
 	if txt, _ := tool("file_task", `{"title":"Add SSO test"}`); txt != "Filed OSF-2." {
 		t.Fatalf("file: %q", txt)
 	}
-	if txt, isErr := tool("complete", `{"summary":"Fixed redirect","pr_url":"https://github.com/a/b/pull/1"}`); isErr || !strings.Contains(txt, "OSF-1 handed back") {
+	// a code hand-back without the PR context is refused, and the claim kept
+	if txt, isErr := tool("complete", `{"summary":"Fixed redirect","pr_url":"https://github.com/a/b/pull/1"}`); !isErr || !strings.Contains(txt, "needs branch and pr_url") {
+		t.Fatalf("complete without branch: %q", txt)
+	}
+	if txt, isErr := tool("complete", `{"summary":"Fixed redirect","branch":"fix-login","pr_url":"https://github.com/a/b/pull/1"}`); !isErr || !strings.Contains(txt, `doesn't name OSF-1`) {
+		t.Fatalf("complete with an unlinkable branch: %q", txt)
+	}
+	if txt, isErr := tool("complete", `{"summary":"Fixed redirect","branch":"osf-1-fix-login","pr_url":"https://github.com/a/b/pull/1"}`); isErr || !strings.Contains(txt, "OSF-1 handed back") || !strings.Contains(txt, "https://github.com/a/b/pull/1") {
 		t.Fatalf("complete: %q", txt)
+	}
+	var branch, prURL string
+	pool.QueryRow(ctx, "SELECT detail->>'branch', detail->>'pr_url' FROM audit_events WHERE project_id = $1 AND action = 'agent.complete'", pid).Scan(&branch, &prURL)
+	if branch != "osf-1-fix-login" || prURL != "https://github.com/a/b/pull/1" {
+		t.Fatalf("complete event: branch %q pr_url %q", branch, prURL)
 	}
 	var status string
 	pool.QueryRow(ctx, "SELECT s.name FROM tasks t JOIN board_statuses s ON s.id = t.status_id WHERE t.project_id = $1 AND t.number = 1", pid).Scan(&status)

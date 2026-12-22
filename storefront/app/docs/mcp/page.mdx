@@ -34,7 +34,7 @@ Any MCP client that launches stdio servers works with the same command and argum
 | `claim_next` | `role`: `code` (default) or `refine` | Claims the next ready ticket and returns its brief. One ticket at a time |
 | `current_task` | — | Returns the brief of the ticket held now |
 | `report_progress` | `note` | One-line status shown on the dashboard, e.g. "writing tests". Call it when the phase of work changes |
-| `complete` | Code: `summary`, `branch`, `pr_url`, `touched`, `commits`, `checks`. Refine: `summary`, `blast_radius`, `acceptance`, `touches`, `blockers`, `priority`, `split` | Hands the ticket back |
+| `complete` | Code: `summary`, `branch` and `pr_url` (required), `touched`, `commits`, `checks`. Refine: `summary`, `blast_radius`, `acceptance`, `touches`, `blockers`, `priority`, `split` | Hands the ticket back |
 | `add_comment` | `body` | Comments on the held ticket (Markdown) |
 | `release` | `reason`: `needs_info`, `blocked` or `failed`; `note` | Gives the ticket back unfinished |
 | `file_task` | `title`, `description` | Files a follow-up (goes through triage) |
@@ -44,7 +44,7 @@ Any MCP client that launches stdio servers works with the same command and argum
 - **Not logged in?** The server still starts, and every tool answers that the person must run `osf login` in a terminal and approve it, then restart the server. It never starts a login itself: it has no terminal to show the code in.
 - The server **heartbeats by itself** while it holds a claim, so the agent never has to.
 - If the claim is lost (410: expired, moved by a person, token revoked), the server forgets it and the next tool call says why.
-- **Git stays with the agent** in MCP mode: the agent creates the branch, commits, pushes and opens the PR (title starting with the key), then calls `complete` with the branch and PR link.
+- **Git stays with the agent** in MCP mode: the agent creates the branch, commits, pushes and opens the PR (title starting with the key), then calls `complete` with the branch and PR link. For a code ticket both are required: the PR must be on one of the project's repos and the branch must contain the ticket key, so the factory can link the PR (and auto-merge it, if the project has that on). Otherwise `complete` answers with a tool error and the ticket stays held; without a PR, use `release`.
 - The runtime reported to the team is the MCP client's name and version, unless `OSF_RUNTIME` is set.
 
 ## A good prompt
