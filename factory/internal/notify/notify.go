@@ -12,10 +12,11 @@ import (
 )
 
 // Rules maps audited actions to recipient families. Unlisted actions have no
-// notification fan-out.
+// notification fan-out. The "detail" family notifies the user named by
+// detail.user_id; the "task" family notifies the task's assignees and watchers.
 var Rules = map[string]string{
-	"member.add":    "member",
-	"task.assign":   "explicit",
+	"member.add":    "detail",
+	"task.assign":   "detail",
 	"task.approve":  "task",
 	"agent.release": "task",
 	"pr.feedback":   "task",
@@ -66,11 +67,7 @@ func Resolve(ctx context.Context, q *store.Queries, project, task pgtype.UUID, a
 
 	var ids []pgtype.UUID
 	switch rule {
-	case "member":
-		if id := detailID(detail); id.Valid {
-			ids = append(ids, id)
-		}
-	case "explicit":
+	case "detail":
 		if id := detailID(detail); id.Valid {
 			ids = append(ids, id)
 		}
