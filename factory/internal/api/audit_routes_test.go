@@ -18,6 +18,10 @@ var unaudited = map[string]string{
 	// a denied login has no project yet (audit rows are per project), and
 	// nothing was created; approving records token.approve_login + token.create
 	"POST /agent-logins/{code}/deny": "no project to record against; changes nothing but the pending login",
+	"POST /notifications/{id}/read":  "personal notification read state; it is not a project action",
+	"PUT /notifications/{id}/read":   "personal notification read state; it is not a project action",
+	"POST /notifications/read":       "personal notification read state; it is not a project action",
+	"POST /notifications/read-all":   "personal notification read state; it is not a project action",
 }
 
 var recorders = map[string]bool{"record": true, "recordedRows": true, "enqueueRecorded": true, "event": true, "Record": true} // Record: audit.Record, called directly (mintToken)
