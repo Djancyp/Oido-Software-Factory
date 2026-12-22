@@ -91,7 +91,7 @@ test("afterIdOf and isOverdue", () => {
   assert.equal(isOverdue({ due_at: null }, "2026-01-02"), false);
 });
 
-import { groupTasks, hasFilters, matches, parseFilters, parseGroup, stepAfterId, type Tag, type Task, type TaskGroup } from "./model.ts";
+import { groupTasks, hasFilters, matches, parseFilters, parseGroup, stepAfterId, type Tag, type TaskGroup } from "./model.ts";
 
 test("stepAfterId: one place up or down, undefined at the ends", () => {
   const ids = ["a", "b", "c"];

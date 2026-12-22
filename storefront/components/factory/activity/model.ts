@@ -140,6 +140,24 @@ export const quiet = (claim: { lease_until: string }, now = Date.now()) => new D
 // Filter choices for the feed.
 export const AREAS: Record<string, string> = { "": "Everything", agent: "Agents", task: "Tickets", pr: "Pull requests", issue: "GitHub issues", triage: "Triage", project: "Project settings" };
 
+// Activity page filters (GET /activity: area, actor, user, order). "" = unset.
+export type ActivityFilters = { area?: string; actor?: string; user?: string; order?: string };
+export const ACTORS: Record<string, string> = { "": "Everyone", user: "People", agent: "Agents", github: "GitHub", triage: "Triage", system: "Factory" };
+export const ORDERS: Record<string, string> = { desc: "Newest first", asc: "Oldest first" };
+
+// The query string for the API and the page URL: only what is set and known
+// (anything else is dropped), plus the paging cursor (after/before).
+export function activityQuery(f: ActivityFilters, cursor: { after?: number; before?: number } = {}) {
+  const q = new URLSearchParams();
+  if (f.area && f.area in AREAS) q.set("area", f.area);
+  if (f.actor && f.actor in ACTORS) q.set("actor", f.actor);
+  if (f.user && /^[0-9a-f-]{36}$/i.test(f.user)) q.set("user", f.user);
+  if (f.order === "asc") q.set("order", "asc"); // desc is the default
+  if (cursor.after) q.set("after", String(cursor.after));
+  if (cursor.before) q.set("before", String(cursor.before));
+  return q.toString();
+}
+
 // duration: seconds → "45 s", "12 min", "3 h 5 min", "2 d 4 h".
 export function duration(secs: number) {
   const m = Math.round(secs / 60);

@@ -379,6 +379,81 @@ func (q *Queries) ListActivity(ctx context.Context, arg ListActivityParams) ([]L
 	return items, nil
 }
 
+const listActivityAsc = `-- name: ListActivityAsc :many
+SELECT id, task_id, task_key, actor_kind, actor_name, action, detail, created_at FROM audit_events
+WHERE project_id = $1
+  AND id > $2::bigint
+  AND ($3::bigint IS NULL OR id < $3)
+  AND ($4::uuid IS NULL OR task_id = $4)
+  AND ($5::audit_actor IS NULL OR actor_kind = $5)
+  AND ($6::uuid IS NULL OR actor_user = $6)
+  AND ($7::text IS NULL OR action LIKE $7 || '.%')
+ORDER BY id ASC
+LIMIT $8
+`
+
+type ListActivityAscParams struct {
+	ProjectID pgtype.UUID    `json:"project_id"`
+	After     int64          `json:"after"`
+	Before    pgtype.Int8    `json:"before"`
+	TaskID    pgtype.UUID    `json:"task_id"`
+	ActorKind NullAuditActor `json:"actor_kind"`
+	ActorUser pgtype.UUID    `json:"actor_user"`
+	Area      pgtype.Text    `json:"area"`
+	Lim       int32          `json:"lim"`
+}
+
+type ListActivityAscRow struct {
+	ID        int64              `json:"id"`
+	TaskID    pgtype.UUID        `json:"task_id"`
+	TaskKey   pgtype.Text        `json:"task_key"`
+	ActorKind AuditActor         `json:"actor_kind"`
+	ActorName string             `json:"actor_name"`
+	Action    string             `json:"action"`
+	Detail    json.RawMessage    `json:"detail"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// Same filters, oldest first (?order=asc): sqlc can't take the direction as a
+// parameter, and a CASE in ORDER BY would lose the (project_id, id) index scan.
+func (q *Queries) ListActivityAsc(ctx context.Context, arg ListActivityAscParams) ([]ListActivityAscRow, error) {
+	rows, err := q.db.Query(ctx, listActivityAsc,
+		arg.ProjectID,
+		arg.After,
+		arg.Before,
+		arg.TaskID,
+		arg.ActorKind,
+		arg.ActorUser,
+		arg.Area,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActivityAscRow
+	for rows.Next() {
+		var i ListActivityAscRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TaskID,
+			&i.TaskKey,
+			&i.ActorKind,
+			&i.ActorName,
+			&i.Action,
+			&i.Detail,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordAudit = `-- name: RecordAudit :exec
 INSERT INTO audit_events (project_id, task_id, task_key, actor_kind, actor_id, actor_user, actor_name, action, detail)
 SELECT $1, $2,
