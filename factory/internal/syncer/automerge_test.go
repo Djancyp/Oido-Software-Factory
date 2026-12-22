@@ -58,7 +58,7 @@ func TestBlocker(t *testing.T) {
 		}},
 		{"no linked task", "no linked task", func(c *mergeCase) { c.tasks = nil }},
 		{"blast above max", "blast radius above the maximum", func(c *mergeCase) { c.tasks[0].BlastRadius.BlastRadius = store.BlastRadiusMedium }},
-		{"not refined", "blast radius above the maximum", func(c *mergeCase) { c.tasks[0].BlastRadius.Valid = false }},
+		{"not refined", "a task isn't refined (no blast radius)", func(c *mergeCase) { c.tasks[0].BlastRadius.Valid = false }},
 		{"empty touches", "a task has no predicted touches", func(c *mergeCase) { c.tasks[0].Touches = nil }},
 		{"closed", "not open", func(c *mergeCase) { c.pull.State = "closed" }},
 		{"draft", "draft", func(c *mergeCase) { c.pull.Draft = true }},

@@ -44,7 +44,10 @@ func blocker(c mergeCase) string {
 	}
 	var touches []string
 	for _, t := range c.tasks {
-		if !t.BlastRadius.Valid || blastRank[t.BlastRadius.BlastRadius] > blastRank[c.project.AutoMergeMaxBlast] {
+		if !t.BlastRadius.Valid {
+			return "a task isn't refined (no blast radius)"
+		}
+		if blastRank[t.BlastRadius.BlastRadius] > blastRank[c.project.AutoMergeMaxBlast] {
 			return "blast radius above the maximum"
 		}
 		if len(t.Touches) == 0 {
