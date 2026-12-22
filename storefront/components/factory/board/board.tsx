@@ -40,6 +40,7 @@ import {
   createStatus,
   createTask,
   deleteStatus,
+  loadTaskPage,
   moveStatus,
   moveTask,
   renameStatus,
@@ -68,7 +69,10 @@ import { FilterBar, type FilterPatch } from "./filter-bar";
 import { ListView } from "./list-view";
 import {
   afterIdOf,
+  applyTaskPage,
   dependencyIndex,
+  dropAfterId,
+  endAfterId,
   extendSelection,
   findColumn,
   GROUP_BY,
@@ -76,16 +80,24 @@ import {
   groupTasks,
   hasFilters,
   matches,
+  mergeLoaded,
+  mergeTaskPages,
+  moveColumnAfterId,
   parseFilters,
   parseGroup,
   pruneSelection,
   reduce,
+  remainingCount,
+  statusTotals,
   toggleSelection,
   toView,
   type Action,
   type Board as BoardData,
   type Columns,
+  type Loaded,
+  type LoadedColumns,
   type OpenTask,
+  type PageState,
   type SyncedRepo,
   type Status,
   type Task,
@@ -104,6 +116,8 @@ const isCol = (id: UniqueIdentifier) => String(id).startsWith(COL);
 const sidOf = (colSortId: UniqueIdentifier) => String(colSortId).slice(COL.length);
 
 type Result = { error?: string | null; queued?: number } | undefined;
+const NONE: LoadedColumns = {};
+const PAGE_LIMIT = 50; // the server's max: loading a column's rest in few requests
 const tmpId = () => `tmp-${crypto.randomUUID()}`;
 
 // Columns of tasks with drag-and-drop. Server state comes in as `board`;
@@ -131,13 +145,23 @@ export function Board({
   const listView = params.get("view") === "list";
   const groupBy = parseGroup(params);
   const [editing, setEditing] = useState<string | null>(null); // status id in the settings dialog
-  const base = useMemo(() => toView(board), [board]);
+  // Rows fetched past each column's first page (ADR-B08). `board` brings fresh
+  // first pages on every refresh; mergeLoaded re-merges them with these.
+  // The cursors encode the archived flag, so toggling it starts over.
+  const archived = params.get("archived") === "1";
+  const [fetched, setFetched] = useState<{ archived: boolean; cols: LoadedColumns }>({ archived, cols: {} });
+  const loaded = fetched.archived === archived ? fetched.cols : NONE;
+  const merged = useMemo(() => mergeLoaded(board, loaded), [board, loaded]);
+  const totals = useMemo(() => statusTotals(board), [board]);
+  const base = useMemo(() => toView({ ...board, tasks: merged.tasks }), [board, merged]);
   const [view, apply] = useOptimistic(base, reduce);
   const [drag, setDrag] = useState<{ activeId: UniqueIdentifier; columns: Columns } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [paging, setPaging] = useState<string | null>(null); // status id whose next page is loading
   const triageOn = Boolean(board.triage?.enabled);
-  const deps = useMemo(() => dependencyIndex(board.deps, board.tasks), [board.deps, board.tasks]);
+  const deps = useMemo(() => dependencyIndex(board.deps, merged.tasks), [board.deps, merged]);
+  const pageOf = (sid: string): PageState => merged.pages[sid] ?? { next_cursor: null, has_more: false };
   const collapsed = useCollapsed(`board-collapsed:${board.project.id}`);
   const collapsedGroups = useCollapsed(`board-group-collapsed:${board.project.id}`); // `${groupBy}:${group key}`
   useLiveBoard(board.project.id, router);
@@ -157,7 +181,8 @@ export function Board({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [allColumns, params, drag?.activeId],
   );
-  const counts = (sid: string) => allColumns[sid]?.length ?? 0;
+  // The server's total, adjusted by optimistic moves in or out of the column.
+  const counts = (sid: string) => remainingCount(totals[sid] ?? 0, base.columns[sid]?.length ?? 0) + (allColumns[sid]?.length ?? 0);
   // null = by status, the normal board. Groups hold the filtered tasks, in board order.
   const groups = useMemo(
     () => (groupBy === "status" ? null : groupTasks(view.statuses.flatMap((s) => columns[s.id] ?? []), groupBy, view.tags)),
@@ -201,8 +226,9 @@ export function Board({
     startBulk(async () => {
       setError(null);
       const res = await call();
-      if (res?.error) setError(res.error);
-      else if (thenClear) setSelected([]);
+      if (res?.error) return setError(res.error);
+      if (thenClear) setSelected([]);
+      await resync(null); // bulk moves and archives can reach deeper rows anywhere
     });
 
   // URL state: ?task opens the sheet (server loads it); filters, view and group are client-only (replaceState).
@@ -223,18 +249,98 @@ export function Board({
     setDrag(null); // a keyboard drag may still be on; grouping unmounts its DndContext
     window.history.replaceState(null, "", withParams({ group: by === "status" ? null : by }));
   };
-  const setArchived = (on: boolean) => router.replace(withParams({ archived: on ? "1" : null }), { scroll: false });
+  const setArchived = (on: boolean) => {
+    fetchedRef.current = { archived: on, cols: {} }; // other cursors: start over
+    setFetched(fetchedRef.current);
+    router.replace(withParams({ archived: on ? "1" : null }), { scroll: false });
+  };
   const tags = useMemo(() => Object.fromEntries(view.tags.map((t) => [t.id, t])), [view.tags]);
   const memberById = useMemo(() => Object.fromEntries(members.map((m) => [m.id, m])), [members]);
   const taskById = (id: UniqueIdentifier) => Object.values(columns).flat().find((t) => t.id === id);
   const statusName = (sid: string | undefined) => view.statuses.find((s) => s.id === sid)?.name ?? "column";
 
-  const mutate = (action: Action, call: () => Promise<Result>) =>
+  // ---- paging. fetchedRef is the latest copy of `fetched`: code after an
+  // await still sees what an earlier await just loaded.
+  const fetchedRef = useRef(fetched);
+  const heldCols = () => (fetchedRef.current.archived === archived ? fetchedRef.current.cols : NONE);
+  const keep = (sid: string, l: Loaded, replace = false) => {
+    const cols = heldCols();
+    const prev = replace ? undefined : cols[sid];
+    const next = prev ? { tasks: mergeTaskPages(prev.tasks, l.tasks), ...applyTaskPage(prev, l) } : l;
+    fetchedRef.current = { archived, cols: { ...cols, [sid]: next } };
+    setFetched(fetchedRef.current);
+  };
+
+  // Pages from cursor `start` (null = the first) until the column ends or,
+  // with `until`, until a page reaches that position.
+  const fetchPages = async (sid: string, start: string | null, until?: string): Promise<Loaded | { error: string }> => {
+    let tasks: Task[] = [];
+    let state: PageState = { next_cursor: start, has_more: true };
+    while (state.has_more) {
+      const page = await loadTaskPage(pid, sid, state.next_cursor, { limit: PAGE_LIMIT, archived });
+      if ("error" in page) return page;
+      tasks = mergeTaskPages(tasks, page.tasks);
+      state = applyTaskPage(state, page);
+      const last = page.tasks.at(-1)?.position;
+      if (!last || !state.next_cursor || (until !== undefined && last >= until)) break;
+    }
+    return { tasks, ...state };
+  };
+
+  const withPaging = async <T,>(sid: string, run: () => Promise<T>) => {
+    setPaging(sid);
+    try {
+      return await run();
+    } finally {
+      setPaging(null);
+    }
+  };
+
+  const loadMore = (sid: string) =>
+    withPaging(sid, async () => {
+      const s = pageOf(sid);
+      if (!s.has_more) return;
+      setError(null);
+      const page = await loadTaskPage(pid, sid, s.next_cursor, { archived });
+      if ("error" in page) setError(page.error);
+      else keep(sid, page);
+    });
+
+  // The whole column, its remaining pages loaded first (server order). null = failed.
+  const loadRest = (sid: string): Promise<Task[] | null> =>
+    withPaging(sid, async () => {
+      const s = pageOf(sid);
+      if (!s.has_more) return view.columns[sid] ?? [];
+      const rest = await fetchPages(sid, s.next_cursor);
+      if ("error" in rest) {
+        setError(rest.error);
+        return null;
+      }
+      keep(sid, rest);
+      return mergeTaskPages(base.columns[sid] ?? [], rest.tasks);
+    });
+
+  // After our own write, re-read the deeper rows of the columns it touched
+  // (null = every column), as deep as they were loaded: the refreshed first
+  // page can't show a card that landed further down, or drop one that left.
+  // Changes from elsewhere only re-merge the first page (mergeLoaded).
+  const resync = async (sids: (string | undefined)[] | null) => {
+    const cols = heldCols();
+    for (const sid of new Set(sids ?? Object.keys(cols))) {
+      const held = sid ? cols[sid] : undefined;
+      if (!sid || !held?.tasks.length) continue;
+      const rows = await fetchPages(sid, null, held.has_more ? held.tasks.at(-1)!.position : undefined);
+      if (!("error" in rows)) keep(sid, rows, true);
+    }
+  };
+
+  const mutate = (action: Action, call: () => Promise<Result>, sync: (string | undefined)[] | null = []) =>
     startTransition(async () => {
       setError(null);
       apply(action);
       const res = await call();
       if (res?.error) setError(res.error);
+      else await resync(sync);
     });
 
   const queueTriage = (call: () => Promise<Result>, empty: string) =>
@@ -247,8 +353,16 @@ export function Board({
     });
 
   const move = (taskId: string, statusId: string, afterId: string | null) =>
-    mutate({ type: "move", taskId, statusId, afterId }, () => moveTask(pid, taskId, statusId, afterId));
-  const moveToEnd = (taskId: string, statusId: string) => move(taskId, statusId, view.columns[statusId].at(-1)?.id ?? null);
+    mutate({ type: "move", taskId, statusId, afterId }, () => moveTask(pid, taskId, statusId, afterId), [
+      findColumn(view.columns, taskId),
+      statusId,
+    ]);
+  // The loaded last row isn't the end of a column with more pages: load the
+  // rest first (board.md ADR-B08). Fully loaded columns move at once.
+  const moveToEnd = async (taskId: string, statusId: string) => {
+    const rows = pageOf(statusId).has_more ? await loadRest(statusId) : (view.columns[statusId] ?? []);
+    if (rows) move(taskId, statusId, endAfterId(rows, taskId));
+  };
 
   // ---- drag and drop
   const sensors = useSensors(
@@ -315,10 +429,12 @@ export function Board({
     let ids = d.columns[statusId].filter((t) => t.id === active.id || !filtering || matches(t, filters)).map((t) => t.id);
     const overId = String(over.id);
     if (!isCol(overId) && ids.includes(overId)) ids = arrayMove(ids, ids.indexOf(taskId), ids.indexOf(overId));
-    const afterId = afterIdOf(ids, taskId);
     const origin = findColumn(view.columns, taskId);
-    const unchanged = origin === statusId && afterIdOf(view.columns[origin].map((t) => t.id), taskId) === afterId;
-    if (!unchanged) move(taskId, statusId, afterId);
+    const unchanged = origin === statusId && afterIdOf(view.columns[origin].map((t) => t.id), taskId) === afterIdOf(ids, taskId);
+    if (unchanged) return;
+    const afterId = dropAfterId(ids, taskId, pageOf(statusId), filtering);
+    if (afterId !== undefined) move(taskId, statusId, afterId);
+    else void moveToEnd(taskId, statusId); // after the last loaded row of a partial column
   };
 
   const announcements: Announcements = {
@@ -358,7 +474,7 @@ export function Board({
     onOpen: () => {
       if (!t.id.startsWith("tmp-")) openTaskKey(t);
     },
-    onArchive: () => mutate({ type: "archive", taskId: t.id }, () => archiveTask(pid, t.id)),
+    onArchive: () => mutate({ type: "archive", taskId: t.id }, () => archiveTask(pid, t.id), [t.status_id]),
     selected: selection.includes(t.id),
     selecting,
     onSelect: (e) => select(t.id, e),
@@ -491,10 +607,11 @@ export function Board({
                   onToggleCollapse={() => collapsed.toggle(s.id)}
                   isFirst={i === 0}
                   isLast={i === view.statuses.length - 1}
+                  remaining={pageOf(s.id).has_more ? Math.max(1, remainingCount(counts(s.id), allColumns[s.id]?.length ?? 0)) : 0}
+                  loadingMore={paging === s.id}
+                  onLoadMore={() => void loadMore(s.id)}
                   onMoveColumn={(dir: number) => {
-                    const ids = view.statuses.map((x) => x.id);
-                    const moved = arrayMove(ids, i, i + dir);
-                    const afterId = afterIdOf(moved, s.id);
+                    const afterId = moveColumnAfterId(view.statuses.map((x) => x.id), i, dir);
                     mutate({ type: "moveStatus", statusId: s.id, afterId }, () => moveStatus(pid, s.id, afterId));
                   }}
                   onRename={(name: string) =>
@@ -575,7 +692,7 @@ export function Board({
         deps={openId ? deps[openId] : undefined}
         queue={openId ? board.ready?.[openId] : undefined}
         prs={openId ? board.prs?.[openId] : undefined}
-        allTasks={board.tasks}
+        allTasks={merged.tasks}
         taskHref={taskHref}
         onMove={(sid: string) => openId && moveToEnd(openId, sid)}
         onClose={closeTask}
@@ -625,10 +742,16 @@ function Column({
   onDelete,
   onTriage,
   onCreate,
+  remaining,
+  loadingMore,
+  onLoadMore,
 }: {
   status: Status;
   tasks: Task[];
   total: number;
+  remaining: number; // tasks past the loaded pages; 0 = fully loaded
+  loadingMore: boolean;
+  onLoadMore: () => void;
   onEdit: () => void;
   children: ReactNode;
   collapsed: boolean;
@@ -758,6 +881,18 @@ function Column({
               {children}
             </ul>
           </SortableContext>
+          {remaining > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="mx-2 justify-start text-muted-foreground"
+              disabled={loadingMore}
+              aria-label={`Show more ${status.name} tasks`}
+              onClick={onLoadMore}
+            >
+              {loadingMore ? "Loading…" : `Show more (${remaining})`}
+            </Button>
+          )}
           <QuickAdd statusName={status.name} disabled={pending} onCreate={onCreate} />
         </>
       )}
@@ -920,7 +1055,9 @@ function InlineInput({
 
 // Live board: factory streams a `change` event whenever anything on this
 // board changes (GitHub sync, agents, triage, another tab); re-read it then.
-// A burst of changes is one refresh. The stream goes straight to factory
+// A burst of changes is one refresh. The refresh brings fresh first pages
+// only; Board re-merges them with the deeper pages it loaded (mergeLoaded),
+// so scrolled-in rows survive. The stream goes straight to factory
 // through Traefik (cookie auth), not through a server action.
 function useLiveBoard(projectId: string, router: { refresh(): void }) {
   useEffect(() => {
