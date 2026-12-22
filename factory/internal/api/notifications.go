@@ -27,17 +27,10 @@ func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.notificationScopeOK(w, r, pid, tid) {
+		return
+	}
 	ctx := r.Context()
-	if pid.Valid {
-		if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); s.boardErr(w, r, err, "") {
-			return
-		}
-	}
-	if tid.Valid {
-		if _, err := s.Q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); s.boardErr(w, r, err, "") {
-			return
-		}
-	}
 
 	q := r.URL.Query()
 	lim := notificationsPage
@@ -82,17 +75,10 @@ func (s *Server) countUnreadNotifications(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	if !s.notificationScopeOK(w, r, pid, tid) {
+		return
+	}
 	ctx := r.Context()
-	if pid.Valid {
-		if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); s.boardErr(w, r, err, "") {
-			return
-		}
-	}
-	if tid.Valid {
-		if _, err := s.Q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); s.boardErr(w, r, err, "") {
-			return
-		}
-	}
 	count, err := s.Q.CountUnreadNotifications(ctx, store.CountUnreadNotificationsParams{
 		RecipientID: userID(ctx),
 		ProjectID:   pid,
@@ -113,17 +99,10 @@ func (s *Server) markNotificationRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.notificationScopeOK(w, r, pid, tid) {
+		return
+	}
 	ctx := r.Context()
-	if pid.Valid {
-		if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); s.boardErr(w, r, err, "") {
-			return
-		}
-	}
-	if tid.Valid {
-		if _, err := s.Q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); s.boardErr(w, r, err, "") {
-			return
-		}
-	}
 	_, err := s.Q.MarkNotificationRead(ctx, store.MarkNotificationReadParams{
 		ID:          nid,
 		RecipientID: userID(ctx),
@@ -155,17 +134,10 @@ func (s *Server) markNotificationsRead(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !s.notificationScopeOK(w, r, pid, tid) {
+		return
+	}
 	ctx := r.Context()
-	if pid.Valid {
-		if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); s.boardErr(w, r, err, "") {
-			return
-		}
-	}
-	if tid.Valid {
-		if _, err := s.Q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); s.boardErr(w, r, err, "") {
-			return
-		}
-	}
 	_, err := s.Q.MarkNotificationsRead(ctx, store.MarkNotificationsReadParams{
 		RecipientID: userID(ctx),
 		ProjectID:   pid,
@@ -203,6 +175,24 @@ func notificationScope(w http.ResponseWriter, r *http.Request) (pgtype.UUID, pgt
 		}
 	}
 	return pid, tid, true
+}
+
+// notificationScopeOK checks that the user can see the project pid (when set)
+// and that task tid (when set) belongs to it. It writes the error response and
+// returns false when they can't.
+func (s *Server) notificationScopeOK(w http.ResponseWriter, r *http.Request, pid, tid pgtype.UUID) bool {
+	ctx := r.Context()
+	if pid.Valid {
+		if _, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: pid, UserID: userID(ctx)}); s.boardErr(w, r, err, "") {
+			return false
+		}
+	}
+	if tid.Valid {
+		if _, err := s.Q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); s.boardErr(w, r, err, "") {
+			return false
+		}
+	}
+	return true
 }
 
 func pathInt64(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
