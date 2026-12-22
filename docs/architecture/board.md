@@ -323,7 +323,9 @@ CREATE TABLE task_tags (
   (`moveColumnAfterId`) are unchanged. Columns with more pages load the next page with the column's
   cursor when scrolled near the end (an `IntersectionObserver`, paused while dragging or collapsed),
   or from a "Load more" button that turns into "Retry" after an error. One request per column at a
-  time; a polite live region announces loading, errors and "All N tasks loaded".
+  time; a polite live region announces loading, errors and "All N tasks loaded". Column counts, on
+  the board and in the list view, are the server's `task_counts` total (adjusted by optimistic
+  moves), not the loaded length.
 
 ### ADR-B07: Assignment is not a claim
 - **Context**: Tasks get assignees (phase 3) while agents already claim work from the queue

@@ -148,6 +148,9 @@ test("groupByStatus: status and task order, empty statuses, filters", async () =
     ["review", [], 0],
     ["done", [], 1],
   ]);
+  // paged columns: the server count, never below what's loaded
+  const paged = groupByStatus(view, parseFilters(new URLSearchParams("")), undefined, { todo: 40, done: 0 });
+  assert.deepEqual(paged.map((g) => g.total), [40, 0, 1]);
 });
 
 test("parseGroup: known values, anything else is status", () => {

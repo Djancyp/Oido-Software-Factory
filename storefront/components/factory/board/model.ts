@@ -426,10 +426,17 @@ export function matches(
 export type StatusGroup = { status: Status; tasks: Task[]; total: number }; // tasks: after filters; total: before
 
 // One group per status, in the view's order; statuses with no (matching) tasks stay as empty groups.
-export function groupByStatus(view: Pick<View, "statuses" | "columns">, f: Filters, today?: string): StatusGroup[] {
+// totals: the column's server count (status id →, board.md ADR-B08); a column
+// missing from it, or fewer than loaded, counts its loaded rows.
+export function groupByStatus(
+  view: Pick<View, "statuses" | "columns">,
+  f: Filters,
+  today?: string,
+  totals?: Record<string, number>,
+): StatusGroup[] {
   return view.statuses.map((status) => {
     const all = view.columns[status.id] ?? [];
-    return { status, tasks: all.filter((t) => matches(t, f, today)), total: all.length };
+    return { status, tasks: all.filter((t) => matches(t, f, today)), total: Math.max(all.length, totals?.[status.id] ?? 0) };
   });
 }
 
