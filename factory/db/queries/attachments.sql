@@ -30,7 +30,8 @@ WHERE project_id = $1 AND (path = sqlc.arg(from_path)::text OR starts_with(path,
 -- name: ClaimedAttachment :one
 SELECT a.project_id FROM task_attachments a
 JOIN task_claims c ON c.task_id = a.task_id
-WHERE a.task_id = $1 AND a.path = $2 AND c.token_id = $3 AND c.lease_until >= now();
+WHERE a.task_id = sqlc.arg(task_id) AND a.path = sqlc.arg(path) AND c.token_id = sqlc.arg(token_id) AND c.lease_until >= now()
+  AND (sqlc.narg(claim_id)::bigint IS NULL OR c.claim_id = sqlc.narg(claim_id));
 
 -- name: DetachPath :execrows
 DELETE FROM task_attachments WHERE project_id = $1 AND path = $2;

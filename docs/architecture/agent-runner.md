@@ -13,7 +13,9 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   `queue.Rank`'s single order (priority → due → unblocks → blast radius → board position), chosen
   under the project lock like any claim. The daemon never merges queues client-side.
 - **The daemon holds the claim, the agent does the work.** osf heartbeats every lease, rebases the
-  branch onto the freshly fetched default branch (a conflict aborts it and pushes as is), pushes
+  branch onto the freshly fetched default branch (a conflict aborts it and pushes as is), sends a
+  synchronous heartbeat (a daemon that was offline past its lease gets 410 and pushes nothing: the
+  claim is kept as lost, no PR, no release; the fresh lease then covers the push), pushes
   with `--force-with-lease` pinned to the last remote commit the branch holds, opens the PR, then
   completes or releases. The agent only reads, edits and commits, then answers
   with one JSON object. A crashed agent can't leave a claim half-handed-back.

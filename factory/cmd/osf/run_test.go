@@ -92,16 +92,25 @@ exit 1
 			}
 			role, key, _ := strings.Cut(queue[0], ":")
 			queue = queue[1:]
-			json.NewEncoder(w).Encode(map[string]any{"role": role, "heartbeat_secs": 30,
+			json.NewEncoder(w).Encode(map[string]any{"role": role, "heartbeat_secs": 30, "claim_id": 77,
 				"branch": strings.ToLower(key) + "-x", "task": map[string]string{"id": key, "key": key, "title": "t " + key}})
 		case len(parts) == 5 && parts[4] == "heartbeat":
+			if r.URL.Query().Get("claim") != "77" {
+				t.Errorf("heartbeat without the claim id: %s", r.URL)
+			}
 			w.Write([]byte("{}"))
 		case len(parts) == 5 && parts[4] == "complete":
+			if r.URL.Query().Get("claim") != "77" {
+				t.Errorf("complete without the claim id: %s", r.URL)
+			}
 			var b map[string]any
 			json.NewDecoder(r.Body).Decode(&b)
 			done[parts[3]] = b
 			w.WriteHeader(204)
 		case len(parts) == 5 && parts[4] == "release":
+			if r.URL.Query().Get("claim") != "77" {
+				t.Errorf("release without the claim id: %s", r.URL)
+			}
 			var b map[string]any
 			json.NewDecoder(r.Body).Decode(&b)
 			released[parts[3]] = fmt.Sprint(b["reason"], ": ", b["note"])
@@ -185,6 +194,89 @@ exit 1
 		"--app-name=osf -- OSF-4 failed agent: claude: exit status 1",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("notifications: %q", got)
+	}
+}
+
+// A daemon whose claim is gone (the factory answers 410 to the heartbeat sent
+// just before the push) pushes nothing, opens no PR, releases nothing and
+// keeps its worktree.
+func TestRunDaemonFence(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "bin")
+	os.Mkdir(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
+cat >/dev/null
+echo x > work.txt && git add work.txt && git commit -qm "OSF-1 work"
+printf '{"type":"result","is_error":false,"result":"{\\"summary\\":\\"did it\\"}"}\n'
+`), 0o755)
+	os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\ntouch \"$FAKE_GH_CALLED\"\necho https://github.com/a/b/pull/9\n"), 0o755)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_GH_CALLED", filepath.Join(tmp, "gh-called"))
+
+	ctx := context.Background()
+	origin, repo := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "repo")
+	for _, args := range [][]string{
+		{"init", "-q", "--bare", "-b", "main", origin},
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "config", "user.email", "t@t"}, {"-C", repo, "config", "user.name", "t"},
+		{"-C", repo, "commit", "-q", "--allow-empty", "-m", "base"},
+		{"-C", repo, "remote", "add", "origin", origin},
+		{"-C", repo, "push", "-q", "origin", "main"},
+	} {
+		if _, err := git(ctx, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(repo)
+
+	var mu sync.Mutex
+	var calls []string
+	queue := []string{"OSF-1"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		switch {
+		case r.URL.Path == "/agent/claim":
+			if len(queue) == 0 {
+				w.WriteHeader(204)
+				return
+			}
+			key := queue[0]
+			queue = queue[1:]
+			json.NewEncoder(w).Encode(map[string]any{"role": "code", "heartbeat_secs": 30, "claim_id": 5,
+				"branch": "osf-1-x", "task": map[string]string{"id": key, "key": key, "title": "t"}})
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			if r.URL.Query().Get("claim") != "5" {
+				t.Errorf("heartbeat without the claim id: %s", r.URL)
+			}
+			http.Error(w, "you no longer hold this task", http.StatusGone)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	o := runOpts{slots: 1, poll: time.Second, timeout: time.Minute, max: 1, noNotify: true, model: map[string]string{}}
+	if err := runDaemon(ctx, newClient(config{URL: srv.URL, Token: "osf_x"}), o); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := git(ctx, "-C", origin, "rev-parse", "--verify", "refs/heads/osf-1-x"); err == nil {
+		t.Fatal("a stale claim pushed its branch")
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "gh-called")); err == nil {
+		t.Fatal("a stale claim opened a PR")
+	}
+	for _, c := range calls {
+		if strings.HasSuffix(c, "/complete") || strings.HasSuffix(c, "/release") {
+			t.Fatalf("a stale claim handed back: %v", calls)
+		}
+	}
+	if _, err := os.Stat(".osf/wt/OSF-1"); err != nil {
+		t.Fatal("worktree not kept")
 	}
 }
 

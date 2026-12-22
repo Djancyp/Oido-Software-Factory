@@ -177,7 +177,7 @@ func (q *Queries) CreateAgentToken(ctx context.Context, arg CreateAgentTokenPara
 const createClaim = `-- name: CreateClaim :one
 INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, role, client, lease_until)
 VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8::float8))
-RETURNING lease_until
+RETURNING lease_until, claim_id
 `
 
 type CreateClaimParams struct {
@@ -191,7 +191,12 @@ type CreateClaimParams struct {
 	LeaseSecs  float64         `json:"lease_secs"`
 }
 
-func (q *Queries) CreateClaim(ctx context.Context, arg CreateClaimParams) (pgtype.Timestamptz, error) {
+type CreateClaimRow struct {
+	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+	ClaimID    pgtype.Int8        `json:"claim_id"`
+}
+
+func (q *Queries) CreateClaim(ctx context.Context, arg CreateClaimParams) (CreateClaimRow, error) {
 	row := q.db.QueryRow(ctx, createClaim,
 		arg.TaskID,
 		arg.ProjectID,
@@ -202,9 +207,9 @@ func (q *Queries) CreateClaim(ctx context.Context, arg CreateClaimParams) (pgtyp
 		arg.Client,
 		arg.LeaseSecs,
 	)
-	var lease_until pgtype.Timestamptz
-	err := row.Scan(&lease_until)
-	return lease_until, err
+	var i CreateClaimRow
+	err := row.Scan(&i.LeaseUntil, &i.ClaimID)
+	return i, err
 }
 
 const deleteClaim = `-- name: DeleteClaim :exec
@@ -227,7 +232,7 @@ func (q *Queries) ExpireTokenClaims(ctx context.Context, tokenID pgtype.UUID) er
 }
 
 const expiredClaim = `-- name: ExpiredClaim :one
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited, claim_id FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE
 `
 
 // Re-checked under the project lock: renewed meanwhile → no row.
@@ -247,12 +252,13 @@ func (q *Queries) ExpiredClaim(ctx context.Context, taskID pgtype.UUID) (TaskCla
 		&i.Note,
 		&i.NoteAt,
 		&i.NoteAudited,
+		&i.ClaimID,
 	)
 	return i, err
 }
 
 const expiredClaims = `-- name: ExpiredClaims :many
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited, claim_id FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100
 `
 
 // Expired claims, oldest first; the reaper locks each project in turn.
@@ -278,6 +284,7 @@ func (q *Queries) ExpiredClaims(ctx context.Context) ([]TaskClaim, error) {
 			&i.Note,
 			&i.NoteAt,
 			&i.NoteAudited,
+			&i.ClaimID,
 		); err != nil {
 			return nil, err
 		}
@@ -390,17 +397,20 @@ func (q *Queries) FirstRoleStatus(ctx context.Context, arg FirstRoleStatusParams
 }
 
 const getClaim = `-- name: GetClaim :one
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited FROM task_claims WHERE task_id = $1 AND token_id = $2
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited, claim_id FROM task_claims WHERE task_id = $1 AND token_id = $2
+  AND ($3::bigint IS NULL OR claim_id = $3)
 `
 
 type GetClaimParams struct {
 	TaskID  pgtype.UUID `json:"task_id"`
 	TokenID pgtype.UUID `json:"token_id"`
+	ClaimID pgtype.Int8 `json:"claim_id"`
 }
 
 // The holder's claim on a task, if it still holds it.
+// claim_id (NULL = legacy caller that sends none) must be the current claim's.
 func (q *Queries) GetClaim(ctx context.Context, arg GetClaimParams) (TaskClaim, error) {
-	row := q.db.QueryRow(ctx, getClaim, arg.TaskID, arg.TokenID)
+	row := q.db.QueryRow(ctx, getClaim, arg.TaskID, arg.TokenID, arg.ClaimID)
 	var i TaskClaim
 	err := row.Scan(
 		&i.TaskID,
@@ -415,6 +425,7 @@ func (q *Queries) GetClaim(ctx context.Context, arg GetClaimParams) (TaskClaim, 
 		&i.Note,
 		&i.NoteAt,
 		&i.NoteAudited,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -827,6 +838,7 @@ UPDATE task_claims c SET lease_until = now() + make_interval(secs => $1::float8)
     AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END
 FROM old
 WHERE c.task_id = $3 AND c.token_id = $4 AND c.lease_until >= now()
+  AND ($5::bigint IS NULL OR c.claim_id = $5)
 RETURNING c.lease_until, c.project_id, (c.note_audited IS NOT DISTINCT FROM now())::bool AS audit
 `
 
@@ -835,6 +847,7 @@ type RenewClaimParams struct {
 	Note      pgtype.Text `json:"note"`
 	TaskID    pgtype.UUID `json:"task_id"`
 	TokenID   pgtype.UUID `json:"token_id"`
+	ClaimID   pgtype.Int8 `json:"claim_id"`
 }
 
 type RenewClaimRow struct {
@@ -852,6 +865,7 @@ func (q *Queries) RenewClaim(ctx context.Context, arg RenewClaimParams) (RenewCl
 		arg.Note,
 		arg.TaskID,
 		arg.TokenID,
+		arg.ClaimID,
 	)
 	var i RenewClaimRow
 	err := row.Scan(&i.LeaseUntil, &i.ProjectID, &i.Audit)

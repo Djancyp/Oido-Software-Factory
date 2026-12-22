@@ -151,7 +151,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return err
 		}
 		if *note != "" {
-			return c.heartbeat(ctx, cl.Task.ID, *note)
+			return c.heartbeat(ctx, cl, *note)
 		}
 		return keepAlive(ctx, c, cl, func(err error) { fmt.Fprintln(os.Stderr, "osf: heartbeat:", err) })
 	case "done":
@@ -203,7 +203,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 				}
 			}
 		}
-		if err := c.complete(ctx, cl.Task.ID, body); err != nil {
+		if err := c.complete(ctx, cl, body); err != nil {
 			return err
 		}
 		clearTask()
@@ -219,7 +219,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := c.release(ctx, cl.Task.ID, *reason, *note, nil); err != nil {
+		if err := c.release(ctx, cl, *reason, *note, nil); err != nil {
 			return err
 		}
 		clearTask()
@@ -233,7 +233,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := c.comment(ctx, cl.Task.ID, args[0]); err != nil {
+		if err := c.comment(ctx, cl, args[0]); err != nil {
 			return err
 		}
 		fmt.Println("commented on", cl.Task.Key)
@@ -328,7 +328,7 @@ func keepAlive(ctx context.Context, c *client, cl claim, report func(error)) err
 			return nil
 		case <-t.C:
 		}
-		err := c.heartbeat(ctx, cl.Task.ID, "")
+		err := c.heartbeat(ctx, cl, "")
 		if isStatus(err, 410) {
 			return fmt.Errorf("lost %s: %w", cl.Task.Key, err)
 		} else if err != nil && ctx.Err() == nil {

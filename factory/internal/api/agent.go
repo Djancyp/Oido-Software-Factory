@@ -349,7 +349,8 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			"repos":          orEmpty(repos),
 			"attachments":    atts,       // paths; GET /agent/claims/{id}/attachments/content?path=
 			"comments":       discussion, // the newest, oldest first; reply with POST /agent/claims/{id}/comments
-			"lease_until":    lease,
+			"lease_until":    lease.LeaseUntil,
+			"claim_id":       lease.ClaimID.Int64, // fencing token: send as ?claim= on every call for this claim
 			"heartbeat_secs": int(LeaseDuration.Seconds() / 3),
 			// a PR whose title or branch names the key links to the task, and
 			// merging it moves the task to done (agent-queue.md step 5)
@@ -434,7 +435,18 @@ func (s *Server) claimedAttachment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	pid, err := s.Q.ClaimedAttachment(r.Context(), store.ClaimedAttachmentParams{TaskID: tid, Path: p, TokenID: agentOf(r.Context()).ID})
+	claimID, ok := claimParam(w, r)
+	if !ok {
+		return
+	}
+	pid, err := s.Q.ClaimedAttachment(r.Context(), store.ClaimedAttachmentParams{TaskID: tid, Path: p, TokenID: agentOf(r.Context()).ID, ClaimID: claimID})
+	if errors.Is(err, pgx.ErrNoRows) && claimID.Valid {
+		// a stale claim id is "gone", not "no such file"
+		if _, e := s.Q.GetClaim(r.Context(), store.GetClaimParams{TaskID: tid, TokenID: agentOf(r.Context()).ID, ClaimID: claimID}); errors.Is(e, pgx.ErrNoRows) {
+			gone(w)
+			return
+		}
+	}
 	if s.writeErr(w, r, err) {
 		return
 	}
@@ -471,9 +483,13 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		note.Valid = true
 	}
+	claimID, ok := claimParam(w, r)
+	if !ok {
+		return
+	}
 	var lease pgtype.Timestamptz
 	err := s.tx(r.Context(), func(q *store.Queries) error {
-		c, err := q.RenewClaim(r.Context(), store.RenewClaimParams{LeaseSecs: LeaseDuration.Seconds(), Note: note, TaskID: tid, TokenID: agentOf(r.Context()).ID})
+		c, err := q.RenewClaim(r.Context(), store.RenewClaimParams{LeaseSecs: LeaseDuration.Seconds(), Note: note, TaskID: tid, TokenID: agentOf(r.Context()).ID, ClaimID: claimID})
 		if err != nil {
 			return err
 		}
@@ -928,15 +944,37 @@ func (s *Server) fileTask(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// claimParam reads ?claim=<claim_id>, the fencing token of the claim a call is
+// for: a call from an old claim of the same token (the lease ran out and the
+// task was reclaimed) then gets 410 instead of acting on the new one. Absent
+// = no check, so osf binaries that don't send it keep working.
+// ponytail: make it required (400) once every supported osf sends it.
+func claimParam(w http.ResponseWriter, r *http.Request) (pgtype.Int8, bool) {
+	v := r.URL.Query().Get("claim")
+	if v == "" {
+		return pgtype.Int8{}, true
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		badRequest(w, "claim must be the claim_id of your claim")
+		return pgtype.Int8{}, false
+	}
+	return pgtype.Int8{Int64: n, Valid: true}, true
+}
+
 // withClaim runs fn under the project lock while the caller holds a live
 // claim on tid; else 410.
 func (s *Server) withClaim(w http.ResponseWriter, r *http.Request, tid pgtype.UUID, fn func(context.Context, *store.Queries, store.TaskClaim) error) {
 	ctx, ag := r.Context(), agentOf(r.Context())
+	claimID, ok := claimParam(w, r)
+	if !ok {
+		return
+	}
 	err := s.tx(ctx, func(q *store.Queries) error {
 		if _, err := q.LockProjectByID(ctx, ag.ProjectID); err != nil {
 			return err
 		}
-		c, err := q.GetClaim(ctx, store.GetClaimParams{TaskID: tid, TokenID: ag.ID})
+		c, err := q.GetClaim(ctx, store.GetClaimParams{TaskID: tid, TokenID: ag.ID, ClaimID: claimID})
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && c.LeaseUntil.Time.Before(time.Now()) {
 			return errGone
 		} else if err != nil {

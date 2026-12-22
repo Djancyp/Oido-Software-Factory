@@ -427,7 +427,7 @@ func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map
 	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 	if cl.Role == "code" {
-		if res, err = codeHandBack(hctx, wt, base, cl, res); err != nil {
+		if res, err = codeHandBack(hctx, wt, base, cl, res, func(ctx context.Context) error { return c.heartbeat(ctx, cl, "") }); err != nil {
 			return nil, "", err
 		}
 	}
@@ -446,7 +446,7 @@ func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map
 		res["checks"] = out
 	}
 	res["usage"] = used
-	return res, "hand-back rejected: ", c.complete(hctx, cl.Task.ID, res)
+	return res, "hand-back rejected: ", c.complete(hctx, cl, res)
 }
 
 // clip cuts s to at most n runes, marking a cut with "…".
@@ -468,7 +468,12 @@ func retryNote(failure string) string {
 
 // codeHandBack commits what the agent left uncommitted, pushes, opens the
 // PR and builds the complete body. No changes = nothing to hand back.
-func codeHandBack(ctx context.Context, wt, base string, cl claim, res map[string]any) (map[string]any, error) {
+//
+// fence runs just before the push: a synchronous heartbeat. A daemon that was
+// offline past its lease must not push for a ticket someone else now holds
+// (410 → nothing is pushed). A fresh heartbeat renews the lease for the
+// lease duration, so only moving the task on the board can take it during the push.
+func codeHandBack(ctx context.Context, wt, base string, cl claim, res map[string]any, fence func(context.Context) error) (map[string]any, error) {
 	summary, _ := res["summary"].(string)
 	if strings.TrimSpace(summary) == "" {
 		return nil, errors.New("the agent's result has no summary")
@@ -491,6 +496,9 @@ func codeHandBack(ctx context.Context, wt, base string, cl claim, res map[string
 		base = b
 	} else {
 		log.Printf("%s: rebase onto the default branch conflicts; pushing as is", cl.Task.Key)
+	}
+	if err := fence(ctx); err != nil {
+		return nil, err
 	}
 	commits := commitsSince(ctx, wt, base)
 	cl.PRBody = summary + "\n\nCloses " + cl.Task.Key + " (Oido Software Factory, osf run)."
@@ -540,7 +548,7 @@ func rebaseOnDefault(ctx context.Context, wt, branch string) (base, lease string
 func release(c *client, o runOpts, cl claim, reason, note string, used []runUsage) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := c.release(ctx, cl.Task.ID, reason, note, used); err != nil && !isStatus(err, 410) {
+	if err := c.release(ctx, cl, reason, note, used); err != nil && !isStatus(err, 410) {
 		log.Printf("%s: release: %v", cl.Task.Key, err)
 	}
 	notify(o, cl.Task.Key, reason, note)

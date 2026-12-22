@@ -166,8 +166,9 @@ var errNothing = errors.New("nothing ready")
 
 // claim is the factory's claim response (internal/api/agent.go).
 type claim struct {
-	Role string `json:"role"`
-	Task struct {
+	ClaimID int64  `json:"claim_id"` // fencing token: sent as ?claim= so a stale run's calls get 410 (0 = old factory: none)
+	Role    string `json:"role"`
+	Task    struct {
 		ID          string `json:"id"`
 		Key         string `json:"key"`
 		Title       string `json:"title"`
@@ -289,31 +290,36 @@ func (c *client) heldClaims(ctx context.Context) ([]string, error) {
 	return keys, nil
 }
 
+// path: this claim's endpoint, bound to its claim_id.
+func (cl claim) path(suffix string) string {
+	return fmt.Sprintf("/agent/claims/%s%s?claim=%d", cl.Task.ID, suffix, cl.ClaimID)
+}
+
 // heartbeat renews the lease; note (optional) is what the agent is doing now.
-func (c *client) heartbeat(ctx context.Context, taskID, note string) error {
+func (c *client) heartbeat(ctx context.Context, cl claim, note string) error {
 	var body any
 	if note != "" {
 		body = map[string]string{"note": note}
 	}
-	return c.do(ctx, "/agent/claims/"+taskID+"/heartbeat", body, &struct{}{})
+	return c.do(ctx, cl.path("/heartbeat"), body, &struct{}{})
 }
 
-func (c *client) complete(ctx context.Context, taskID string, body map[string]any) error {
-	return c.do(ctx, "/agent/claims/"+taskID+"/complete", body, nil)
+func (c *client) complete(ctx context.Context, cl claim, body map[string]any) error {
+	return c.do(ctx, cl.path("/complete"), body, nil)
 }
 
 // release gives the claim back; u: what osf run's agent runs used (nil: none).
-func (c *client) release(ctx context.Context, taskID, reason, note string, u []runUsage) error {
+func (c *client) release(ctx context.Context, cl claim, reason, note string, u []runUsage) error {
 	body := map[string]any{"reason": reason, "note": note}
 	if len(u) > 0 {
 		body["usage"] = u
 	}
-	return c.do(ctx, "/agent/claims/"+taskID+"/release", body, nil)
+	return c.do(ctx, cl.path("/release"), body, nil)
 }
 
 // comment adds a markdown comment to the claimed ticket.
-func (c *client) comment(ctx context.Context, taskID, body string) error {
-	return c.do(ctx, "/agent/claims/"+taskID+"/comments", map[string]string{"body": body}, nil)
+func (c *client) comment(ctx context.Context, cl claim, body string) error {
+	return c.do(ctx, cl.path("/comments"), map[string]string{"body": body}, nil)
 }
 
 func (c *client) file(ctx context.Context, title, desc, from string) (string, error) {
@@ -344,7 +350,7 @@ func (c *client) saveAttachment(ctx context.Context, cl claim, path string) (str
 		return "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(c.cfg.URL, "/")+
-		"/agent/claims/"+cl.Task.ID+"/attachments/content?path="+url.QueryEscape(path), nil)
+		cl.path("/attachments/content")+"&path="+url.QueryEscape(path), nil)
 	if err != nil {
 		return "", err
 	}

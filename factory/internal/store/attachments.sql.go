@@ -33,17 +33,24 @@ const claimedAttachment = `-- name: ClaimedAttachment :one
 SELECT a.project_id FROM task_attachments a
 JOIN task_claims c ON c.task_id = a.task_id
 WHERE a.task_id = $1 AND a.path = $2 AND c.token_id = $3 AND c.lease_until >= now()
+  AND ($4::bigint IS NULL OR c.claim_id = $4)
 `
 
 type ClaimedAttachmentParams struct {
 	TaskID  pgtype.UUID `json:"task_id"`
 	Path    string      `json:"path"`
 	TokenID pgtype.UUID `json:"token_id"`
+	ClaimID pgtype.Int8 `json:"claim_id"`
 }
 
 // The attachment, if the token's live claim is on its task (ADR-F4).
 func (q *Queries) ClaimedAttachment(ctx context.Context, arg ClaimedAttachmentParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, claimedAttachment, arg.TaskID, arg.Path, arg.TokenID)
+	row := q.db.QueryRow(ctx, claimedAttachment,
+		arg.TaskID,
+		arg.Path,
+		arg.TokenID,
+		arg.ClaimID,
+	)
 	var project_id pgtype.UUID
 	err := row.Scan(&project_id)
 	return project_id, err
