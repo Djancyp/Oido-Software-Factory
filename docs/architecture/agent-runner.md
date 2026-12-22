@@ -55,9 +55,23 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   hands back with that reason and note, 410 stops the agent with nothing released, Ctrl-C releases
   every held ticket ("osf run was stopped"), and a timeout releases at once (a retry would spend
   another `--timeout`).
+- **Environment.** Agents read untrusted ticket and repo text (prompt injection), and the `git
+  push`/`gh`/`osf` deny rules don't stop `env` or `curl`. The daemon holds every credential an agent
+  could misuse and the agent needs none: it never pushes or calls the factory. So `cmd.Env` is built
+  from an allowlist, never `os.Environ()` (`agentEnv`, run.go). Both agents: `PATH HOME USER LOGNAME
+  SHELL LANG LANGUAGE LC_* TERM COLORTERM TZ TMPDIR XDG_{CONFIG,DATA,CACHE,STATE}_HOME XDG_RUNTIME_DIR`,
+  toolchain `GOPATH GOCACHE GOMODCACHE GOFLAGS GOTOOLCHAIN GOPROXY GOPRIVATE GONOSUMDB CGO_ENABLED
+  NODE_OPTIONS NPM_CONFIG_CACHE`, `SSL_CERT_FILE SSL_CERT_DIR`, and `HTTP(S)_PROXY`/`NO_PROXY` (either
+  case). claude adds `ANTHROPIC_*` and `CLAUDE_*`; `AWS_*` only when `CLAUDE_CODE_USE_BEDROCK` is set;
+  `GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT CLOUD_ML_REGION` only when
+  `CLAUDE_CODE_USE_VERTEX` is set. opencode adds `OPENCODE_*` and the provider keys it reads
+  (`opencodeEnv`, one line per provider). `OSF_*`, `GH_*` and `GITHUB_*` are never passed, whatever
+  else matches. `osf run --env NAME` (repeatable) passes one more daemon variable through by name,
+  e.g. `DATABASE_URL` for project tests; the value is never on the command line, and `--env OSF_TOKEN`
+  / `GH_TOKEN` is logged and ignored.
 - **Guardrails.** `--timeout 45m` per agent run (agent killed, ticket released), `--retries 1`
   extra runs after a failed one before release, `--max N` claims per run, `--agent`, `--model-code` /
-  `--model-refine`.
+  `--model-refine`, `--env NAME`.
 - **Idle.** Polls every `--poll 2m`; a finished slot claims again at once.
 - **Pause.** `osf pause` creates `.osf/paused` in the repo root, `osf resume` removes it. A file, not
   a signal: it survives daemon restarts, people can see it, and no PID is needed. While it exists the
