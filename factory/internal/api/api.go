@@ -49,6 +49,7 @@ func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /me", requireUser(s.me))
 	mux.Handle("GET /projects", requireUser(s.listProjects))
+	mux.Handle("GET /projects/stats", requireUser(s.projectStats))
 	mux.Handle("POST /projects", requireUser(s.createProject))
 	mux.Handle("GET /projects/{id}", requireUser(s.getProject))
 	mux.Handle("PATCH /projects/{id}", requireUser(s.renameProject))
@@ -101,6 +102,18 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	if ps == nil {
 		ps = []store.Project{}
+	}
+	writeJSON(w, http.StatusOK, ps)
+}
+
+func (s *Server) projectStats(w http.ResponseWriter, r *http.Request) {
+	ps, err := s.Q.ListProjectStats(r.Context(), userID(r.Context()))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if ps == nil {
+		ps = []store.ListProjectStatsRow{}
 	}
 	writeJSON(w, http.StatusOK, ps)
 }
