@@ -569,7 +569,7 @@ export function Board({
 
       {listView ? (
         <ListView
-          groups={groupByStatus(view, filters)}
+          groups={groupByStatus(view, filters, undefined, Object.fromEntries(view.statuses.map((s) => [s.id, counts(s.id)])))}
           filtering={filtering}
           label={`${view.project.name} tasks by status`}
           projectKey={view.project.key}
