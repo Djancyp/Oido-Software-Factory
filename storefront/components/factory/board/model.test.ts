@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { afterIdOf, extendSelection, isOverdue, pruneSelection, reduce, subtaskProgress, toggleSelection, toView, unpredicted, type Board, type Status } from "./model.ts";
+import { afterIdOf, extendSelection, isOverdue, pruneSelection, reduce, subtaskProgress, toggleSelection, toView, unpredicted, type Board, type Status, type Task } from "./model.ts";
 
 test("selection: ids that left the screen are pruned, order kept", () => {
   const sel = ["c", "a", "b"];
@@ -56,6 +56,12 @@ test("move within a column, and unknown ids are no-ops", () => {
   const v = reduce(v0, { type: "move", taskId: "t1", statusId: "todo", afterId: "t2" });
   assert.deepEqual(v.columns.todo.map((t) => t.id), ["t2", "t1"]);
   assert.equal(reduce(v0, { type: "move", taskId: "nope", statusId: "todo", afterId: null }), v0);
+});
+
+test("create puts the new task at the top of its column, like the server does", () => {
+  const v = reduce(toView(board), { type: "create", task: { id: "new", status_id: "todo" } as unknown as Task });
+  assert.deepEqual(v.columns.todo.map((t) => t.id), ["new", "t1", "t2"]);
+  assert.deepEqual(v.columns.done.map((t) => t.id), ["t3"]);
 });
 
 test("statuses: add, move, rename, delete only when empty", () => {
