@@ -145,29 +145,14 @@ func (s *Server) markNotificationsRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The scope comes from the query string only, like every other notification
+	// endpoint. A body is refused rather than ignored: a caller that still puts
+	// project_id in the body would otherwise mark every notification read.
 	if r.Body != nil && r.ContentLength != 0 {
-		var body struct {
-			ProjectID string `json:"project_id"`
-			TaskID    string `json:"task_id"`
-		}
-		if !decode(w, r, &body) {
+		var b [1]byte
+		if n, _ := r.Body.Read(b[:]); n > 0 {
+			http.Error(w, "request body not accepted: pass project_id/task_id in the query string", http.StatusBadRequest)
 			return
-		}
-		if body.ProjectID != "" {
-			if pid.Scan(body.ProjectID) != nil {
-				http.Error(w, "project_id must be a uuid", http.StatusBadRequest)
-				return
-			}
-		}
-		if body.TaskID != "" {
-			if tid.Scan(body.TaskID) != nil {
-				http.Error(w, "task_id must be a uuid", http.StatusBadRequest)
-				return
-			}
-			if !pid.Valid {
-				http.Error(w, "task_id requires project_id", http.StatusBadRequest)
-				return
-			}
 		}
 	}
 	ctx := r.Context()
