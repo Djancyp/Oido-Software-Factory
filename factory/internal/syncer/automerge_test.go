@@ -187,7 +187,7 @@ func TestAutoMerge(t *testing.T) {
 	ev := func(key string, payload map[string]any) {
 		t.Helper()
 		payload["repository"] = map[string]any{"id": repoID}
-		if err := s.HandleEvent(ctx, key, mustJSON(payload)); err != nil {
+		if err := s.HandleEvent(ctx, key, mustJSON(payload), ""); err != nil {
 			t.Fatalf("%s: %v", key, err)
 		}
 	}

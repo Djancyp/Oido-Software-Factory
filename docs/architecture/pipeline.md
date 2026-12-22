@@ -407,6 +407,12 @@ touches?, blockers?, priority?, split?}`; refine fields on a code claim → 400.
      the agent to fix it on the same branch. The agent's PR is reused, so the loop is push → CI → done.
    - Round cap: the 4th feedback parks the task in the first plain todo column, not actionable, for a
      person (`MaxFeedbackRounds = 3`).
+   - Replays: GitHub redeliveries and the retry queue can send an event twice, and feedback is the one
+     non-idempotent effect (audit row, notifications, a round counted). It is deduped by
+     `X-GitHub-Delivery` (the AMQP MessageId) per task in `processed_deliveries` (migration 000037),
+     marked in the same transaction as the effects, so a failed attempt leaves no mark; rows are pruned
+     after 7 days. A different delivery id for the same failure is a different event: the per-SHA and
+     category rule above still limits it.
    - Approvals are recorded (badge) and do nothing else: a person merges (ADR-P05).
    - Static vs dynamic split (migration 000027, ADR-P07): gateway forwards `check_run` too;
      `pr_checks` is one row per run (`name`, `category`, `url`; name `''` = a whole suite);

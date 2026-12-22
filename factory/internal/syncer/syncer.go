@@ -67,6 +67,11 @@ func (s *Syncer) Run(ctx context.Context) {
 			lastReconcile = time.Now()
 			s.ReconcileDue(ctx)
 			s.ReconcilePRsDue(ctx)
+			if n, err := s.Q.PruneDeliveries(ctx); err != nil {
+				slog.Warn("prune processed deliveries", "err", err)
+			} else if n > 0 {
+				slog.Info("pruned processed deliveries", "rows", n)
+			}
 		}
 		select {
 		case <-ctx.Done():

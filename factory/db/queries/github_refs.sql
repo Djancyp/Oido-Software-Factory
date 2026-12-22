@@ -43,6 +43,13 @@ LIMIT $1;
 -- name: MarkPRChecked :exec
 UPDATE task_pull_requests SET checked_at = $3 WHERE github_repo_id = $1 AND number = $2;
 
+-- First time this delivery feeds this task? 0 rows = already applied: skip.
+-- name: MarkDelivery :execrows
+INSERT INTO processed_deliveries (delivery_id, task_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: PruneDeliveries :execrows
+DELETE FROM processed_deliveries WHERE processed_at < now() - interval '7 days';
+
 -- Checks on the PR's newest head SHA. checks: worst of all (failure >
 -- pending > success); static_checks / dynamic_checks: the same over that
 -- category, the project's check_categories override applied; '' = no runs.
