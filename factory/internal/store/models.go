@@ -613,6 +613,7 @@ type TaskPullRequest struct {
 	State        string             `json:"state"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 	ReviewState  pgtype.Text        `json:"review_state"`
+	CheckedAt    pgtype.Timestamptz `json:"checked_at"`
 }
 
 type TaskTag struct {

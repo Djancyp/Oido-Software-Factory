@@ -361,6 +361,9 @@ tasks not claimed).
      repo (`task_pull_requests`, migration 000010; older events dropped). Merged → task to the first
      done column, which closes a linked issue through the outbox. Claim responses suggest a branch
      (`osf-42-fix-login`), so an agent's PR links itself.
+   - A missed webhook must not leave a task in Review: open PRs are re-read from GitHub every 15 min
+     (`checked_at`, migration 000036; 20 per minute, rate-limit aware) through the same
+     `ApplyPullRequest`, so the result is idempotent. No auto-merge from the poll.
    - Board: PR badge on cards (open / merged), PR list in the panel.
    - Instead of the agent writing a PR link onto the issue (an outward write on every complete), the
      PR links by key; the agent's `pr_url` stays in agent activity.

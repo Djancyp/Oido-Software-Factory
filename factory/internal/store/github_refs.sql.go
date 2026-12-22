@@ -242,6 +242,61 @@ func (q *Queries) ListProjectPRs(ctx context.Context, projectID pgtype.UUID) ([]
 	return items, nil
 }
 
+const markPRChecked = `-- name: MarkPRChecked :exec
+UPDATE task_pull_requests SET checked_at = $3 WHERE github_repo_id = $1 AND number = $2
+`
+
+type MarkPRCheckedParams struct {
+	GithubRepoID int64              `json:"github_repo_id"`
+	Number       int32              `json:"number"`
+	CheckedAt    pgtype.Timestamptz `json:"checked_at"`
+}
+
+// Every row of the PR.
+func (q *Queries) MarkPRChecked(ctx context.Context, arg MarkPRCheckedParams) error {
+	_, err := q.db.Exec(ctx, markPRChecked, arg.GithubRepoID, arg.Number, arg.CheckedAt)
+	return err
+}
+
+const openPRsDueForReconcile = `-- name: OpenPRsDueForReconcile :many
+SELECT tp.github_repo_id, tp.number, max(pr.installation_id)::bigint AS installation_id
+FROM task_pull_requests tp
+JOIN project_repos pr ON pr.project_id = tp.project_id AND pr.github_repo_id = tp.github_repo_id
+WHERE tp.state = 'open'
+GROUP BY tp.github_repo_id, tp.number
+HAVING bool_or(tp.checked_at IS NULL OR tp.checked_at < now() - interval '15 minutes')
+ORDER BY min(tp.checked_at) NULLS FIRST
+LIMIT $1
+`
+
+type OpenPRsDueForReconcileRow struct {
+	GithubRepoID   int64 `json:"github_repo_id"`
+	Number         int32 `json:"number"`
+	InstallationID int64 `json:"installation_id"`
+}
+
+// One row per open PR not re-read from GitHub for 15 minutes (never-checked
+// first, then oldest): a PR can name several tasks, in several projects.
+func (q *Queries) OpenPRsDueForReconcile(ctx context.Context, limit int32) ([]OpenPRsDueForReconcileRow, error) {
+	rows, err := q.db.Query(ctx, openPRsDueForReconcile, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OpenPRsDueForReconcileRow
+	for rows.Next() {
+		var i OpenPRsDueForReconcileRow
+		if err := rows.Scan(&i.GithubRepoID, &i.Number, &i.InstallationID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const otherCheckFailed = `-- name: OtherCheckFailed :one
 SELECT EXISTS (SELECT 1 FROM pr_checks
                WHERE github_repo_id = $1 AND pr_number = $2 AND head_sha = $3 AND category = $4 AND name <> ''

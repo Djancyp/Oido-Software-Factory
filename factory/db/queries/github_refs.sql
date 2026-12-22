@@ -27,6 +27,22 @@ ON CONFLICT (task_id, github_repo_id, number) DO UPDATE
 SET title = EXCLUDED.title, url = EXCLUDED.url, state = EXCLUDED.state, updated_at = EXCLUDED.updated_at
 WHERE task_pull_requests.updated_at <= EXCLUDED.updated_at;
 
+-- One row per open PR not re-read from GitHub for 15 minutes (never-checked
+-- first, then oldest): a PR can name several tasks, in several projects.
+-- name: OpenPRsDueForReconcile :many
+SELECT tp.github_repo_id, tp.number, max(pr.installation_id)::bigint AS installation_id
+FROM task_pull_requests tp
+JOIN project_repos pr ON pr.project_id = tp.project_id AND pr.github_repo_id = tp.github_repo_id
+WHERE tp.state = 'open'
+GROUP BY tp.github_repo_id, tp.number
+HAVING bool_or(tp.checked_at IS NULL OR tp.checked_at < now() - interval '15 minutes')
+ORDER BY min(tp.checked_at) NULLS FIRST
+LIMIT $1;
+
+-- Every row of the PR.
+-- name: MarkPRChecked :exec
+UPDATE task_pull_requests SET checked_at = $3 WHERE github_repo_id = $1 AND number = $2;
+
 -- Checks on the PR's newest head SHA. checks: worst of all (failure >
 -- pending > success); static_checks / dynamic_checks: the same over that
 -- category, the project's check_categories override applied; '' = no runs.
