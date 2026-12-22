@@ -199,6 +199,80 @@ export function statusTotals(board: Partial<Pick<Board, "task_counts">>): Record
 
 export const remainingCount = (total: number, loaded: number) => Math.max(0, (total || 0) - (loaded || 0));
 
+// What the client fetched past a column's first page (GET /tasks), and the
+// paging state after its last fetch. Kept across router.refresh().
+export type Loaded = { tasks: Task[] } & PageState;
+export type LoadedColumns = Record<string, Loaded>; // status id →
+
+// A refresh (SSE, focus, after a mutation) brings a fresh first page per
+// status; this re-merges it with the deeper rows already loaded instead of
+// dropping them. Per status:
+// - no more pages: the first page is the whole column, held rows go;
+// - held rows at or before the first page's last position that it doesn't
+//   have were deleted, archived or moved out: they go too (no ghosts);
+// - a row in any fresh first page is fresh truth: its held copy goes, also
+//   from other columns; between held copies the newer updated_at wins;
+// - with deeper rows left, cursor and has_more stay those of the deepest
+//   fetch, so the next scroll doesn't re-fetch pages already held.
+// Pure and idempotent: merging the same board twice gives the same result.
+export function mergeLoaded(
+  board: Pick<Board, "statuses" | "tasks"> & Partial<Pick<Board, "task_pages">>,
+  loaded: LoadedColumns,
+): { tasks: Task[]; pages: Record<string, PageState> } {
+  const fresh = new Map<string, Task[]>();
+  for (const t of board.tasks) fresh.set(t.status_id, [...(fresh.get(t.status_id) ?? []), t]);
+  const freshIds = new Set(board.tasks.map((t) => t.id));
+  const newest = new Map<string, Task>(); // id → winning held copy
+  for (const col of Object.values(loaded)) {
+    for (const t of col?.tasks ?? []) {
+      const had = newest.get(t.id);
+      if (!had || time(t.updated_at) > time(had.updated_at)) newest.set(t.id, t);
+    }
+  }
+  const tasks: Task[] = [];
+  const pages: Record<string, PageState> = {};
+  for (const s of board.statuses) {
+    const first = [...(fresh.get(s.id) ?? [])].sort(byPos);
+    const page = pageStateOf(board, s.id);
+    const held = loaded[s.id];
+    const last = first.at(-1)?.position ?? "";
+    const deeper =
+      page.has_more && held
+        ? held.tasks.filter((t) => t.status_id === s.id && !freshIds.has(t.id) && newest.get(t.id) === t && t.position > last)
+        : [];
+    tasks.push(...mergeTaskPages(deeper, first));
+    pages[s.id] = deeper.length ? applyTaskPage(page, held!) : page;
+  }
+  return { tasks, pages };
+}
+
+// The after_id that puts taskId at the very end of a fully loaded column
+// (the task itself skipped, it may already be there). null = empty column.
+export function endAfterId(column: Pick<Task, "id">[], taskId: string): string | null {
+  return column.filter((t) => t.id !== taskId).at(-1)?.id ?? null;
+}
+
+// after_id for a card dropped into a column. ids: the column's loaded (or,
+// when filtering, visible) ids in on-screen order with the card in place.
+// undefined = it lands after the last loaded row of a column with more
+// pages: that isn't the column's end, so load the rest and use endAfterId.
+// A filtered drop keeps the visible-neighbour rule: the neighbour is a valid
+// position in the full column too.
+export function dropAfterId(ids: string[], taskId: string, page: PageState, filtered: boolean): string | null | undefined {
+  const i = ids.indexOf(taskId);
+  if (i >= 0 && i === ids.length - 1 && page.has_more && !filtered) return undefined;
+  return afterIdOf(ids, taskId);
+}
+
+// after_id that moves status ids[i] dir places left (-1) or right (1).
+// Statuses are never paged, so the loaded list is the whole board.
+export function moveColumnAfterId(ids: string[], i: number, dir: number): string | null {
+  const moved = [...ids];
+  const [id] = moved.splice(i, 1);
+  moved.splice(Math.max(0, Math.min(moved.length, i + dir)), 0, id);
+  return afterIdOf(moved, id);
+}
+
 export function findColumn(columns: Columns, taskId: string) {
   return Object.keys(columns).find((sid) => columns[sid].some((t) => t.id === taskId));
 }

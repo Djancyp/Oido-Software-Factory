@@ -278,6 +278,15 @@ CREATE TABLE task_tags (
   browser (`useLiveBoard`) debounces 300 ms and `router.refresh()`es through the normal owner-checked
   read. It also refreshes on stream reconnect and tab focus, covering notifications lost while
   LISTEN reconnects. The stream goes straight to factory via Traefik (cookie forwardAuth).
+  Since ADR-B08 the refresh brings only each column's first page. It doesn't replace the columns:
+  the board keeps the pages it loaded further down and re-merges the fresh first page with them
+  (`mergeLoaded` in `components/factory/board/model.ts`, pure and idempotent, so an SSE burst plus
+  the `open` event give the same board). A loaded row at or before the first page's last position
+  that the page doesn't have was deleted, archived or moved out, and is dropped; a row in any fresh
+  first page replaces its held copy in every column; with deeper rows left the column keeps the
+  cursor and `has_more` of its deepest fetch. Rows further down are as of their last load: the
+  board's own writes (moves, archive, bulk actions) re-read the touched columns as deep as they were
+  loaded, changes from elsewhere show there on the next load or reload.
 
 ### ADR-B06: One `GET /board` payload, client-side filtering
 - **Context**: Filters must feel instant; boards are hundreds, not millions, of tasks.
@@ -305,6 +314,14 @@ CREATE TABLE task_tags (
   created_at at read time* — breaks drag-and-drop ordering.
 - **Consequences**: + bounded reads at any size. − the client must page columns and filters see only
   loaded tasks; the agent queue breaks priority ties by board order, so it now takes the newest task first.
+- **`after_id` on partially loaded columns**: the server places a card right after `after_id` (null =
+  top), so a loaded neighbour is always a valid position, also next to a page boundary. The column's
+  last loaded row is not its end while `has_more`: "Move to" (card menu, task sheet) and a drop after
+  the last loaded row first load the column's remaining pages, then send the true last row
+  (`dropAfterId`/`endAfterId` in the board model). Fully loaded columns move at once, as before.
+  Filtered drops keep the visible-neighbour rule. Statuses are never paged, so column moves
+  (`moveColumnAfterId`) are unchanged. Columns with more pages show "Show more (n)", which loads the
+  next page with the column's cursor.
 
 ### ADR-B07: Assignment is not a claim
 - **Context**: Tasks get assignees (phase 3) while agents already claim work from the queue

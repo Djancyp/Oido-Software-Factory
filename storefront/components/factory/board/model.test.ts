@@ -264,3 +264,98 @@ test("statusTotals and remainingCount", () => {
   assert.equal(remainingCount(25, 25), 0);
   assert.equal(remainingCount(20, 25), 0); // clamped: loaded can run ahead of a stale count
 });
+
+// ---- live merge (SSE refresh) and reorder on partially loaded columns
+
+import { dropAfterId, endAfterId, mergeLoaded, moveColumnAfterId, type LoadedColumns } from "./model.ts";
+
+const T0 = "2026-01-01T00:00:00Z";
+const T1 = "2026-01-02T00:00:00Z";
+const in_ = (status_id: string, id: string, position: string, updated_at = T0) => ({ ...row(id, position, updated_at), status_id });
+const live = (tasks: Task[], task_pages: Board["task_pages"]) =>
+  ({ statuses: [{ id: "todo" }, { id: "done" }], tasks, task_pages }) as unknown as Board;
+const ids = (ts: Task[], sid: string) => ts.filter((t) => t.status_id === sid).map((t) => t.id);
+
+// todo page 1 = a1..a2 (cursor c1), the client loaded page 2 = a3..a4 (cursor c2), more after.
+const page1 = [in_("todo", "p1", "a1"), in_("todo", "p2", "a2")];
+const held: LoadedColumns = { todo: { tasks: [in_("todo", "d1", "a3"), in_("todo", "d2", "a4")], next_cursor: "c2", has_more: true } };
+const pagesOf = (todo: boolean) => ({ todo: { next_cursor: todo ? "c1" : null, has_more: todo }, done: { next_cursor: null, has_more: false } });
+
+test("mergeLoaded: a fresh first page keeps the deeper pages and their cursor", () => {
+  const m = mergeLoaded(live(page1, pagesOf(true)), held);
+  assert.deepEqual(ids(m.tasks, "todo"), ["p1", "p2", "d1", "d2"]);
+  assert.deepEqual(m.pages.todo, { next_cursor: "c2", has_more: true }); // the deepest fetch, not page 1's c1
+  assert.deepEqual(m.pages.done, { next_cursor: null, has_more: false });
+  // nothing held: page 1's own state
+  assert.deepEqual(mergeLoaded(live(page1, pagesOf(true)), {}).pages.todo, { next_cursor: "c1", has_more: true });
+});
+
+test("mergeLoaded: rows the fresh page no longer covers are dropped, no ghosts", () => {
+  // p2 was archived, so page 1 now reaches into page 2: d1 slides in, d2 is still deeper.
+  const fresh = [in_("todo", "p1", "a1"), in_("todo", "d1", "a3", T1)];
+  const m = mergeLoaded(live(fresh, pagesOf(true)), { todo: { ...held.todo, tasks: [in_("todo", "p2", "a2"), ...held.todo.tasks] } });
+  assert.deepEqual(ids(m.tasks, "todo"), ["p1", "d1", "d2"]);
+  assert.equal(m.tasks.filter((t) => t.id === "d1").length, 1);
+  assert.equal(m.tasks.find((t) => t.id === "d1")!.updated_at, T1); // the fresh copy
+
+  // d1 deleted while it sat in the first page's range (page 1 now ends at a3.5): gone.
+  const m2 = mergeLoaded(live([in_("todo", "p1", "a1"), in_("todo", "n", "a35")], pagesOf(true)), held);
+  assert.deepEqual(ids(m2.tasks, "todo"), ["p1", "n", "d2"]);
+
+  // page 1 is the whole column now: every held row goes, page 1's state wins.
+  const m3 = mergeLoaded(live(page1, pagesOf(false)), held);
+  assert.deepEqual(ids(m3.tasks, "todo"), ["p1", "p2"]);
+  assert.deepEqual(m3.pages.todo, { next_cursor: null, has_more: false });
+
+  // every deeper row went: back to page 1's cursor, so the gap is read again.
+  const m4 = mergeLoaded(live([...page1, in_("todo", "d1", "a3"), in_("todo", "d2", "a4")], pagesOf(true)), held);
+  assert.deepEqual(m4.pages.todo, { next_cursor: "c1", has_more: true });
+});
+
+test("mergeLoaded: a held row that moved to another column's first page appears once", () => {
+  const m = mergeLoaded(live([...page1, in_("done", "d1", "a1", T1)], pagesOf(true)), held);
+  assert.deepEqual(ids(m.tasks, "todo"), ["p1", "p2", "d2"]);
+  assert.deepEqual(ids(m.tasks, "done"), ["d1"]);
+  // between two held copies (moved between deeper ranges) the newer one wins
+  const two: LoadedColumns = { ...held, done: { tasks: [in_("done", "d2", "b1", T1)], next_cursor: "x", has_more: true } };
+  const b = live([...page1, in_("done", "e", "a1")], { ...pagesOf(true), done: { next_cursor: "e", has_more: true } });
+  const m2 = mergeLoaded(b, two);
+  assert.deepEqual(ids(m2.tasks, "todo"), ["p1", "p2", "d1"]);
+  assert.deepEqual(ids(m2.tasks, "done"), ["e", "d2"]);
+});
+
+test("mergeLoaded is idempotent (SSE burst plus the open event)", () => {
+  const b = live([in_("todo", "p1", "a1"), in_("todo", "d1", "a3", T1)], pagesOf(true));
+  const once = mergeLoaded(b, held);
+  const again = mergeLoaded(b, { todo: { ...once.pages.todo, tasks: once.tasks.filter((t) => t.status_id === "todo") } });
+  assert.deepEqual(again, once);
+  assert.deepEqual(mergeLoaded(b, held), once);
+});
+
+test("dropAfterId and endAfterId on partially loaded columns", () => {
+  const more = { next_cursor: "c", has_more: true };
+  const all = { next_cursor: null, has_more: false };
+  // after the last loaded row of a column with more pages: not the end, load the rest
+  assert.equal(dropAfterId(["a", "b", "x"], "x", more, false), undefined);
+  assert.equal(dropAfterId(["x"], "x", more, false), undefined);
+  // fully loaded column: as before
+  assert.equal(dropAfterId(["a", "b", "x"], "x", all, false), "b");
+  // next to a loaded row at the page boundary: the loaded neighbour
+  assert.equal(dropAfterId(["a", "x", "b"], "x", more, false), "a");
+  assert.equal(dropAfterId(["x", "a"], "x", more, false), null);
+  // filtered: the visible-neighbour rule, also at the end
+  assert.equal(dropAfterId(["a", "x"], "x", more, true), "a");
+  // the true end once every page is loaded; the task itself is skipped
+  assert.equal(endAfterId([{ id: "a" }, { id: "b" }], "x"), "b");
+  assert.equal(endAfterId([{ id: "a" }, { id: "x" }], "x"), "a");
+  assert.equal(endAfterId([], "x"), null);
+});
+
+test("moveColumnAfterId: statuses aren't paged, behaviour as before", () => {
+  const s = ["a", "b", "c", "d"];
+  assert.equal(moveColumnAfterId(s, 1, -1), null); // b to the front
+  assert.equal(moveColumnAfterId(s, 1, 1), "c"); // b after c
+  assert.equal(moveColumnAfterId(s, 0, 1), "b");
+  assert.equal(moveColumnAfterId(s, 3, -1), "b"); // d before c
+  assert.deepEqual(s, ["a", "b", "c", "d"]); // pure
+});
