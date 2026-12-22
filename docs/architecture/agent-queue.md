@@ -188,7 +188,7 @@ Agent (Bearer token) endpoints, the token fixes the project:
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/agent/claim` | 200 task + description + blocker summaries + repos, or 204 nothing ready. `?repos=a/x,b/y`: only board tasks and issues of these repos (empty: board tasks only; not a project repo → 400) |
+| POST | `/agent/claim` | 200 task + description + blocker summaries + repos, or 204 nothing ready. `?repos=a/x,b/y`: only board tasks and issues of these repos (empty: board tasks only; not a project repo → 400). `?role=refine&key=OSF-9`: exactly that ticket if ready for refining (MCP `refine_bulk`); 404 not in this project, 409 claimed, 422 not ready |
 | POST | `/agent/claims/{tid}/heartbeat` | renew lease; 410 if expired/stolen |
 | POST | `/agent/claims/{tid}/complete` | `{branch?, pr_url?, summary}` → review column |
 | POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note}` |

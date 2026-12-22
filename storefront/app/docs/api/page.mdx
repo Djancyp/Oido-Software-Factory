@@ -154,6 +154,8 @@ Body (optional): `{"client": {"osf": "0.2.0", "runtime": "claude-code 2.1", "mod
 
 **204**: nothing ready. **409**: the board has no *Active* column.
 
+`?role=refine&key=OSF-42` claims exactly that ticket instead of the next one (used by the MCP `refine_bulk` tool), with the same 200 answer. Only with `role=refine` (else **400**). **404**: not a ticket of this project. **409**: already claimed. **422**: not ready for refining (archived, not in a refine column, or held back).
+
 ### `POST /agent/claims/{tid}/heartbeat`
 
 Body (optional): `{"note": "running tests"}` (≤ 500). Renews the lease. **410** if the claim is gone.

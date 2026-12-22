@@ -211,6 +211,16 @@ func (c *client) claim(ctx context.Context, role string, info map[string]string,
 	return cl, err
 }
 
+// claimKey claims exactly ticket key for refining (MCP refine_bulk). The
+// factory answers 404 (not a ticket of this project), 409 (already claimed)
+// or 422 (not ready for refining) when it can't.
+func (c *client) claimKey(ctx context.Context, key string, info map[string]string) (claim, error) {
+	var cl claim
+	q := url.Values{"role": {"refine"}, "key": {key}}
+	err := c.do(ctx, "/agent/claim?"+q.Encode(), map[string]any{"client": info}, &cl)
+	return cl, err
+}
+
 // heartbeat renews the lease; note (optional) is what the agent is doing now.
 func (c *client) heartbeat(ctx context.Context, taskID, note string) error {
 	var body any

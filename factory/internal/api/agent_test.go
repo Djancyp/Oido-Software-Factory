@@ -690,3 +690,110 @@ func TestClaimRepos(t *testing.T) {
 		t.Fatalf("unfiltered claim: %q", got)
 	}
 }
+
+// ?role=refine&key= (MCP refine_bulk, OSF-44): exactly that ticket, only if
+// it is ready for refining in the token's project; the unkeyed claim is
+// unchanged.
+func TestClaimByKey(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var alice string
+	pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(&alice)
+	defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", alice)
+
+	srv := &Server{Q: store.New(pool), DB: pool}
+	owner, agentAPI := srv.Routes(), srv.AgentRoutes()
+	call := func(h http.Handler, auth func(*http.Request), method, path, body string, out ...any) (int, string) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		auth(req)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if len(out) > 0 && rec.Code < 300 {
+			json.Unmarshal(rec.Body.Bytes(), out[0])
+		}
+		return rec.Code, rec.Body.String()
+	}
+	user := func(r *http.Request) { r.Header.Set("X-User-Id", alice); r.Header.Set("Sec-Fetch-Site", "same-origin") }
+	var proj, other, refineCol, codeCol, tok, tok2, otherTok struct{ ID, Token string }
+	call(owner, user, "POST", "/projects", `{"name":"Keyed"}`, &proj)
+	call(owner, user, "POST", "/projects", `{"name":"Elsewhere"}`, &other)
+	defer pool.Exec(ctx, "DELETE FROM projects WHERE id = ANY($1)", []string{proj.ID, other.ID})
+	P := "/projects/" + proj.ID
+	call(owner, user, "POST", P+"/statuses", `{"name":"Refine","category":"todo"}`, &refineCol)
+	call(owner, user, "PATCH", P+"/statuses/"+refineCol.ID, `{"agent_role":"refine"}`)
+	call(owner, user, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`, &codeCol)
+	call(owner, user, "PATCH", P+"/statuses/"+codeCol.ID, `{"agent_role":"code"}`)
+	call(owner, user, "POST", P+"/agent-tokens", `{"name":"a"}`, &tok)
+	call(owner, user, "POST", P+"/agent-tokens", `{"name":"b"}`, &tok2)
+	call(owner, user, "POST", "/projects/"+other.ID+"/agent-tokens", `{"name":"o"}`, &otherTok)
+	var key, otherKey string
+	pool.QueryRow(ctx, "SELECT key FROM projects WHERE id = $1", proj.ID).Scan(&key)
+	pool.QueryRow(ctx, "SELECT key FROM projects WHERE id = $1", other.ID).Scan(&otherKey)
+
+	mk := func(title, status string) (string, string) {
+		var x struct {
+			ID     string
+			Number int
+		}
+		body := `{"title":"` + title + `"`
+		if status != "" {
+			body += `,"status_id":"` + status + `"`
+		}
+		call(owner, user, "POST", P+"/tasks", body+"}", &x)
+		return x.ID, fmt.Sprintf("%s-%d", key, x.Number)
+	}
+	firstID, _ := mk("first", refineCol.ID)
+	secondID, second := mk("second", refineCol.ID)
+	_, archived := mk("archived", refineCol.ID)
+	pool.Exec(ctx, "UPDATE tasks SET archived_at = now() WHERE project_id = $1 AND title = 'archived'", proj.ID)
+	_, coding := mk("coding", codeCol.ID)
+	_, plain := mk("plain", "")
+
+	as := func(token string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
+	}
+	claimKey := func(token, q string, want int, wantMsg string) string {
+		t.Helper()
+		var c struct {
+			Role string
+			Task struct{ ID, Key string }
+		}
+		code, body := call(agentAPI, as(token), "POST", "/agent/claim?"+q, "", &c)
+		if code != want || !strings.Contains(body, wantMsg) {
+			t.Fatalf("claim ?%s: %d %q, want %d containing %q", q, code, body, want, wantMsg)
+		}
+		return c.Task.ID
+	}
+	claimKey(tok.Token, "role=code&key="+second, 400, "role=refine")
+	claimKey(tok.Token, "key="+second, 400, "role=refine") // role defaults to code
+	claimKey(tok.Token, "role=refine&key=nope", 404, "not a ticket of this project")
+	claimKey(tok.Token, "role=refine&key="+key+"-99999", 404, "not a ticket of this project")
+	claimKey(otherTok.Token, "role=refine&key="+second, 404, "not a ticket of this project") // foreign
+	claimKey(tok.Token, "role=refine&key="+otherKey+"-1", 404, "not a ticket of this project")
+	claimKey(tok.Token, "role=refine&key="+archived, 422, "archived")
+	claimKey(tok.Token, "role=refine&key="+coding, 422, "not in a refine column")
+	claimKey(tok.Token, "role=refine&key="+plain, 422, "not in an agent column")
+
+	// the rank-2 ticket by key, case-insensitively; then it is held
+	if got := claimKey(tok.Token, "role=refine&key="+strings.ToLower(second), 200, `"role":"refine"`); got != secondID {
+		t.Fatalf("keyed claim got %s, want %s", got, secondID)
+	}
+	claimKey(tok2.Token, "role=refine&key="+second, 409, "already claimed")
+	claimKey(tok.Token, "role=refine&key="+second, 409, "already claimed")
+	if code, body := call(agentAPI, as(tok.Token), "POST", "/agent/claims/"+secondID+"/complete", `{"summary":"spec","blast_radius":"low"}`); code != 204 {
+		t.Fatalf("complete keyed claim: %d %q", code, body)
+	}
+	// the unkeyed refine claim still takes the rank-1 one
+	if got := claimKey(tok2.Token, "role=refine", 200, ""); got != firstID {
+		t.Fatalf("unkeyed refine claim got %s, want %s", got, firstID)
+	}
+}
