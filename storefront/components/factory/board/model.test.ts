@@ -264,3 +264,100 @@ test("statusTotals and remainingCount", () => {
   assert.equal(remainingCount(25, 25), 0);
   assert.equal(remainingCount(20, 25), 0); // clamped: loaded can run ahead of a stale count
 });
+
+// ---- column paging state (OSF-48)
+
+import { columnTotal, loadStatusText, nextCursor, NO_PAGING, pagedTasks, pageOf, reducePaging, type Paging } from "./model.ts";
+
+const prow = (id: string, status_id: string, position: string, updated_at = "2026-01-01T00:00:00Z") =>
+  ({ id, status_id, position, updated_at, title: id }) as unknown as Task;
+const pb = { task_pages: { todo: { next_cursor: "c1", has_more: true }, done: { next_cursor: null, has_more: false } } } as unknown as Board;
+const page = (tasks: Task[], next_cursor: string | null, has_more: boolean) => ({ tasks, next_cursor, has_more });
+
+test("paging: start, load, advance the cursor; done when has_more is false", () => {
+  assert.equal(nextCursor(NO_PAGING, pb, "todo"), "c1");
+  assert.equal(nextCursor(NO_PAGING, pb, "done"), null); // nothing more
+  assert.equal(nextCursor(NO_PAGING, pb, "gone"), null); // older server
+  let p = reducePaging(NO_PAGING, { type: "start", statusId: "todo", cursor: "c1" });
+  assert.equal(p.load.todo.state, "loading");
+  assert.equal(nextCursor(p, pb, "todo"), null); // no second request while loading
+  assert.equal(reducePaging(p, { type: "start", statusId: "todo", cursor: "c1" }), p); // same cursor: no-op
+  p = reducePaging(p, { type: "loaded", statusId: "todo", cursor: "c1", page: page([prow("b", "todo", "a2")], "c2", true) });
+  assert.deepEqual(p.load.todo, { state: "idle", cursor: "c1", loaded: true });
+  assert.deepEqual(pageOf(p, pb, "todo"), { next_cursor: "c2", has_more: true });
+  assert.equal(nextCursor(p, pb, "todo"), "c2");
+  p = reducePaging(reducePaging(p, { type: "start", statusId: "todo", cursor: "c2" }), {
+    type: "loaded", statusId: "todo", cursor: "c2", page: page([prow("c", "todo", "a3")], null, false),
+  });
+  assert.equal(nextCursor(p, pb, "todo"), null);
+  assert.deepEqual(p.extra.map((t) => t.id), ["b", "c"]);
+});
+
+test("paging: a failed page keeps its cursor, so retry asks for the same one", () => {
+  let p = reducePaging(NO_PAGING, { type: "start", statusId: "todo", cursor: "c1" });
+  p = reducePaging(p, { type: "failed", statusId: "todo", cursor: "c1", error: "Boom." });
+  assert.deepEqual(p.load.todo, { state: "error", cursor: "c1", error: "Boom." });
+  assert.equal(nextCursor(p, pb, "todo"), "c1");
+  p = reducePaging(p, { type: "start", statusId: "todo", cursor: "c1" });
+  assert.equal(p.load.todo.state, "loading");
+  assert.equal(p.load.todo.error, undefined);
+});
+
+test("paging: late answers for a cursor no longer loading are ignored", () => {
+  const idle = reducePaging(NO_PAGING, { type: "loaded", statusId: "todo", cursor: "c1", page: page([prow("x", "todo", "a1")], "c2", true) });
+  assert.equal(idle, NO_PAGING);
+  let p = reducePaging(NO_PAGING, { type: "start", statusId: "todo", cursor: "c1" });
+  p = reducePaging(p, { type: "reset", statusIds: ["todo"] });
+  assert.equal(reducePaging(p, { type: "failed", statusId: "todo", cursor: "c1", error: "x" }), p);
+});
+
+test("paging: overlapping pages and first pages add no duplicates, position order", () => {
+  const first = [prow("a", "todo", "a1"), prow("b", "todo", "a2")];
+  let p = reducePaging(NO_PAGING, { type: "start", statusId: "todo", cursor: "c1" });
+  // page 2 overlaps page 1 (b) and is out of order
+  p = reducePaging(p, { type: "loaded", statusId: "todo", cursor: "c1", page: page([prow("d", "todo", "a4"), prow("b", "todo", "a2"), prow("c", "todo", "a3")], "c2", true) });
+  assert.deepEqual(pagedTasks(first, p).map((t) => t.id), ["a", "b", "c", "d"]);
+  // the same page again
+  p = reducePaging(reducePaging(p, { type: "start", statusId: "todo", cursor: "c2" }), {
+    type: "loaded", statusId: "todo", cursor: "c2", page: page([prow("c", "todo", "a3"), prow("d", "todo", "a4")], null, false),
+  });
+  assert.deepEqual(pagedTasks(first, p).map((t) => t.id), ["a", "b", "c", "d"]);
+  assert.equal(pagedTasks(first, NO_PAGING), first); // nothing loaded: same array
+  // a fresher first-page copy (moved elsewhere) beats the stale page copy
+  const moved = pagedTasks([prow("d", "done", "a1", "2026-02-01T00:00:00Z")], p).find((t) => t.id === "d")!;
+  assert.equal(moved.status_id, "done");
+});
+
+test("paging: moved, drop and reset", () => {
+  const p: Paging = {
+    extra: [prow("b", "todo", "a2"), prow("x", "done", "a9")],
+    pages: { todo: { next_cursor: "c2", has_more: true } },
+    load: { todo: { state: "idle", cursor: "c1", loaded: true } },
+  };
+  // into a paged column: kept with the server's position
+  const m = reducePaging(p, { type: "moved", task: prow("a", "todo", "a3", "2026-02-01T00:00:00Z") });
+  assert.deepEqual(m.extra.map((t) => t.id), ["b", "a", "x"]);
+  // a first-page card moved within an unpaged column: left to /board
+  assert.equal(reducePaging(p, { type: "moved", task: prow("z", "done", "a1") }), p);
+  // a later-page card moved anywhere: updated
+  const mx = reducePaging(p, { type: "moved", task: prow("x", "other", "a1", "2026-02-01T00:00:00Z") });
+  assert.equal(mx.extra.find((t) => t.id === "x")!.status_id, "other");
+  assert.deepEqual(reducePaging(p, { type: "drop", taskIds: ["b"] }).extra.map((t) => t.id), ["x"]);
+  assert.equal(reducePaging(p, { type: "drop", taskIds: ["nope"] }), p);
+  const r = reducePaging(p, { type: "reset", statusIds: ["todo"] });
+  assert.deepEqual(r, { extra: [prow("x", "done", "a9")], pages: {}, load: {} });
+  assert.deepEqual(pageOf(r, pb, "todo"), { next_cursor: "c1", has_more: true }); // back to /board's
+});
+
+test("columnTotal prefers the server count; loadStatusText per state", () => {
+  assert.equal(columnTotal({ todo: 40 }, "todo", 25), 40);
+  assert.equal(columnTotal({}, "todo", 25), 25); // older server
+  const more = { next_cursor: "c", has_more: true };
+  const end = { next_cursor: null, has_more: false };
+  assert.equal(loadStatusText("To do", undefined, more, 40), "");
+  assert.equal(loadStatusText("To do", undefined, end, 3), ""); // never loaded: nothing to announce
+  assert.equal(loadStatusText("To do", { state: "loading", cursor: "c" }, more, 40), "Loading more To do tasks…");
+  assert.equal(loadStatusText("To do", { state: "error", cursor: "c", error: "Boom." }, more, 40), "Couldn't load more To do tasks. Boom.");
+  assert.equal(loadStatusText("To do", { state: "idle", cursor: "c", loaded: true }, end, 40), "All 40 To do tasks loaded.");
+  assert.equal(loadStatusText("To do", { state: "idle", cursor: "c", loaded: true }, more, 40), "");
+});

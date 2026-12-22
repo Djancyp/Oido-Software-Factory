@@ -199,6 +199,87 @@ export function statusTotals(board: Partial<Pick<Board, "task_counts">>): Record
 
 export const remainingCount = (total: number, loaded: number) => Math.max(0, (total || 0) - (loaded || 0));
 
+// Client-side paging on top of /board's first pages. extra: rows from later
+// pages (any status; merged with board.tasks by id, newest wins). pages: a
+// column's cursor once it has loaded past the first page. load: per-column
+// request state; cursor = the page being (or last) requested.
+export type ColumnLoad = { state: "idle" | "loading" | "error"; cursor: string | null; error?: string; loaded?: boolean };
+export type Paging = { extra: Task[]; pages: Record<string, PageState>; load: Record<string, ColumnLoad> };
+export const NO_PAGING: Paging = { extra: [], pages: {}, load: {} };
+
+export type PagingAction =
+  | { type: "start"; statusId: string; cursor: string }
+  | { type: "loaded"; statusId: string; cursor: string; page: TaskPage }
+  | { type: "failed"; statusId: string; cursor: string; error: string }
+  | { type: "moved"; task: Task } // the server's copy after a move
+  | { type: "drop"; taskIds: string[] } // archived, deleted
+  | { type: "reset"; statusIds: string[] }; // back to the first page from /board
+
+export const pageOf = (paging: Paging, board: Partial<Pick<Board, "task_pages">>, statusId: string) =>
+  paging.pages[statusId] ?? pageStateOf(board, statusId);
+
+// The cursor a load would request now; null = nothing to load or already loading.
+export function nextCursor(paging: Paging, board: Partial<Pick<Board, "task_pages">>, statusId: string): string | null {
+  const page = pageOf(paging, board, statusId);
+  if (!page.has_more || !page.next_cursor || paging.load[statusId]?.state === "loading") return null;
+  return page.next_cursor;
+}
+
+export function reducePaging(p: Paging, a: PagingAction): Paging {
+  switch (a.type) {
+    case "start": {
+      const cur = p.load[a.statusId];
+      if (cur?.state === "loading" && cur.cursor === a.cursor) return p;
+      return { ...p, load: { ...p.load, [a.statusId]: { ...cur, state: "loading", cursor: a.cursor, error: undefined } } };
+    }
+    case "loaded":
+    case "failed": {
+      const cur = p.load[a.statusId];
+      if (cur?.state !== "loading" || cur.cursor !== a.cursor) return p; // reset or superseded meanwhile
+      if (a.type === "failed") return { ...p, load: { ...p.load, [a.statusId]: { ...cur, state: "error", error: a.error } } };
+      const page = applyTaskPage(pageOf(p, {}, a.statusId), a.page);
+      // a page row that has since moved elsewhere still merges by id; toView files it by status_id
+      return {
+        extra: mergeTaskPages(p.extra, a.page.tasks ?? []),
+        pages: { ...p.pages, [a.statusId]: page },
+        load: { ...p.load, [a.statusId]: { state: "idle", cursor: a.cursor, loaded: true } },
+      };
+    }
+    case "moved": // only kept where the first pages alone could lose it
+      if (!p.pages[a.task.status_id] && !p.extra.some((t) => t.id === a.task.id)) return p;
+      return { ...p, extra: mergeTaskPages(p.extra, [a.task]) };
+    case "drop": {
+      const ids = new Set(a.taskIds);
+      const extra = p.extra.filter((t) => !ids.has(t.id));
+      return extra.length === p.extra.length ? p : { ...p, extra };
+    }
+    case "reset": {
+      const ids = new Set(a.statusIds);
+      const pages = Object.fromEntries(Object.entries(p.pages).filter(([k]) => !ids.has(k)));
+      const load = Object.fromEntries(Object.entries(p.load).filter(([k]) => !ids.has(k)));
+      return { extra: p.extra.filter((t) => !ids.has(t.status_id)), pages, load };
+    }
+    default:
+      return p;
+  }
+}
+
+// board.tasks plus the later pages, deduped by id.
+export const pagedTasks = (boardTasks: Task[], paging: Paging) =>
+  paging.extra.length ? mergeTaskPages(boardTasks, paging.extra) : boardTasks;
+
+// The column header count: the server total when it sent one, else what's loaded.
+export const columnTotal = (totals: Record<string, number>, statusId: string, loaded: number) =>
+  statusId in totals ? Math.max(totals[statusId], 0) : loaded;
+
+// The column's polite live-region text.
+export function loadStatusText(name: string, load: ColumnLoad | undefined, page: PageState, total: number) {
+  if (load?.state === "loading") return `Loading more ${name} tasks…`;
+  if (load?.state === "error") return `Couldn't load more ${name} tasks. ${load.error ?? ""}`.trim();
+  if (load?.loaded && !page.has_more) return `All ${total} ${name} tasks loaded.`;
+  return "";
+}
+
 export function findColumn(columns: Columns, taskId: string) {
   return Object.keys(columns).find((sid) => columns[sid].some((t) => t.id === taskId));
 }

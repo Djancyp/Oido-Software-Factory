@@ -27,7 +27,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, Columns3Icon, EllipsisIcon, ListIcon, PencilIcon, PlusIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, Columns3Icon, EllipsisIcon, ListIcon, Loader2Icon, PencilIcon, PlusIcon, RotateCcwIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { startTransition, useEffect, useMemo, useOptimistic, useRef, useState, useTransition, type ReactNode } from "react";
 
@@ -40,6 +40,7 @@ import {
   createStatus,
   createTask,
   deleteStatus,
+  loadTaskPage,
   moveStatus,
   moveTask,
   renameStatus,
@@ -68,6 +69,7 @@ import { FilterBar, type FilterPatch } from "./filter-bar";
 import { ListView } from "./list-view";
 import {
   afterIdOf,
+  columnTotal,
   dependencyIndex,
   extendSelection,
   findColumn,
@@ -75,17 +77,28 @@ import {
   groupByStatus,
   groupTasks,
   hasFilters,
+  loadStatusText,
   matches,
+  nextCursor,
+  NO_PAGING,
+  pageOf,
+  pagedTasks,
   parseFilters,
   parseGroup,
   pruneSelection,
   reduce,
+  reducePaging,
+  statusTotals,
   toggleSelection,
   toView,
   type Action,
   type Board as BoardData,
+  type ColumnLoad,
   type Columns,
   type OpenTask,
+  type PageState,
+  type Paging,
+  type PagingAction,
   type SyncedRepo,
   type Status,
   type Task,
@@ -131,13 +144,25 @@ export function Board({
   const listView = params.get("view") === "list";
   const groupBy = parseGroup(params);
   const [editing, setEditing] = useState<string | null>(null); // status id in the settings dialog
-  const base = useMemo(() => toView(board), [board]);
+  // ---- paging (board.md ADR-B08): /board brings each column's first page;
+  // later pages live here, keyed so a project or archived switch starts over.
+  const archived = params.get("archived") === "1";
+  const pagingKey = `${board.project.id}:${archived ? 1 : 0}`;
+  const [pagingState, setPagingState] = useState<{ key: string; paging: Paging }>({ key: pagingKey, paging: NO_PAGING });
+  if (pagingState.key !== pagingKey) setPagingState({ key: pagingKey, paging: NO_PAGING });
+  const paging = pagingState.key === pagingKey ? pagingState.paging : NO_PAGING;
+  const dispatchPaging = (a: PagingAction) => setPagingState((s) => ({ ...s, paging: reducePaging(s.paging, a) }));
+  const inflight = useRef(new Set<string>()); // "status\ncursor": the observer can fire again before state lands
+  const allTasks = useMemo(() => pagedTasks(board.tasks, paging), [board.tasks, paging]);
+  const totals = useMemo(() => statusTotals(board), [board]);
+
+  const base = useMemo(() => toView({ ...board, tasks: allTasks }), [board, allTasks]);
   const [view, apply] = useOptimistic(base, reduce);
   const [drag, setDrag] = useState<{ activeId: UniqueIdentifier; columns: Columns } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const triageOn = Boolean(board.triage?.enabled);
-  const deps = useMemo(() => dependencyIndex(board.deps, board.tasks), [board.deps, board.tasks]);
+  const deps = useMemo(() => dependencyIndex(board.deps, allTasks), [board.deps, allTasks]);
   const collapsed = useCollapsed(`board-collapsed:${board.project.id}`);
   const collapsedGroups = useCollapsed(`board-group-collapsed:${board.project.id}`); // `${groupBy}:${group key}`
   useLiveBoard(board.project.id, router);
@@ -157,7 +182,26 @@ export function Board({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [allColumns, params, drag?.activeId],
   );
-  const counts = (sid: string) => allColumns[sid]?.length ?? 0;
+  const counts = (sid: string) => columnTotal(totals, sid, allColumns[sid]?.length ?? 0);
+
+  // Next page of one column. Retry after an error asks for the same cursor
+  // again: a failed page doesn't advance it.
+  const loadMore = (sid: string) => {
+    const cursor = nextCursor(paging, board, sid);
+    if (!cursor) return;
+    const key = `${sid}\n${cursor}`;
+    if (inflight.current.has(key)) return;
+    inflight.current.add(key);
+    dispatchPaging({ type: "start", statusId: sid, cursor });
+    const failed = (error: string) => dispatchPaging({ type: "failed", statusId: sid, cursor, error });
+    loadTaskPage(pid, sid, cursor, { archived })
+      .then(
+        (res) => ("error" in res ? failed(res.error) : dispatchPaging({ type: "loaded", statusId: sid, cursor, page: res })),
+        () => failed("The server had a problem. Try again."),
+      )
+      .finally(() => inflight.current.delete(key));
+  };
+
   // null = by status, the normal board. Groups hold the filtered tasks, in board order.
   const groups = useMemo(
     () => (groupBy === "status" ? null : groupTasks(view.statuses.flatMap((s) => columns[s.id] ?? []), groupBy, view.tags)),
@@ -246,8 +290,20 @@ export function Board({
       else setNotice(res?.queued ? `${res.queued} ${res.queued === 1 ? "task" : "tasks"} queued for triage.` : empty);
     });
 
-  const move = (taskId: string, statusId: string, afterId: string | null) =>
-    mutate({ type: "move", taskId, statusId, afterId }, () => moveTask(pid, taskId, statusId, afterId));
+  const move = (taskId: string, statusId: string, afterId: string | null) => {
+    const task = allTasks.find((t) => t.id === taskId);
+    mutate({ type: "move", taskId, statusId, afterId }, async () => {
+      const res = await moveTask(pid, taskId, statusId, afterId);
+      if (res.moved && task) dispatchPaging({ type: "moved", task: { ...task, ...res.moved } });
+      return res;
+    });
+  };
+  const archive = (taskId: string) =>
+    mutate({ type: "archive", taskId }, async () => {
+      const res = await archiveTask(pid, taskId);
+      if (!res.error) dispatchPaging({ type: "drop", taskIds: [taskId] });
+      return res;
+    });
   const moveToEnd = (taskId: string, statusId: string) => move(taskId, statusId, view.columns[statusId].at(-1)?.id ?? null);
 
   // ---- drag and drop
@@ -358,7 +414,7 @@ export function Board({
     onOpen: () => {
       if (!t.id.startsWith("tmp-")) openTaskKey(t);
     },
-    onArchive: () => mutate({ type: "archive", taskId: t.id }, () => archiveTask(pid, t.id)),
+    onArchive: () => archive(t.id),
     selected: selection.includes(t.id),
     selecting,
     onSelect: (e) => select(t.id, e),
@@ -486,6 +542,10 @@ export function Board({
                   status={s}
                   tasks={columns[s.id] ?? []}
                   total={counts(s.id)}
+                  page={pageOf(paging, board, s.id)}
+                  load={paging.load[s.id]}
+                  onLoadMore={() => loadMore(s.id)}
+                  paused={dragging}
                   onEdit={() => setEditing(s.id)}
                   collapsed={collapsed.has(s.id)}
                   onToggleCollapse={() => collapsed.toggle(s.id)}
@@ -506,7 +566,7 @@ export function Board({
                       : null
                   }
                   onDelete={() =>
-                    (columns[s.id] ?? []).length > 0
+                    (columns[s.id] ?? []).length > 0 || counts(s.id) > 0
                       ? setError(`Move the tasks out of “${s.name}” before deleting it.`)
                       : mutate({ type: "deleteStatus", statusId: s.id }, () => deleteStatus(pid, s.id))
                   }
@@ -553,10 +613,26 @@ export function Board({
           statuses={view.statuses}
           tags={view.tags}
           pending={bulkPending}
-          onMove={(sid) => runBulk(() => bulkMoveTasks(pid, selection, sid), true)}
+          onMove={(sid) =>
+            runBulk(async () => {
+              const res = await bulkMoveTasks(pid, selection, sid);
+              // they land at the column's end, maybe past its loaded pages: start it over
+              if (!res.error) {
+                dispatchPaging({ type: "drop", taskIds: selection });
+                dispatchPaging({ type: "reset", statusIds: [sid] });
+              }
+              return res;
+            }, true)
+          }
           onPriority={(priority) => runBulk(() => bulkSetPriority(pid, selection, priority))}
           onTag={(tagId) => runBulk(() => bulkTagTasks(pid, selection, tagId))}
-          onArchive={() => runBulk(() => bulkArchiveTasks(pid, selection), true)}
+          onArchive={() =>
+            runBulk(async () => {
+              const res = await bulkArchiveTasks(pid, selection);
+              if (!res.error) dispatchPaging({ type: "drop", taskIds: selection });
+              return res;
+            }, true)
+          }
           onClear={() => setSelected([])}
         />
       )}
@@ -575,7 +651,7 @@ export function Board({
         deps={openId ? deps[openId] : undefined}
         queue={openId ? board.ready?.[openId] : undefined}
         prs={openId ? board.prs?.[openId] : undefined}
-        allTasks={board.tasks}
+        allTasks={allTasks}
         taskHref={taskHref}
         onMove={(sid: string) => openId && moveToEnd(openId, sid)}
         onClose={closeTask}
@@ -614,6 +690,10 @@ function Column({
   status,
   tasks,
   total,
+  page,
+  load,
+  onLoadMore,
+  paused,
   onEdit,
   children,
   collapsed,
@@ -628,7 +708,11 @@ function Column({
 }: {
   status: Status;
   tasks: Task[];
-  total: number;
+  total: number; // the server's count, past the loaded pages
+  page: PageState;
+  load: ColumnLoad | undefined;
+  onLoadMore: () => void;
+  paused: boolean; // a drag is on: no auto-loading under it
   onEdit: () => void;
   children: ReactNode;
   collapsed: boolean;
@@ -651,6 +735,46 @@ function Column({
   const count = total;
   const over = Boolean(status.wip_limit && count > status.wip_limit);
   const headingId = `col-${status.id}`;
+
+  // ---- incremental loading: a sentinel near the list's end, plus a button
+  const listRef = useRef<HTMLUListElement>(null);
+  const sentinelRef = useRef<HTMLLIElement>(null);
+  const loadRef = useRef(onLoadMore);
+  useEffect(() => {
+    loadRef.current = onLoadMore;
+  });
+  const loading = load?.state === "loading";
+  const failed = load?.state === "error";
+  const auto = page.has_more && !loading && !failed && !paused && !collapsed;
+  // A fresh observer per cursor: it reports the sentinel's current state on
+  // observe, so a page too short to scroll still loads the next one.
+  useEffect(() => {
+    const root = listRef.current;
+    const el = sentinelRef.current;
+    if (!auto || !root || !el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (es) => {
+        if (es.some((e) => e.isIntersecting)) loadRef.current();
+      },
+      { root, rootMargin: "0px 0px 160px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [auto, page.next_cursor]);
+
+  // The button goes once everything is loaded: hand its focus to the first new card.
+  const buttonFocused = useRef(false);
+  const loadedBefore = useRef(0);
+  useEffect(() => {
+    if (page.has_more || !buttonFocused.current) return;
+    buttonFocused.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const items = listRef.current?.children;
+    if (!items?.length) return;
+    const li = (items[loadedBefore.current] ?? items[items.length - 1]) as HTMLElement;
+    li.querySelector<HTMLElement>('[tabindex="0"], button, a[href]')?.focus();
+  }, [page.has_more]);
+  const statusText = loadStatusText(status.name, load, page, total);
 
   return (
     <section
@@ -754,10 +878,50 @@ function Column({
       {!collapsed && (
         <>
           <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
-            <ul className="relative flex min-h-12 flex-col gap-2 overflow-y-auto px-2 pb-1" aria-label={`${status.name} tasks`}>
+            <ul
+              ref={listRef}
+              className="relative flex min-h-12 flex-col gap-2 overflow-y-auto px-2 pb-1"
+              aria-label={`${status.name} tasks`}
+              aria-busy={loading || undefined}
+            >
               {children}
+              {page.has_more && <li ref={sentinelRef} aria-hidden className="h-px shrink-0" />}
             </ul>
           </SortableContext>
+          {/* always mounted, so screen readers hear each change */}
+          <p
+            role="status"
+            aria-live="polite"
+            className={cn("px-3 pt-1 text-xs", failed ? "text-foreground" : "text-muted-foreground", !statusText && "sr-only")}
+          >
+            {statusText}
+          </p>
+          {page.has_more && (
+            <div className="px-2 pt-1">
+              {/* not `disabled` while loading: that would drop keyboard focus */}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full text-muted-foreground"
+                aria-disabled={loading || undefined}
+                aria-label={`${failed ? "Retry loading" : loading ? "Loading more" : "Load more"} ${status.name} tasks`}
+                onFocus={() => (buttonFocused.current = true)}
+                onBlur={() => (buttonFocused.current = false)}
+                onClick={() => {
+                  if (loading) return;
+                  loadedBefore.current = tasks.length;
+                  onLoadMore();
+                }}
+              >
+                {loading ? (
+                  <Loader2Icon data-icon="inline-start" className="animate-spin" aria-hidden />
+                ) : failed ? (
+                  <RotateCcwIcon data-icon="inline-start" aria-hidden />
+                ) : null}
+                {failed ? "Retry" : loading ? "Loading…" : "Load more"}
+              </Button>
+            </div>
+          )}
           <QuickAdd statusName={status.name} disabled={pending} onCreate={onCreate} />
         </>
       )}
