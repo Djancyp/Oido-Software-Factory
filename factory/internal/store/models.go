@@ -447,6 +447,17 @@ type InstallationRepo struct {
 	Languages       json.RawMessage `json:"languages"`
 }
 
+type Notification struct {
+	ID          int64              `json:"id"`
+	RecipientID pgtype.UUID        `json:"recipient_id"`
+	ProjectID   pgtype.UUID        `json:"project_id"`
+	TaskID      pgtype.UUID        `json:"task_id"`
+	Kind        string             `json:"kind"`
+	Payload     json.RawMessage    `json:"payload"`
+	ReadAt      pgtype.Timestamptz `json:"read_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
 type PrCheck struct {
 	GithubRepoID int64              `json:"github_repo_id"`
 	PrNumber     int32              `json:"pr_number"`

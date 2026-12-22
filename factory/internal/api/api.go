@@ -65,6 +65,7 @@ func (s *Server) Routes() http.Handler {
 	s.agentOwnerRoutes(mux)
 	s.memberRoutes(mux)
 	s.fileRoutes(mux)
+	s.notificationRoutes(mux)
 	s.loginRoutes(mux)
 	// forwardAuth always checks with GET, so cross-origin writes are
 	// rejected here, not by the gateway.
