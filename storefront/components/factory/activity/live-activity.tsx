@@ -1,35 +1,27 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { AREAS, activityQuery, describe, merge, quote, type ActivityFilters, type ActivityPage } from "@/components/factory/activity/model";
+import { ActivityRow, When } from "@/components/factory/activity/activity-row";
+import { activityQuery, merge, type ActivityFilters, type ActivityPage } from "@/components/factory/activity/model";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 
-const ACTOR_LABEL: Record<string, string> = { github: "GitHub", triage: "Triage", system: "Factory" };
-// Local time, formatted in the browser only: the server renders in its own
-// time zone, so the first paint shows nothing rather than a wrong hour.
-function When({ iso }: { iso: string }) {
-  const [text, setText] = useState("");
-  useEffect(() => setText(new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })), [iso]);
-  return <time dateTime={iso}>{text}</time>;
-}
+const FULL: Intl.DateTimeFormatOptions = { dateStyle: "full" };
 
 // Live project activity (audit.md step 5). The project's event stream says
 // `activity` when the audit trail grows: fetch what's after the newest event
 // shown (the cursor is the truth, so a dropped notification or a reconnect
-// loses nothing). `change` means the board changed: re-render the server
-// parts of the page (agents now, queue), debounced.
+// loses nothing). The board's `change` events are LiveRefresh's job.
 // `filters` go on every request; oldest first (order=asc) is never live: it
 // pages forward with after=<last id>. `live={false}` drops the subscription.
+// `paged`: the page owns paging (Older/Newest links), so no "Show older".
 export function LiveActivity({
   projectId,
   initial,
   filters = {},
   live = true,
+  paged = false,
   title = "Activity",
   action,
 }: {
@@ -37,10 +29,10 @@ export function LiveActivity({
   initial: ActivityPage;
   filters?: ActivityFilters;
   live?: boolean;
+  paged?: boolean;
   title?: string;
   action?: ReactNode;
 }) {
-  const router = useRouter();
   const [events, setEvents] = useState(initial.events);
   const [more, setMore] = useState(initial.has_more);
   const [error, setError] = useState(false);
@@ -102,23 +94,11 @@ export function LiveActivity({
 
   useEffect(() => {
     if (!follow) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const refresh = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => router.refresh(), 500);
-    };
     const es = new EventSource(`/api/factory/projects/${encodeURIComponent(projectId)}/events`);
     es.addEventListener("activity", catchUp);
-    es.addEventListener("change", refresh);
-    es.addEventListener("open", () => {
-      catchUp(); // reconnected: whatever was missed
-      refresh();
-    });
-    return () => {
-      clearTimeout(timer);
-      es.close();
-    };
-  }, [follow, projectId, router, catchUp]);
+    es.addEventListener("open", catchUp); // reconnected: whatever was missed
+    return () => es.close();
+  }, [follow, projectId, catchUp]);
 
   const older = async () => {
     try {
@@ -131,7 +111,10 @@ export function LiveActivity({
     }
   };
 
-  const taskHref = (key: string | null | undefined) => key && `/factory/projects/${projectId}/board?task=${encodeURIComponent(key)}`;
+  // Day headings use the browser's local date, so they appear after mount only.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const day = (iso: string) => new Date(iso).toLocaleDateString();
 
   return (
     <Card>
@@ -148,71 +131,24 @@ export function LiveActivity({
           <p className="text-muted-foreground">Nothing here yet.</p>
         ) : (
           <ol aria-label={`Project activity, ${asc ? "oldest" : "newest"} first`} aria-live="polite" className="flex flex-col gap-3">
-            {events.map((e) => {
-              const said = quote(e);
-              const href = taskHref(e.task_key);
-              return (
-                <li key={e.id} className="flex flex-col gap-0.5 text-sm">
-                  <span>
-                    <span className="font-medium">{ACTOR_LABEL[e.actor_kind ?? ""] ?? e.actor_name}</span>{" "}
-                    {href ? (
-                      <a href={href} className="hover:underline">
-                        {describe(e)}
-                      </a>
-                    ) : (
-                      describe(e)
-                    )}
-                    <span className="text-muted-foreground">
-                      {" · "}
-                      <When iso={e.created_at} />
-                    </span>
-                  </span>
-                  {/* agent-written text: shown as plain text, never as markup */}
-                  {said && <span className="line-clamp-3 whitespace-pre-wrap text-muted-foreground">{said}</span>}
-                  {e.detail?.pr_url && e.action === "agent.complete" && (
-                    <a href={e.detail.pr_url} target="_blank" rel="noreferrer noopener" className="w-fit text-xs text-primary hover:underline">
-                      {e.detail.pr_url}
-                    </a>
-                  )}
-                </li>
-              );
-            })}
+            {events.map((e, i) => (
+              <Fragment key={e.id}>
+                {mounted && (i === 0 || day(e.created_at) !== day(events[i - 1].created_at)) && (
+                  <li role="presentation" className="mt-2 border-b pb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground first:mt-0">
+                    <When iso={e.created_at} options={FULL} />
+                  </li>
+                )}
+                <ActivityRow e={e} projectId={projectId} />
+              </Fragment>
+            ))}
           </ol>
         )}
-        {more && (
+        {more && !paged && (
           <Button variant="outline" size="sm" className="self-start" onClick={older}>
             {asc ? "Show more" : "Show older"}
           </Button>
         )}
       </CardContent>
     </Card>
-  );
-}
-
-// The Overview card: its own area select (local state), and a link to the
-// full page carrying that filter.
-export function OverviewActivity({ projectId, initial }: { projectId: string; initial: ActivityPage }) {
-  const [area, setArea] = useState("");
-  const q = activityQuery({ area });
-  return (
-    <LiveActivity
-      projectId={projectId}
-      initial={initial}
-      filters={{ area }}
-      action={
-        <div className="flex items-center gap-2">
-          <NativeSelect size="sm" aria-label="Show activity for" value={area} onChange={(e) => setArea(e.target.value)}>
-            {Object.entries(AREAS).map(([v, label]) => (
-              <NativeSelectOption key={v} value={v}>
-                {label}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
-          <Button variant="outline" size="sm" render={<Link href={`/factory/projects/${projectId}/activity${q && `?${q}`}`} />} nativeButton={false}>
-            View all
-          </Button>
-        </div>
-      }
-    />
   );
 }

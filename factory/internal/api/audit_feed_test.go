@@ -74,7 +74,7 @@ func TestActivityFeed(t *testing.T) {
 	if code := do(bob, "GET", P+"/activity", "", nil); code != 404 {
 		t.Fatalf("non-member: %d", code)
 	}
-	for _, q := range []string{"after=x", "before=0", "actor=robot", "area=TASK", "task=1", "order=up", "order=asc&before=9"} {
+	for _, q := range []string{"after=x", "before=0", "actor=robot", "area=TASK", "task=1", "order=up", "order=asc&before=9", "limit=0", "limit=101", "limit=abc"} {
 		if code := do(alice, "GET", P+"/activity?"+q, "", nil); code != 400 {
 			t.Fatalf("%s: %d", q, code)
 		}
@@ -89,6 +89,11 @@ func TestActivityFeed(t *testing.T) {
 	do(alice, "GET", fmt.Sprintf("%s/activity?before=%d", P, last), "", &second)
 	if len(second.Events) != 6 || second.HasMore || second.Events[5].Action != "project.create" || second.Events[0].ID >= last {
 		t.Fatalf("second page: %+v", second)
+	}
+	var five page
+	do(alice, "GET", P+"/activity?limit=5", "", &five)
+	if len(five.Events) != 5 || !five.HasMore || five.Events[0].ID != first.Events[0].ID {
+		t.Fatalf("limit=5: %d events, more %v", len(five.Events), five.HasMore)
 	}
 	// oldest first: from the start, then forward from the last id
 	var up, upNext page

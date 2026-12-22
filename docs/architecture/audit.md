@@ -132,7 +132,7 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
 - Dashboard page `projects/[id]` (it already exists as the project landing page):
   - **Now:** active claims — task, role, agent · user, runtime, since, last heartbeat, progress note.
   - **Queue:** ready count per role, held count per reason (from `queue.Rank`).
-  - **Feed:** filterable activity list, with links to tasks and PRs.
+  - **Feed:** the Activity page: filterable, keyset-paged (100 per page, `?before=`), grouped by day, with links to tasks and PRs. The overview shows the newest 5 (`?limit=5`).
   - **Flow (last 7/30 days):** throughput, median time per stage, feedback rounds, refinement
     prediction misses. Computed from `audit_events` with time-bounded queries; moved to a daily rollup
     table when a project's history makes them slow (not before).
