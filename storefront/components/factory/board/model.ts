@@ -100,7 +100,16 @@ export type Board = {
   prs: Record<string, PullRequest[]>; // task id →
   checklist: Record<string, ChecklistCount>; // task id →, tasks with items only
   triage: { enabled: boolean; tasks: Record<string, number> }; // task id → open suggestions
+  // tasks holds the first page of every status (board.md ADR-B08). Absent on older servers.
+  task_counts: Record<string, TaskCount>; // status id →
+  task_pages: Record<string, PageState>; // status id →
 };
+
+export type TaskCount = { total: number };
+export type PageState = { next_cursor: string | null; has_more: boolean }; // next_cursor is opaque
+
+// GET /projects/{id}/tasks?status_id=&cursor=&limit=&archived=: one status' next page.
+export type TaskPage = { tasks: Task[] } & PageState;
 
 // GET /projects/{id}/ready .tasks (factory internal/queue Entry); rank absent = held back.
 export type QueueEntry = {
@@ -149,6 +158,46 @@ export function toView(board: Pick<Board, "project" | "statuses" | "tags" | "tas
   for (const t of [...board.tasks].sort(byPos)) columns[t.status_id]?.push(t);
   return { project: board.project, statuses, columns, tags: board.tags };
 }
+
+// ---- paged columns (GET /board first pages, then GET /tasks per status)
+
+const time = (s: string | null | undefined) => {
+  const n = Date.parse(s ?? "");
+  return Number.isNaN(n) ? -Infinity : n;
+};
+
+// Dedupes by id; the row with the later updated_at wins, incoming on a tie.
+// Returned in position order (bytewise). The cursor is a position key, so a
+// column rebalance between pages can skip rows; this only handles duplicates.
+export function mergeTaskPages(current: Task[], incoming: Task[]): Task[] {
+  const byId = new Map<string, Task>();
+  for (const t of current) byId.set(t.id, t);
+  for (const t of incoming) {
+    const had = byId.get(t.id);
+    if (!had || time(t.updated_at) >= time(had.updated_at)) byId.set(t.id, t);
+  }
+  return [...byId.values()].sort(byPos);
+}
+
+const NO_PAGE: PageState = { next_cursor: null, has_more: false };
+
+// A status missing from task_pages (older servers) has nothing more to load.
+export function pageStateOf(board: Partial<Pick<Board, "task_pages">>, statusId: string): PageState {
+  const s = board.task_pages?.[statusId];
+  return s ? { next_cursor: s.next_cursor ?? null, has_more: Boolean(s.has_more) } : NO_PAGE;
+}
+
+// The column's paging state after a page arrived.
+export function applyTaskPage(_state: PageState, page: Pick<TaskPage, "next_cursor" | "has_more">): PageState {
+  return { next_cursor: page.next_cursor ?? null, has_more: Boolean(page.has_more) };
+}
+
+// status id → total tasks in the column (server count, not just loaded rows).
+export function statusTotals(board: Partial<Pick<Board, "task_counts">>): Record<string, number> {
+  return Object.fromEntries(Object.entries(board.task_counts ?? {}).map(([id, c]) => [id, Math.max(0, c?.total ?? 0)]));
+}
+
+export const remainingCount = (total: number, loaded: number) => Math.max(0, (total || 0) - (loaded || 0));
 
 export function findColumn(columns: Columns, taskId: string) {
   return Object.keys(columns).find((sid) => columns[sid].some((t) => t.id === taskId));
