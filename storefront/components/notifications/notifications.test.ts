@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatCount, hasMore, kindLabel, mergePage, nextCursor, notificationHref, payloadText, type Notification } from "./notifications.ts";
+import { asPage, formatCount, hasMore, kindLabel, mergePage, nextCursor, notificationHref, payloadText, type Notification } from "./notifications.ts";
 
 const P = "11111111-1111-4111-8111-111111111111";
 const T = "22222222-2222-4222-8222-222222222222";
@@ -36,4 +36,10 @@ test("paging helpers", () => {
   assert.equal(nextCursor([]), null);
   assert.equal(hasMore([n(1)], 20), false);
   assert.equal(hasMore(Array.from({ length: 20 }, (_, i) => n(i)), 20), true);
+});
+
+test("asPage normalizes non-array payloads", () => {
+  assert.deepEqual(asPage(null), []);
+  assert.deepEqual(asPage({ error: "x" }), []);
+  assert.deepEqual(asPage([n(1)]), [n(1)]);
 });

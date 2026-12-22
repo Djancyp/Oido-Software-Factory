@@ -71,6 +71,9 @@ func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	if s.writeErr(w, r, err) {
 		return
 	}
+	if rows == nil {
+		rows = []store.Notification{}
+	}
 	writeJSON(w, http.StatusOK, rows)
 }
 

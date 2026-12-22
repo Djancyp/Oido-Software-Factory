@@ -124,6 +124,10 @@ func TestNotifications(t *testing.T) {
 		t.Fatalf("bob notifications: %+v", bobListed)
 	}
 
+	if rec := do(alice, "GET", "/notifications?before=1", ""); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("empty list: got %d %q, want 200 []", rec.Code, rec.Body.String())
+	}
+
 	var count struct {
 		Count  int64 `json:"count"`
 		Unread int64 `json:"unread"`

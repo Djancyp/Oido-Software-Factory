@@ -12,6 +12,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
 import { Skeleton } from "@/components/ui/skeleton";
 
 import {
+  asPage,
   formatCount,
   hasMore,
   kindLabel,
@@ -61,7 +62,7 @@ export function NotificationBell() {
       if (id !== reqId.current) return;
       if (res.status === 401) return setSignedOut(true);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const page = (await res.json()) as Notification[];
+      const page = asPage(await res.json());
       setItems((cur) => (before ? mergePage(cur, page) : page));
       setMore(hasMore(page));
     } catch (e) {

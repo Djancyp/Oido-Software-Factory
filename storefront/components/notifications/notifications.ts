@@ -49,6 +49,11 @@ export function formatCount(n: number): string {
   return n > 99 ? "99+" : String(n);
 }
 
+/** Untrusted list response → array; null or non-array payload becomes []. */
+export function asPage(data: unknown): Notification[] {
+  return Array.isArray(data) ? (data as Notification[]) : [];
+}
+
 /** Append a page, dropping duplicates by id, newest first. */
 export function mergePage(existing: Notification[], page: Notification[]): Notification[] {
   const seen = new Set(existing.map((n) => n.id));
