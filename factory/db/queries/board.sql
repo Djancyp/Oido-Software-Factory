@@ -48,29 +48,68 @@ DELETE FROM board_statuses WHERE id = $1 AND project_id = $2;
 -- ---------- tasks ----------
 
 -- Board payload: no description (loaded with the detail sheet, ADR-B06).
+-- ListBoardTasks and ListStatusTaskPage share this projection; keep them in
+-- step. The page rows are picked first (keyset on status + position), then
+-- tags, assignees and subtask totals are looked up per row, so neither the
+-- order nor the LIMIT depends on those joins.
+
+-- Bootstrap: the first per_status tasks of every status (the handler asks for
+-- one more than it returns, to tell has_more), ordered by status, position.
 -- name: ListBoardTasks :many
 SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
        t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
        t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
        t.created_at, t.updated_at, t.parent_id,
-       COALESCE(st.total, 0)::int AS subtask_total, COALESCE(st.done, 0)::int AS subtask_done,
-       COALESCE(array_agg(DISTINCT tt.tag_id) FILTER (WHERE tt.tag_id IS NOT NULL), '{}')::uuid[] AS tag_ids,
-       COALESCE(array_agg(DISTINCT ta.user_id) FILTER (WHERE ta.user_id IS NOT NULL), '{}')::uuid[] AS assignee_ids
-FROM tasks t
-JOIN projects p ON p.id = t.project_id
-LEFT JOIN task_tags tt ON tt.task_id = t.id
-LEFT JOIN task_assignees ta ON ta.task_id = t.id
-LEFT JOIN (
-    SELECT c.parent_id, count(*) AS total, count(c.completed_at) AS done
-    FROM tasks c
-    WHERE c.project_id = $1 AND c.parent_id IS NOT NULL AND c.archived_at IS NULL
-    GROUP BY c.parent_id
-) st ON st.parent_id = t.id
-WHERE t.project_id = $1 AND p.id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = $2)
-  AND (sqlc.arg(include_archived)::bool OR t.archived_at IS NULL)
-GROUP BY t.id, st.total, st.done
-ORDER BY t.status_id, t.position
-LIMIT sqlc.arg(max_tasks);
+       st.total::int AS subtask_total, st.done::int AS subtask_done,
+       COALESCE((SELECT array_agg(tt.tag_id ORDER BY tt.tag_id) FROM task_tags tt WHERE tt.task_id = t.id), '{}')::uuid[] AS tag_ids,
+       COALESCE((SELECT array_agg(ta.user_id ORDER BY ta.user_id) FROM task_assignees ta WHERE ta.task_id = t.id), '{}')::uuid[] AS assignee_ids
+FROM board_statuses s
+JOIN projects p ON p.id = s.project_id
+CROSS JOIN LATERAL (
+    SELECT x.* FROM tasks x
+    WHERE x.project_id = sqlc.arg(project_id) AND x.status_id = s.id
+      AND (sqlc.arg(include_archived)::bool OR x.archived_at IS NULL)
+    ORDER BY x.position
+    LIMIT sqlc.arg(per_status)
+) t
+CROSS JOIN LATERAL (
+    SELECT count(*) AS total, count(c.completed_at) AS done FROM tasks c
+    WHERE c.project_id = t.project_id AND c.parent_id = t.id AND c.archived_at IS NULL
+) st
+WHERE s.project_id = sqlc.arg(project_id)
+  AND p.id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = sqlc.arg(user_id))
+ORDER BY t.status_id, t.position;
+
+-- One column page after a cursor position ('' = from the top), max_tasks rows
+-- (the handler asks for one more than it returns, to tell has_more).
+-- name: ListStatusTaskPage :many
+SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
+       t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
+       t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
+       t.created_at, t.updated_at, t.parent_id,
+       st.total::int AS subtask_total, st.done::int AS subtask_done,
+       COALESCE((SELECT array_agg(tt.tag_id ORDER BY tt.tag_id) FROM task_tags tt WHERE tt.task_id = t.id), '{}')::uuid[] AS tag_ids,
+       COALESCE((SELECT array_agg(ta.user_id ORDER BY ta.user_id) FROM task_assignees ta WHERE ta.task_id = t.id), '{}')::uuid[] AS assignee_ids
+FROM (
+    SELECT x.* FROM tasks x
+    WHERE x.project_id = sqlc.arg(project_id) AND x.status_id = sqlc.arg(status_id)
+      AND x.position > sqlc.arg(after)::text
+      AND (sqlc.arg(include_archived)::bool OR x.archived_at IS NULL)
+      AND x.project_id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = sqlc.arg(user_id))
+    ORDER BY x.position
+    LIMIT sqlc.arg(max_tasks)
+) t
+CROSS JOIN LATERAL (
+    SELECT count(*) AS total, count(c.completed_at) AS done FROM tasks c
+    WHERE c.project_id = t.project_id AND c.parent_id = t.id AND c.archived_at IS NULL
+) st
+ORDER BY t.position;
+
+-- Tasks per status for the board's task_counts; the caller has checked membership.
+-- name: CountBoardTasks :many
+SELECT status_id, count(*)::int AS total FROM tasks
+WHERE project_id = sqlc.arg(project_id) AND (sqlc.arg(include_archived)::bool OR archived_at IS NULL)
+GROUP BY status_id;
 
 -- name: GetTaskByNumber :one
 SELECT t.* FROM tasks t
@@ -108,6 +147,15 @@ WHERE status_id = sqlc.arg(status_id);
 
 -- name: LastTaskPosition :one
 SELECT COALESCE(max(position), '')::text FROM tasks WHERE status_id = $1;
+
+-- Top of a column, archived included ('' = empty); new tasks go before it.
+-- name: FirstTaskPosition :one
+SELECT COALESCE(min(position), '')::text FROM tasks WHERE status_id = $1;
+
+-- Fresh short keys for one column (migration 000033); the caller holds the
+-- project lock. newest_first = false keeps the current order (rebalance).
+-- name: RewriteTaskPositions :exec
+SELECT rewrite_task_positions(sqlc.arg(status_id)::uuid, sqlc.arg(newest_first)::bool);
 
 -- name: CreateTask :one
 INSERT INTO tasks (project_id, number, status_id, position, title, description,

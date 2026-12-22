@@ -27,9 +27,6 @@ import (
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 
-// MaxBoardTasks caps GET /board (ADR-B06); past it the client must archive.
-const MaxBoardTasks = 5000
-
 func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /projects/{id}/board", requireUser(s.getBoard))
 	mux.Handle("GET /projects/{id}/events", requireUser(s.boardEvents))
@@ -41,6 +38,7 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /projects/{id}/statuses/{sid}/move", requireUser(s.moveStatus))
 	mux.Handle("DELETE /projects/{id}/statuses/{sid}", requireUser(s.deleteStatus))
 
+	mux.Handle("GET /projects/{id}/tasks", requireUser(s.listTasks))
 	mux.Handle("POST /projects/{id}/tasks", requireUser(s.createTask))
 	mux.Handle("POST /projects/{id}/tasks/bulk", requireUser(s.bulkTasks))
 	mux.Handle("GET /projects/{id}/tasks/{tid}", requireUser(s.getTask))
@@ -87,6 +85,10 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	limit, msg := pageLimit(r)
+	if badRequest(w, msg) {
+		return
+	}
 	ctx, uid := r.Context(), userID(r.Context())
 	p, err := s.Q.GetProject(ctx, store.GetProjectParams{ID: id, UserID: uid})
 	if s.boardErr(w, r, err, "") {
@@ -100,11 +102,10 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	tasks, err := s.Q.ListBoardTasks(ctx, store.ListBoardTasksParams{
-		ProjectID: id, UserID: uid,
-		IncludeArchived: r.URL.Query().Get("archived") == "1",
-		MaxTasks:        MaxBoardTasks + 1,
-	})
+	// tasks: the first page of every status (ADR-B08); task_pages says where
+	// each continues via GET /projects/{id}/tasks.
+	archived := r.URL.Query().Get("archived") == "1"
+	tasks, taskCounts, taskPages, err := s.boardTasks(ctx, id, uid, statuses, archived, limit)
 	if s.boardErr(w, r, err, "") {
 		return
 	}
@@ -169,22 +170,20 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	for _, e := range queue.Rank(facts, busy, today()) {
 		ready[e.ID.String()] = map[string]any{"role": e.Role, "rank": e.Rank, "reasons": e.Reasons}
 	}
-	if len(tasks) > MaxBoardTasks {
-		http.Error(w, "board too large: archive or delete tasks", http.StatusConflict)
-		return
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"project":   map[string]any{"id": p.ID, "name": p.Name, "key": p.Key},
-		"statuses":  orEmpty(statuses),
-		"tags":      orEmpty(tags),
-		"tasks":     orEmpty(tasks),
-		"github":    github, // task id → issue link
-		"deps":      orEmpty(deps),
-		"ready":     ready,
-		"claims":    claims,
-		"prs":       prs,
-		"checklist": checklist,
-		"triage":    map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
+		"project":     map[string]any{"id": p.ID, "name": p.Name, "key": p.Key},
+		"statuses":    orEmpty(statuses),
+		"tags":        orEmpty(tags),
+		"tasks":       tasks,
+		"task_counts": taskCounts, // status id → {total}
+		"task_pages":  taskPages,  // status id → {next_cursor, has_more}
+		"github":      github,     // task id → issue link
+		"deps":        orEmpty(deps),
+		"ready":       ready,
+		"claims":      claims,
+		"prs":         prs,
+		"checklist":   checklist,
+		"triage":      map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})
 }
 
@@ -556,11 +555,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			invalid = msg
 			return errRollback
 		}
-		last, err := q.LastTaskPosition(ctx, statusID)
-		if err != nil {
-			return err
-		}
-		pos, err := board.KeyBetween(last, "")
+		pos, err := topPosition(ctx, q, statusID) // newest first (ADR-B08)
 		if err != nil {
 			return err
 		}

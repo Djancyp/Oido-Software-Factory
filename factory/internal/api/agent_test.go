@@ -161,8 +161,10 @@ func TestAgentFlow(t *testing.T) {
 		rows.Scan(&id)
 		order = append(order, id)
 	}
-	if !slices.Equal(order, ids) {
-		t.Fatalf("claim order %v, want board order %v", order, ids)
+	boardOrder := slices.Clone(ids)
+	slices.Reverse(boardOrder) // new tasks go on top
+	if !slices.Equal(order, boardOrder) {
+		t.Fatalf("claim order %v, want board order %v", order, boardOrder)
 	}
 	must(ag(tok.Token, "POST", "/agent/claim", ""), 204, "queue empty")
 	var cur task
@@ -338,8 +340,9 @@ func TestAgentFlow(t *testing.T) {
 	must(do(alice, "POST", P+"/statuses", `{"name":"Refine","category":"todo"}`), 201, "refine col", &refineCol)
 	must(do(alice, "PATCH", P+"/statuses/"+refineCol.ID, `{"agent_role":"refine"}`), 200, "flag refine")
 	var vague, vague2 task
-	must(do(alice, "POST", P+"/tasks", `{"title":"Slow","status_id":"`+refineCol.ID+`"}`), 201, "vague", &vague)
+	// new tasks go on top: Slow, created last, is first in the column
 	must(do(alice, "POST", P+"/tasks", `{"title":"Ugly","status_id":"`+refineCol.ID+`"}`), 201, "vague2", &vague2)
+	must(do(alice, "POST", P+"/tasks", `{"title":"Slow","status_id":"`+refineCol.ID+`"}`), 201, "vague", &vague)
 	var rc claimResp
 	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 200, "refine claim", &rc)
 	if rc.Task.ID != vague.ID {
@@ -501,7 +504,10 @@ func TestAgentFlow(t *testing.T) {
 		}
 		return x.ID
 	}
-	a1, a2, other := mkRefined("api one", "factory/internal/api/board.go"), mkRefined("api two", "factory/internal/api/"), mkRefined("ui", "storefront/")
+	// created bottom-up (new tasks go on top): board order api one, api two, ui
+	other := mkRefined("ui", "storefront/")
+	a2 := mkRefined("api two", "factory/internal/api/")
+	a1 := mkRefined("api one", "factory/internal/api/board.go")
 	var o1, o2 claimResp
 	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "claim api one", &o1)
 	must(ag(tok2.Token, "POST", "/agent/claim", ""), 200, "claim next", &o2)
@@ -660,7 +666,7 @@ func TestClaimRepos(t *testing.T) {
 	for i, link := range []struct {
 		name string
 		repo int64
-	}{{"of-b", by}, {"board", 0}, {"of-a", ax}} {
+	}{{"of-a", ax}, {"board", 0}, {"of-b", by}} { // new tasks go on top: of-b ranks 1
 		var x struct{ ID string }
 		call(owner, user, "POST", P+"/tasks", fmt.Sprintf(`{"title":"%s","status_id":"%s","priority":"normal"}`, link.name, ready.ID), &x)
 		call(owner, user, "PATCH", P+"/tasks/"+x.ID, `{"actionable":true}`)

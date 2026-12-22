@@ -57,12 +57,13 @@ Internal port only (not routed by Traefik): `POST /internal/installations/{id}/t
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/projects/{id}/board` | `{statuses, tags, tasks, deps, ready, claims, github, triage, …}`. `?archived=1` includes archived |
+| GET | `/projects/{id}/board` | `{statuses, tags, tasks, task_counts, task_pages, deps, ready, claims, github, triage, …}`. `tasks` is the first page of each status (`?limit=`, default 25, max 50); `task_counts[status_id].total`, `task_pages[status_id]` = `{next_cursor, has_more}`. `?archived=1` includes archived |
+| GET | `/projects/{id}/tasks` | Next page of one status: `?status_id=` (required), `cursor`, `limit` (default 25, max 50), `archived=1` → `{tasks, next_cursor, has_more}`. Bad status_id, limit or cursor → 400, foreign status → 404 |
 | POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
 | PATCH | `/projects/{id}/statuses/{sid}` | `name, color, category, wip_limit, triage_hint, agent_role` |
 | POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (`null` = first) |
 | DELETE | `/projects/{id}/statuses/{sid}` | 409 if not empty or last |
-| POST | `/projects/{id}/tasks` | `{title, status_id, …}` → 201 |
+| POST | `/projects/{id}/tasks` | `{title, status_id, …}` → 201, on top of its column |
 | GET | `/projects/{id}/tasks/{tid}` | Full task, incl. description, links, blockers, comments (newest 500) |
 | POST | `/projects/{id}/tasks/{tid}/comments` | `{body}` Markdown, 1–10 000 characters → 201 |
 | PATCH | `/projects/{id}/tasks/{tid}` | Partial: absent = keep, `null` = clear. `archived`, `actionable`, fields |
