@@ -344,7 +344,11 @@ export function Board({
     for (const sid of new Set(sids ?? Object.keys(cols))) {
       const held = sid ? cols[sid] : undefined;
       if (!sid || !held?.tasks.length) continue;
-      const rows = await fetchPages(sid, null, held.has_more ? held.tasks.at(-1)!.position : undefined);
+      // A rejected call (network drop, deploy) skips the column: it keeps
+      // what it holds until the next refresh.
+      const rows = await fetchPages(sid, null, held.has_more ? held.tasks.at(-1)!.position : undefined).catch(
+        () => FAILED,
+      );
       if (!("error" in rows)) keep(sid, rows, true);
     }
   };
@@ -353,7 +357,7 @@ export function Board({
     startTransition(async () => {
       setError(null);
       apply(action);
-      const res = await call();
+      const res: Result = await call().catch(() => FAILED);
       if (res?.error) setError(res.error);
       else await resync(sync);
     });

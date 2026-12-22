@@ -21,6 +21,10 @@ import (
 // ponytail: in-process fan-out, one LISTEN per factory replica; fine for
 // many replicas too, since each one listens itself.
 
+// streamPing is the board stream's keep-alive and membership re-check
+// interval (a var so tests can shorten it).
+var streamPing = 25 * time.Second
+
 type hub struct {
 	mu   sync.Mutex
 	subs map[string]map[chan struct{}]struct{} // project id → streams
@@ -94,7 +98,9 @@ func (s *Server) listenOnce(ctx context.Context, pool *pgxpool.Pool) error {
 
 // boardEvents streams `change` (re-read the board) and `activity` (fetch
 // /activity?after=<last id>) events for one project (text/event-stream).
-// They carry no data, so nothing leaks past the membership check made here.
+// They carry no data, so nothing leaks past the membership check made here;
+// membership is re-checked on every ping, so a removed member's stream ends
+// within one ping interval.
 func (s *Server) boardEvents(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r)
 	if !ok {
@@ -118,7 +124,7 @@ func (s *Server) boardEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	fmt.Fprint(w, "retry: 3000\n\n")
 	flusher.Flush()
-	ping := time.NewTicker(25 * time.Second) // keeps proxies from closing an idle stream
+	ping := time.NewTicker(streamPing) // keeps proxies from closing an idle stream
 	defer ping.Stop()
 	for {
 		select {
@@ -129,6 +135,11 @@ func (s *Server) boardEvents(w http.ResponseWriter, r *http.Request) {
 		case <-activity:
 			fmt.Fprint(w, "event: activity\ndata: {}\n\n")
 		case <-ping.C:
+			// membership can be revoked mid-stream: end it then (any error,
+			// e.g. a DB blip, also ends it; the browser just reconnects)
+			if _, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: id, UserID: userID(r.Context())}); err != nil {
+				return
+			}
 			fmt.Fprint(w, ": ping\n\n")
 		}
 		flusher.Flush()

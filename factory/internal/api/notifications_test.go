@@ -130,11 +130,10 @@ func TestNotifications(t *testing.T) {
 	}
 
 	var count struct {
-		Count  int64 `json:"count"`
-		Unread int64 `json:"unread"`
+		Count int64 `json:"count"`
 	}
 	must(do(alice, "GET", "/notifications/unread-count", ""), 200, "count", &count)
-	if count.Count != 2 || count.Unread != 2 {
+	if count.Count != 2 {
 		t.Fatalf("unread count: %+v", count)
 	}
 	must(do(alice, "GET", "/notifications/unread-count?project="+bp.ID, ""), 404, "foreign count")
@@ -145,12 +144,22 @@ func TestNotifications(t *testing.T) {
 	must(do(bob, "POST", "/notifications/"+strconvInt64(p1.ID)+"/read", ""), 404, "cross-user mark")
 	must(do(alice, "POST", "/notifications/"+strconvInt64(foreign.ID)+"/read", ""), 404, "foreign mark")
 
-	must(do(alice, "POST", "/notifications/read-all", `{"project_id":"`+p.ID+`"}`), 204, "mark project all")
+	// Scope comes from the query only: a body (alone or alongside the query) is
+	// refused and nothing is marked.
+	must(do(alice, "POST", "/notifications/read-all", `{"project_id":"`+p.ID+`"}`), 400, "body scope refused")
+	must(do(alice, "POST", "/notifications/read-all?project_id="+bp.ID, `{"project_id":"`+p.ID+`"}`), 400, "query and body refused")
+	must(do(alice, "GET", "/notifications/unread-count?project_id="+p.ID, ""), 200, "count after refused", &count)
+	if count.Count != 1 {
+		t.Fatalf("unread count after refused mark: %+v", count)
+	}
+	must(do(alice, "POST", "/notifications/read-all?project_id=not-a-uuid", ""), 400, "bad query scope")
+
+	must(do(alice, "POST", "/notifications/read-all?project_id="+p.ID, ""), 204, "mark project all")
 	must(do(alice, "GET", "/notifications/unread-count?project_id="+p.ID, ""), 200, "count after read", &count)
 	if count.Count != 0 {
 		t.Fatalf("unread count after mark: %+v", count)
 	}
-	must(do(alice, "POST", "/notifications/read-all", `{"project_id":"`+bp.ID+`"}`), 404, "foreign mark-all")
+	must(do(alice, "POST", "/notifications/read-all?project_id="+bp.ID, ""), 404, "foreign mark-all")
 
 	storeRows, err := q.ListNotifications(ctx, store.ListNotificationsParams{
 		RecipientID: aid,
@@ -174,6 +183,64 @@ func TestNotifications(t *testing.T) {
 		t.Fatalf("store count: %d %v", storeCount, err)
 	}
 	_ = p2
+
+	// A removed member sees none of that project's notifications: the
+	// composite FK to project_members cascades the rows away, so the queries
+	// need no membership check of their own.
+	if _, err := pool.Exec(ctx, "INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)", p.ID, bob); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := q.CreateNotification(ctx, store.CreateNotificationParams{
+		RecipientID: bid,
+		ProjectID:   pid,
+		Kind:        "project.member",
+		Payload:     json.RawMessage(`{"name":"Notification Project"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(do(bob, "GET", "/notifications", ""), 200, "bob list as member", &bobListed)
+	if len(bobListed) != 2 {
+		t.Fatalf("bob notifications as member: got %d, want 2", len(bobListed))
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", p.ID, bob); err != nil {
+		t.Fatal(err)
+	}
+	must(do(bob, "GET", "/notifications", ""), 200, "bob list after removal", &bobListed)
+	if len(bobListed) != 1 || bobListed[0].ID != foreign.ID {
+		t.Fatalf("bob notifications after removal: %+v", bobListed)
+	}
+	bobCount, err := q.CountUnreadNotifications(ctx, store.CountUnreadNotificationsParams{RecipientID: bid})
+	if err != nil || bobCount != 1 {
+		t.Fatalf("bob unread count after removal: %d %v", bobCount, err)
+	}
+	if _, err := q.MarkNotificationRead(ctx, store.MarkNotificationReadParams{ID: removed.ID, RecipientID: bid}); err == nil {
+		t.Fatal("removed member marked a cascaded notification read")
+	}
+}
+
+// TestMarkNotificationsReadScopeFromQueryOnly needs no database: every case is
+// refused before the handler touches the store.
+func TestMarkNotificationsReadScopeFromQueryOnly(t *testing.T) {
+	h := (&Server{}).Routes()
+	const user = "00000000-0000-0000-0000-000000000001"
+	const pid = "00000000-0000-0000-0000-0000000000aa"
+	for _, c := range []struct{ name, path, body string }{
+		{"body only", "/notifications/read-all", `{"project_id":"` + pid + `"}`},
+		{"query and body", "/notifications/read?project_id=" + pid, `{"project_id":"` + pid + `"}`},
+		{"empty json body", "/notifications/read-all", `{}`},
+		{"bad query uuid", "/notifications/read-all?project_id=nope", ""},
+		{"task without project", "/notifications/read-all?task_id=" + pid, ""},
+	} {
+		req := httptest.NewRequest("POST", c.path, strings.NewReader(c.body))
+		req.Header.Set("X-User-Id", user)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 400 {
+			t.Errorf("%s: got %d %q, want 400", c.name, rec.Code, rec.Body.String())
+		}
+	}
 }
 
 // Edge cases of the notifications API: membership scoping, cursor paging,

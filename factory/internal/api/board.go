@@ -48,20 +48,22 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.attachTag))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.detachTag))
 	mux.Handle("POST /projects/{id}/tasks/{tid}/approve", requireUser(s.approveTask))
-	mux.Handle("PUT /projects/{id}/tasks/{tid}/assignees/{uid}", requireUser(s.taskPerson("task.assign", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error {
-		if err := q.AddAssignee(ctx, store.AddAssigneeParams{ProjectID: pid, TaskID: tid, UserID: uid}); err != nil {
-			return err
+	mux.Handle("PUT /projects/{id}/tasks/{tid}/assignees/{uid}", requireUser(s.taskPerson("task.assign", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) (bool, error) {
+		n, err := q.AddAssignee(ctx, store.AddAssigneeParams{ProjectID: pid, TaskID: tid, UserID: uid})
+		if err != nil {
+			return false, err
 		}
-		return q.AddWatcher(ctx, store.AddWatcherParams{ProjectID: pid, TaskID: tid, UserID: uid}) // assigning also watches
+		// assigning also watches
+		return n > 0, q.AddWatcher(ctx, store.AddWatcherParams{ProjectID: pid, TaskID: tid, UserID: uid})
 	})))
-	mux.Handle("DELETE /projects/{id}/tasks/{tid}/assignees/{uid}", requireUser(s.taskPerson("task.unassign", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error {
-		return q.RemoveAssignee(ctx, store.RemoveAssigneeParams{ProjectID: pid, TaskID: tid, UserID: uid})
+	mux.Handle("DELETE /projects/{id}/tasks/{tid}/assignees/{uid}", requireUser(s.taskPerson("task.unassign", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) (bool, error) {
+		return true, q.RemoveAssignee(ctx, store.RemoveAssigneeParams{ProjectID: pid, TaskID: tid, UserID: uid})
 	})))
-	mux.Handle("PUT /projects/{id}/tasks/{tid}/watchers/{uid}", requireUser(s.taskPerson("task.watch", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error {
-		return q.AddWatcher(ctx, store.AddWatcherParams{ProjectID: pid, TaskID: tid, UserID: uid})
+	mux.Handle("PUT /projects/{id}/tasks/{tid}/watchers/{uid}", requireUser(s.taskPerson("task.watch", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) (bool, error) {
+		return true, q.AddWatcher(ctx, store.AddWatcherParams{ProjectID: pid, TaskID: tid, UserID: uid})
 	})))
-	mux.Handle("DELETE /projects/{id}/tasks/{tid}/watchers/{uid}", requireUser(s.taskPerson("task.unwatch", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error {
-		return q.RemoveWatcher(ctx, store.RemoveWatcherParams{ProjectID: pid, TaskID: tid, UserID: uid})
+	mux.Handle("DELETE /projects/{id}/tasks/{tid}/watchers/{uid}", requireUser(s.taskPerson("task.unwatch", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) (bool, error) {
+		return true, q.RemoveWatcher(ctx, store.RemoveWatcherParams{ProjectID: pid, TaskID: tid, UserID: uid})
 	})))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.addBlocker))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/blockers/{bid}", requireUser(s.removeBlocker))
@@ -768,22 +770,23 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 		} else if err != nil {
 			return err
 		}
-		after := ""
-		if b.AfterID.Valid {
-			after, err = q.TaskPosition(ctx, store.TaskPositionParams{ID: b.AfterID, ProjectID: pid, StatusID: b.StatusID})
-			if errors.Is(err, pgx.ErrNoRows) {
-				invalid = "after_id is not a task in that status"
-				return errRollback
-			} else if err != nil {
-				return err
+		// Neighbours are re-read if the column gets rebalanced: a repeated
+		// drop between the same two cards would otherwise grow the key
+		// until its page cursor passes decodeCursor's 512-byte cap.
+		pos, err := keyBetweenOrRebalance(ctx, q, b.StatusID, func() (string, string, error) {
+			after := ""
+			if b.AfterID.Valid {
+				after, err = q.TaskPosition(ctx, store.TaskPositionParams{ID: b.AfterID, ProjectID: pid, StatusID: b.StatusID})
+				if errors.Is(err, pgx.ErrNoRows) {
+					invalid = "after_id is not a task in that status"
+					return "", "", errRollback
+				} else if err != nil {
+					return "", "", err
+				}
 			}
-		}
-		next, err := q.NextTaskPosition(ctx, store.NextTaskPositionParams{StatusID: b.StatusID, After: after, MovingID: tid})
-		if err != nil {
-			return err
-		}
-		// ponytail: no rebalance yet; keys past board.RebalanceLen just keep growing.
-		pos, err := board.KeyBetween(after, next)
+			next, err := q.NextTaskPosition(ctx, store.NextTaskPositionParams{StatusID: b.StatusID, After: after, MovingID: tid})
+			return after, next, err
+		})
 		if err != nil {
 			return err
 		}
@@ -901,7 +904,10 @@ func (s *Server) detachTag(w http.ResponseWriter, r *http.Request) {
 // taskPerson: PUT/DELETE of an assignee or watcher (board.md phase 3).
 // Idempotent, one audit row per call; a task of another project → 404, a
 // uid that isn't a member → 422 (composite FK to project_members).
-func (s *Server) taskPerson(action string, write func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) error) http.HandlerFunc {
+// write reports whether it changed anything; notifications fan out only
+// then, so a repeated PUT doesn't re-notify (the audit row still records
+// every call).
+func (s *Server) taskPerson(action string, write func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) (bool, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pid, tid, ok := pathIDs(w, r, "tid")
 		if !ok {
@@ -916,12 +922,16 @@ func (s *Server) taskPerson(action string, write func(q *store.Queries, ctx cont
 			if _, err := q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); err != nil {
 				return err
 			}
-			if err := write(q, ctx, pid, tid, uid); err != nil {
+			changed, err := write(q, ctx, pid, tid, uid)
+			if err != nil {
 				return err
 			}
 			detail := map[string]any{"user_id": uid}
 			if err := record(r, q, pid, tid, action, detail); err != nil {
 				return err
+			}
+			if !changed {
+				return nil
 			}
 			return notify.Fanout(ctx, q, pid, tid, action, detail, audit.User(userID(ctx)))
 		})

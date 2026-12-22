@@ -137,6 +137,23 @@ func TestMembersFlow(t *testing.T) {
 	must(do(owner, "DELETE", tp+"/watchers/"+owner, ""), 204, "unwatch")
 	must(do(owner, "DELETE", tp+"/watchers/"+owner, ""), 204, "unwatch again (idempotent)")
 	people("unwatched", []string{dev}, []string{dev})
+	// A repeated assign is idempotent for notifications too (OSF-62): only
+	// the PUT that actually inserts the assignee notifies.
+	notified := func() (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM notifications WHERE recipient_id = $1 AND task_id = $2", dev, task.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	must(do(owner, "DELETE", tp+"/assignees/"+dev, ""), 204, "unassign dev")
+	before := notified()
+	must(do(owner, "PUT", tp+"/assignees/"+dev, ""), 204, "owner assigns dev")
+	must(do(owner, "PUT", tp+"/assignees/"+dev, ""), 204, "owner assigns dev again")
+	if got := notified() - before; got != 1 {
+		t.Fatalf("assign notifications: got %d, want 1", got)
+	}
+	people("reassigned", []string{dev}, []string{dev})
 	// ...but not the settings.
 	must(do(dev, "PATCH", proj, `{"name":"Mine"}`), 404, "member renames")
 	must(do(dev, "DELETE", proj, ""), 404, "member deletes")

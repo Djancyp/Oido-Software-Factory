@@ -203,22 +203,33 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 // invalid key) gets the column rewritten first, keeping its order. The caller
 // holds the project lock, which serialises this with other creates and moves.
 func topPosition(ctx context.Context, q *store.Queries, sid pgtype.UUID) (string, error) {
-	first, err := q.FirstTaskPosition(ctx, sid)
-	if err != nil {
-		return "", err
+	return keyBetweenOrRebalance(ctx, q, sid, func() (string, string, error) {
+		first, err := q.FirstTaskPosition(ctx, sid)
+		return "", first, err
+	})
+}
+
+// keyBetweenOrRebalance is board.KeyBetween over the neighbours bounds reads
+// from column sid. If the key would pass board.RebalanceLen (or the column
+// holds an invalid key), the column is rewritten first, keeping its order,
+// and bounds is read again: page cursors embed positions and must stay short.
+// The caller holds the project lock, which serialises this with other
+// creates and moves.
+func keyBetweenOrRebalance(ctx context.Context, q *store.Queries, sid pgtype.UUID, bounds func() (string, string, error)) (string, error) {
+	for rewritten := false; ; rewritten = true {
+		a, b, err := bounds()
+		if err != nil {
+			return "", err
+		}
+		pos, err := board.KeyBetween(a, b)
+		if rewritten || (err == nil && len(pos) <= board.RebalanceLen) {
+			return pos, err
+		}
+		if !errors.Is(err, board.ErrBadKeys) && err != nil {
+			return "", err
+		}
+		if err = q.RewriteTaskPositions(ctx, store.RewriteTaskPositionsParams{StatusID: sid}); err != nil {
+			return "", err
+		}
 	}
-	pos, err := board.KeyBetween("", first)
-	if err == nil && len(pos) <= board.RebalanceLen {
-		return pos, nil
-	}
-	if err != nil && !errors.Is(err, board.ErrBadKeys) {
-		return "", err
-	}
-	if err = q.RewriteTaskPositions(ctx, store.RewriteTaskPositionsParams{StatusID: sid}); err != nil {
-		return "", err
-	}
-	if first, err = q.FirstTaskPosition(ctx, sid); err != nil {
-		return "", err
-	}
-	return board.KeyBetween("", first)
 }

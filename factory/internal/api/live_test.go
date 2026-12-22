@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,6 +41,8 @@ func TestBoardEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	defer func(d time.Duration) { streamPing = d }(streamPing)
+	streamPing = 50 * time.Millisecond // pings also re-check membership
 	s := &Server{Q: store.New(pool), DB: pool}
 	go s.Listen(ctx, pool)
 	srv := httptest.NewServer(s.Routes())
@@ -92,14 +95,38 @@ func TestBoardEvents(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO audit_events (project_id, actor_kind, actor_name, action) VALUES ($1, 'system', 'Factory', 'test.ping')`, pid); err != nil {
 		t.Fatal(err)
 	}
-	for {
+	for got := false; !got; {
 		select {
 		case e := <-events:
-			if e == "event: activity" {
-				return
-			}
+			got = e == "event: activity"
 		case <-time.After(5 * time.Second):
 			t.Fatal("no activity event after an audit write")
 		}
+	}
+
+	// a member's stream ends at the next ping once they are removed
+	if _, err := pool.Exec(ctx, "INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)", pid, bob); err != nil {
+		t.Fatal(err)
+	}
+	bobRes := open(bob)
+	defer bobRes.Body.Close()
+	if bobRes.StatusCode != 200 {
+		t.Fatalf("member stream: %d", bobRes.StatusCode)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", pid, bob); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, bobRes.Body)
+		closed <- err
+	}()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("stream ended with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("removed member's stream still open")
 	}
 }

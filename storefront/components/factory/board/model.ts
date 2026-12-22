@@ -310,7 +310,7 @@ export function reduce(view: View, a: Action): View {
       return { ...view, columns };
     }
     case "create":
-      return { ...view, columns: { ...view.columns, [a.task.status_id]: [...view.columns[a.task.status_id], a.task] } };
+      return { ...view, columns: { ...view.columns, [a.task.status_id]: [a.task, ...(view.columns[a.task.status_id] ?? [])] } };
     case "archive": {
       const from = findColumn(view.columns, a.taskId);
       if (!from) return view;
