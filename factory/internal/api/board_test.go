@@ -100,12 +100,12 @@ func TestBoardFlow(t *testing.T) {
 	must(do(alice, "POST", P+"/tasks", `{"title":"x","status_id":"`+todo.ID+`","priority":"meh"}`), 400, "bad priority")
 	must(do(alice, "POST", P+"/tasks", `{"title":"x","status_id":"`+todo.ID+`","start_at":"2027-01-05","due_at":"2027-01-01"}`), 400, "due before start")
 
-	// --- create: numbers 1..3, appended in order
+	// --- create: numbers 1..3, each new task on top of its column
 	var t1, t2, t3 task
 	must(do(alice, "POST", P+"/tasks", `{"title":"one","status_id":"`+todo.ID+`","priority":"high","due_at":"2027-01-10"}`), 201, "t1", &t1)
 	must(do(alice, "POST", P+"/tasks", `{"title":"two","status_id":"`+todo.ID+`"}`), 201, "t2", &t2)
 	must(do(alice, "POST", P+"/tasks", `{"title":"three","status_id":"`+done.ID+`"}`), 201, "t3", &t3)
-	if t1.Number != 1 || t2.Number != 2 || t3.Number != 3 || t1.Position >= t2.Position || t2.Priority != "none" {
+	if t1.Number != 1 || t2.Number != 2 || t3.Number != 3 || t2.Position >= t1.Position || t2.Priority != "none" {
 		t.Fatalf("create: %+v %+v %+v", t1, t2, t3)
 	}
 	if t1.CompletedAt != nil || t3.CompletedAt == nil {

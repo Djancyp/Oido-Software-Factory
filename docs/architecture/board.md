@@ -97,12 +97,13 @@ sequenceDiagram
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[]}` — tasks without description, ordered; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `?archived=1` includes archived. |
+| GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[], task_counts, task_pages, …}` — tasks without description, ordered by status, position; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `tasks` holds the first page of every status (`?limit=`, default 25, max 50; ADR-B08); `task_counts[status_id] = {total}`, `task_pages[status_id] = {next_cursor, has_more}` for every status. `?archived=1` includes archived. |
+| GET | `/projects/{id}/tasks` | One status' next page: `?status_id=` (required), `cursor`, `limit` (default 25, max 50), `archived=1` → `{tasks, next_cursor, has_more}`, same task rows as `/board`. Missing/bad `status_id`, `limit` or `cursor`, or a cursor from another status or archive mode → 400; a status of another project → 404. |
 | POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
 | PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit |
 | POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (null = first); server finds the next neighbour |
 | DELETE | `/projects/{id}/statuses/{sid}` | 204; 409 if it still holds tasks or is the last status |
-| POST | `/projects/{id}/tasks` | `{title, status_id, …fields, parent_id?}` → 201, appended at column end |
+| POST | `/projects/{id}/tasks` | `{title, status_id, …fields, parent_id?}` → 201, on top of the column (newest first, ADR-B08) |
 | GET | `/projects/{id}/tasks/{key}` | full task incl. description, `subtasks[]` and `parent {number,title}` when set; `key` = `42` or `OSF-42` |
 | PATCH | `/projects/{id}/tasks/{tid}` | partial update: absent = keep, `null` clears; `archived: bool`, `parent_id` (one level); status only via move |
 | POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` (null = top of column); server finds the next neighbour |
@@ -199,6 +200,11 @@ CREATE TABLE task_tags (
   `UNIQUE (task_id, position)`, composite FK to `tasks`. `GET /board` carries `checklist`
   (task id → `{done, total}`); the items come with the task detail. Writes are audited as
   `task.checklist_add`, `_update`, `_move` and `_delete`.
+- Migration 000033 (ADR-B08): `rewrite_task_positions(status_id, newest_first)` rewrites one column's
+  keys to `'a' || lpad(n, 10, '0') || 'V'` (valid, unique, byte-ordered); the migration runs it on
+  every status with `created_at DESC, id DESC`, the API reuses it (order kept) to rebalance. Index
+  `tasks_status_page_idx (project_id, status_id, position)` serves archived-inclusive pages and counts;
+  live pages use `tasks_board_idx`. The down migration drops both but keeps the rewritten keys.
 - Phase 2 still to add: `task_events` (activity, append-only JSONB `change`).
 
 ## Security
@@ -207,7 +213,9 @@ CREATE TABLE task_tags (
 - Descriptions/comments are markdown rendered on the client with raw HTML disabled (`react-markdown` + `remark-gfm`, no `rehype-raw`) and never via `dangerouslySetInnerHTML`; links get `target="_blank"` and `rel="noopener noreferrer"`, and the default URL transform blocks `javascript:` URLs.
 - Server actions stay the only write path from the browser (existing CSRF/origin model); factory keeps
   `CrossOriginProtection`.
-- Size limits above bound per-request cost; `GET /board` capped at 5 000 tasks (409 → ask to archive).
+- Size limits above bound per-request cost; task reads are bounded pages (≤ 50 per status, ADR-B08),
+  so a large board no longer 409s. Page cursors are opaque but not secret: they only narrow a read the
+  caller is already authorised for, and are rejected unless they match the request's status and archive mode.
 
 ## Decisions
 
@@ -279,6 +287,24 @@ CREATE TABLE task_tags (
   every filter click is a round-trip and DnD across paged columns is complex.
 - **Consequences**: + instant filters, simple API. − ceiling ~5 000 tasks/project (guarded); add
   per-column pagination only if a real project hits it.
+- **Superseded in part by ADR-B08**: `GET /board` now carries the first page of each column.
+
+### ADR-B08: Per-column keyset pages, newest first
+- **Context**: Agent-filed and imported tasks pushed boards past the 5 000-task guard, which made the
+  whole board 409.
+- **Decision**: `GET /board` stays the bootstrap (metadata, maps, `tasks[]`) but holds only the first
+  `limit` (default 25, max 50) tasks per status, plus `task_counts` and `task_pages`. `GET
+  /projects/{id}/tasks?status_id=&cursor=` returns the next page: `status_id = $s AND position > $cursor
+  [AND archived_at IS NULL] ORDER BY position LIMIT limit+1` — keyset, never an offset, so concurrent
+  inserts can't shift or repeat rows. The cursor is base64url JSON `{v, s: status, a: archived, p:
+  last position}`. Columns read newest first: create (board and agent-filed) takes `KeyBetween("",
+  first)` under the project lock, and migration 000033 reorders existing columns by `created_at DESC,
+  id DESC`. Explicit and bulk moves keep their chosen positions. Prepending grows the top key by one
+  char per ~61 creates; when it would pass `board.RebalanceLen` the column is rewritten first.
+- **Alternatives**: *Offset pages* — simple, but duplicate or skip rows whenever a card moves. *Order by
+  created_at at read time* — breaks drag-and-drop ordering.
+- **Consequences**: + bounded reads at any size. − the client must page columns and filters see only
+  loaded tasks; the agent queue breaks priority ties by board order, so it now takes the newest task first.
 
 ### ADR-B07: Assignment is not a claim
 - **Context**: Tasks get assignees (phase 3) while agents already claim work from the queue
@@ -296,7 +322,7 @@ CREATE TABLE task_tags (
 | Risk | Mitigation |
 |---|---|
 | Optimistic state diverges from server (failed move) | Revert on error + toast; `refresh()` after every action. |
-| Fractional keys grow unbounded | Rebalance column when any key > 50 chars (one tx). |
+| Fractional keys grow unbounded | Creates rebalance the column when the new top key would pass 50 chars (same tx, `rewrite_task_positions`); moves don't yet. |
 | Scope creep toward full ClickUp | Phases; phase 3 items each need their own decision. |
 | Project-row lock contention once teams exist | Switch to per-status lock or advisory lock keyed by status id. |
 | XSS through markdown | **Mitigated**: rendered with `react-markdown` + `remark-gfm`, raw HTML disabled (no `rehype-raw`, no `dangerouslySetInnerHTML`), default URL transform blocks `javascript:` links, links open with `target="_blank"` and `rel="noopener noreferrer"`. |

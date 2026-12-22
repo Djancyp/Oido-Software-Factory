@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -76,6 +77,53 @@ func TestKeyBetweenAppendStaysShort(t *testing.T) {
 	}
 	if len(k) > 20 {
 		t.Fatalf("1000 prepends → len %d", len(k))
+	}
+}
+
+// rewrite_task_positions (migration 000033) writes 'a' || lpad(n, 10, '0') || 'V':
+// valid, unique, byte-ordered like n, and KeyBetween works on and around them.
+func TestRewrittenKeys(t *testing.T) {
+	key := func(n int) string { return fmt.Sprintf("a%010dV", n) }
+	prev := ""
+	for _, n := range []int{1, 2, 9, 10, 11, 99, 100, 12345, 9999999999} {
+		k := key(n)
+		if !ValidKey(k) || k <= prev {
+			t.Fatalf("rewritten key %q invalid or out of order after %q", k, prev)
+		}
+		prev = k
+	}
+	for _, c := range [][2]string{{"", key(1)}, {key(1), key(2)}, {key(9), key(10)}, {key(3), ""}} {
+		k, err := KeyBetween(c[0], c[1])
+		if err != nil || !ValidKey(k) || (c[0] != "" && k <= c[0]) || (c[1] != "" && k >= c[1]) {
+			t.Fatalf("KeyBetween(%q,%q) = %q, %v", c[0], c[1], k, err)
+		}
+	}
+	if top, _ := KeyBetween("", key(1)); len(top) > 2 {
+		t.Fatalf("prepend before a rewritten column: %q, want a short key", top)
+	}
+}
+
+// Prepending (new tasks go on top) grows keys by one char per ~61 inserts,
+// so a busy column reaches RebalanceLen; the API then rewrites the column.
+func TestPrependReachesRebalance(t *testing.T) {
+	k, n := "a0000000001V", 0
+	for len(k) <= RebalanceLen {
+		next, err := KeyBetween("", k)
+		if err != nil || !ValidKey(next) || next >= k {
+			t.Fatalf("prepend before %q = %q, %v", k, next, err)
+		}
+		k, n = next, n+1
+	}
+	if n < 1000 {
+		t.Fatalf("rebalance after only %d prepends", n)
+	}
+}
+
+func TestValidKey(t *testing.T) {
+	for k, want := range map[string]bool{"": false, "a": true, "a0": false, "a0V": true, "~a1": false, "a-1": false} {
+		if ValidKey(k) != want {
+			t.Errorf("ValidKey(%q) = %v, want %v", k, !want, want)
+		}
 	}
 }
 

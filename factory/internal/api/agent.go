@@ -971,7 +971,7 @@ func handBack(ctx context.Context, q *store.Queries, c store.TaskClaim) error {
 
 // ---------- helpers ----------
 
-// fileAgentTask files a task the way a new board task lands: end of the first
+// fileAgentTask files a task the way a new board task lands: top of the first
 // todo column, no priority, actionability unjudged, so triage (or a person)
 // passes it before any coding agent can claim it. Records a 'file' event.
 func fileAgentTask(ctx context.Context, q *store.Queries, pid, tok pgtype.UUID, title, desc string, detail map[string]any) (store.Task, error) {
@@ -984,11 +984,7 @@ func fileAgentTask(ctx context.Context, q *store.Queries, pid, tok pgtype.UUID, 
 	if err != nil {
 		return t, err
 	}
-	last, err := q.LastTaskPosition(ctx, status)
-	if err != nil {
-		return t, err
-	}
-	pos, err := board.KeyBetween(last, "")
+	pos, err := topPosition(ctx, q, status) // newest first (ADR-B08)
 	if err != nil {
 		return t, err
 	}

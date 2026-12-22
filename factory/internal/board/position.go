@@ -11,10 +11,16 @@ import (
 // digits are base 62 in byte order, matching Postgres COLLATE "C".
 const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-// RebalanceLen: past this, rewrite the column's keys (not done yet).
+// RebalanceLen: past this, rewrite the column's keys. New tasks prepend, so
+// the API rebalances a column (rewrite_task_positions, migration 000033) when
+// a new top key would pass it.
 const RebalanceLen = 50
 
 var ErrBadKeys = errors.New("board: invalid position keys")
+
+// ValidKey reports whether k is a stored position key: non-empty base 62,
+// not ending in '0'.
+func ValidKey(k string) bool { return k != "" && valid(k) }
 
 // KeyBetween returns a key strictly between a and b. "" means unbounded
 // (a="" → before everything, b="" → after everything). Valid keys are
