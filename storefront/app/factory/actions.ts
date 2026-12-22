@@ -18,19 +18,27 @@ function signedOut(status: number) {
   if (status === 401) redirect("/");
 }
 
-export async function createProject(
-  _prev: unknown,
-  formData: FormData,
-): Promise<{ name: string; error: string }> {
-  const name = String(formData.get("name") ?? "");
+// Called from the new-project modal. repoId is optional; the repo is linked through
+// the same granted/unsuspended checks as addRepo. Returns only on error.
+export async function createProject(name: string, repoId?: string | null): Promise<{ error: string }> {
+  name = String(name ?? "").trim();
+  if (!name) return { error: "Give the project a name." };
+  if (name.length > 100) return { error: "Project names can be at most 100 characters." };
   const { status, data } = await factory<{ id: string } | string>("/projects", { method: "POST", body: { name } });
   signedOut(status);
-  if (status === 201) {
-    revalidatePath("/factory", "layout"); // sidebar project list
-    redirect(`/factory/projects/${(data as { id: string }).id}`);
+  if (status === 409) return { error: "You already have a project with this name." };
+  if (status !== 201) return { error: typeof data === "string" && data ? data : "Couldn't create the project." };
+
+  const id = (data as { id: string }).id;
+  let repoFailed = false;
+  if (repoId) {
+    const res = await factory(`/projects/${seg(id)}/repos/${seg(repoId)}`, { method: "PUT" });
+    signedOut(res.status);
+    repoFailed = res.status !== 204;
   }
-  if (status === 409) return { name, error: "You already have a project with this name." };
-  return { name, error: typeof data === "string" && data ? data : "Couldn't create the project." };
+  revalidatePath("/factory", "layout"); // sidebar project list
+  // The project exists either way; if the repo couldn't be linked, land on settings to add it.
+  redirect(`/factory/projects/${id}${repoFailed ? "/settings?repo=failed" : ""}`);
 }
 
 export async function deleteProject(formData: FormData) {
