@@ -232,4 +232,16 @@ func TestAutoMerge(t *testing.T) {
 	if merges() != 2 || audits != 1 {
 		t.Fatalf("after 409: merges %d, audits %d", merges(), audits)
 	}
+	// the refusal is reported with GitHub's status and message, not as a merge
+	rs := s.EvaluateMerge(ctx, repoID, 7)
+	if len(rs) != 1 || rs[0].Merged || rs[0].Blocker != "" || github.Status(rs[0].Err) != http.StatusConflict || !strings.Contains(rs[0].Err.Error(), "409 m") {
+		t.Fatalf("409 result: %+v", rs)
+	}
+	gh.mergeCode, gh.conclude = 200, "failure"
+	if rs := s.EvaluateMerge(ctx, repoID, 7); len(rs) != 1 || rs[0].Merged || rs[0].Err != nil || rs[0].Blocker != "check tests isn't green" {
+		t.Fatalf("blocked result: %+v", rs)
+	}
+	if rs := s.EvaluateMerge(ctx, repoID, 8); len(rs) != 0 { // a PR linked to no task: no decision
+		t.Fatalf("unlinked PR: %+v", rs)
+	}
 }

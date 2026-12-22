@@ -7,9 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
+
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/ghsync"
 )
 
 // MCP over stdio: newline-delimited JSON-RPC 2.0, tools only. Hand-rolled
@@ -55,7 +60,7 @@ var tools = []tool{
 	{"claim_next", "Claim the next ready ticket of this project and get its brief. role=code to implement (default), role=refine to write a spec without changing code. The lease is kept alive automatically while this server runs. One ticket at a time.",
 		obj(map[string]any{"role": map[string]any{"type": "string", "enum": []string{"code", "refine"}}})},
 	{"current_task", "Show the brief of the ticket this server currently holds.", obj(map[string]any{})},
-	{"complete", "Hand the current ticket back as done. Code: summary, plus branch and pr_url once the PR is open (PR title must start with the ticket key), touched: the files you changed, commits: their SHAs, and checks: the checks you ran with their results. Refine: summary is the spec; also blast_radius, and optionally acceptance, touches, blockers, priority, split.",
+	{"complete", "Hand the current ticket back as done. Code: summary, plus branch and pr_url of the open PR, both required (the branch must contain the ticket key, the PR title must start with it; without a PR, release instead), touched: the files you changed, commits: their SHAs, and checks: the checks you ran with their results. Refine: summary is the spec; also blast_radius, and optionally acceptance, touches, blockers, priority, split.",
 		obj(map[string]any{
 			"summary": str, "branch": str, "pr_url": str,
 			"touched":      strList, // code: files actually changed (git diff --name-only against the base)
@@ -250,7 +255,13 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 		return "Noted on " + cur.Task.Key + ".", nil
 	}
 	var err error
+	var pr string
 	if name == "complete" {
+		if cur.Role != "refine" {
+			if pr, err = checkPRHandBack(*cur, args); err != nil {
+				return "", err
+			}
+		}
 		err = s.c.complete(ctx, cur.Task.ID, args)
 	} else {
 		reason, _ := args["reason"].(string)
@@ -264,7 +275,51 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	s.drop()
+	if pr != "" {
+		return fmt.Sprintf("%s handed back (%s) with %s. The factory links the PR from GitHub's events by the key in its branch or title; if the project has auto-merge on, it merges once every criterion holds.", cur.Task.Key, name, pr), nil
+	}
 	return fmt.Sprintf("%s handed back (%s).", cur.Task.Key, name), nil
+}
+
+var prPathRe = regexp.MustCompile(`^/([^/]+/[^/]+)/pull/[1-9][0-9]*/?$`)
+
+// checkPRHandBack: a code hand-back over MCP must name the open PR, or the
+// factory can't link it to the ticket (no link, no Review → merge path).
+// osf done fills these itself; an MCP agent opens the PR on its own, so they
+// are checked here, before the hand-back: branch and pr_url present, the URL
+// a PR of one of the project's repos, the branch naming the ticket key (the
+// webhook links a PR by the key in its branch or title). Returns pr_url.
+func checkPRHandBack(cl claim, args map[string]any) (string, error) {
+	branch, _ := args["branch"].(string)
+	prURL, _ := args["pr_url"].(string)
+	branch, prURL = strings.TrimSpace(branch), strings.TrimSpace(prURL)
+	if branch == "" || prURL == "" {
+		return "", fmt.Errorf("not handed back: a code ticket needs branch and pr_url. Push your branch (e.g. %s), open the PR with a title starting with %s, then call complete again with both; if you can't open a PR, use release instead", cl.Branch, cl.Task.Key)
+	}
+	u, err := url.Parse(prURL)
+	var m []string
+	if err == nil && u.Scheme == "https" && u.Host != "" {
+		m = prPathRe.FindStringSubmatch(u.Path)
+	}
+	if m == nil {
+		return "", fmt.Errorf("not handed back: pr_url %q isn't a pull request URL like https://github.com/owner/repo/pull/12", prURL)
+	}
+	if len(cl.Repos) > 0 && !slices.ContainsFunc(cl.Repos, func(r string) bool { return strings.EqualFold(r, m[1]) }) {
+		return "", fmt.Errorf("not handed back: pr_url is a PR of %s, which isn't a repo of this project (%s)", m[1], strings.Join(cl.Repos, ", "))
+	}
+	if !namesKey(branch, cl.Task.Key) {
+		return "", fmt.Errorf("not handed back: branch %q doesn't name %s, so the factory may not link its PR to the ticket. Push to a branch like %s (or one containing %s) and open the PR from it", branch, cl.Task.Key, cl.Branch, strings.ToLower(cl.Task.Key))
+	}
+	args["branch"], args["pr_url"] = branch, prURL
+	return prURL, nil
+}
+
+// namesKey: s names key ("OSF-12") by the rule the factory links PR branches
+// and titles with ("osf-12-fix", not "osf-123").
+func namesKey(s, key string) bool {
+	return slices.ContainsFunc(ghsync.TaskRefs(s), func(r ghsync.TaskRef) bool {
+		return strings.EqualFold(fmt.Sprintf("%s-%d", r.Key, r.Number), key)
+	})
 }
 
 // hold makes cl current and heartbeats it until dropped or lost.
