@@ -252,7 +252,7 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 	}
 	if name == "add_comment" {
 		body, _ := args["body"].(string)
-		err := s.c.comment(ctx, cur.Task.ID, body)
+		err := s.c.comment(ctx, *cur, body)
 		if isStatus(err, 410) {
 			s.drop()
 		}
@@ -266,7 +266,7 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 		if strings.TrimSpace(note) == "" {
 			return "", errors.New("note is required")
 		}
-		err := s.c.heartbeat(ctx, cur.Task.ID, oneLine(note))
+		err := s.c.heartbeat(ctx, *cur, oneLine(note))
 		if isStatus(err, 410) {
 			s.drop()
 		}
@@ -283,11 +283,11 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 				return "", err
 			}
 		}
-		err = s.c.complete(ctx, cur.Task.ID, args)
+		err = s.c.complete(ctx, *cur, args)
 	} else {
 		reason, _ := args["reason"].(string)
 		note, _ := args["note"].(string)
-		err = s.c.release(ctx, cur.Task.ID, reason, note, nil)
+		err = s.c.release(ctx, *cur, reason, note, nil)
 	}
 	if isStatus(err, 410) {
 		s.drop()

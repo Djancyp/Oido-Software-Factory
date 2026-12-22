@@ -577,6 +577,7 @@ type TaskClaim struct {
 	Note        pgtype.Text        `json:"note"`
 	NoteAt      pgtype.Timestamptz `json:"note_at"`
 	NoteAudited pgtype.Timestamptz `json:"note_audited"`
+	ClaimID     pgtype.Int8        `json:"claim_id"`
 }
 
 type TaskComment struct {

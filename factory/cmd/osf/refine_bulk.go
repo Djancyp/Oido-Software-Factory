@@ -264,7 +264,7 @@ func (s *mcpServer) refineOne(ctx context.Context, it bulkItem) bulkResult {
 		r.Status, r.Error = bulkCompleteFailed, s.releaseFailed(ctx, cl, err)
 		return r
 	}
-	err = s.c.complete(ctx, cl.Task.ID, it.body())
+	err = s.c.complete(ctx, cl, it.body())
 	switch {
 	case err == nil:
 		r.Status, r.Summary = bulkSuccess, it.Key+" refined and handed back"
@@ -286,7 +286,7 @@ func (s *mcpServer) releaseFailed(ctx context.Context, cl claim, cause error) st
 	if r := []rune(note); len(r) > 4000 {
 		note = string(r[:4000])
 	}
-	if err := s.c.release(ctx, cl.Task.ID, "failed", note, nil); err != nil && !isStatus(err, 410) {
+	if err := s.c.release(ctx, cl, "failed", note, nil); err != nil && !isStatus(err, 410) {
 		return msg + "; releasing it failed too (" + apiMsg(err) + "): its lease runs out on its own"
 	}
 	return msg + "; released as failed"

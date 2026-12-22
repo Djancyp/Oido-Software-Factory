@@ -189,7 +189,7 @@ Agent (Bearer token) endpoints, the token fixes the project:
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/agent/claim` | 200 task + description + blocker summaries + repos, or 204 nothing ready. `?repos=a/x,b/y`: only board tasks and issues of these repos (empty: board tasks only; not a project repo → 400). `?role=refine&key=OSF-9`: exactly that ticket if ready for refining (MCP `refine_bulk`); 404 not in this project, 409 claimed, 422 not ready |
-| POST | `/agent/claims/{tid}/heartbeat` | renew lease; 410 if expired/stolen |
+| POST | `/agent/claims/{tid}/heartbeat` | renew lease; 410 if expired/stolen. Also `complete`, `release`, `comments` and `attachments/content` take `?claim=<claim_id>` (below) |
 | POST | `/agent/claims/{tid}/complete` | `{branch?, pr_url?, summary}` → review column |
 | POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note}` |
 | POST | `/agent/tasks` | `{title, description?, from?}` → 201 `{id, key}`: a follow-up, filed at the top of the first `todo` column (newest first, board.md ADR-B08) with no priority and actionability unjudged, so it reaches the queue only via triage or a person; `from` = task it came from (same project); at most `filing_per_token` (default 20) per token and `filing_per_project` (default 100) across the project per 24 h, split parts included; past either, 429 with `Retry-After` and the reset time in the body (ADR-Q06) |
@@ -237,6 +237,12 @@ tasks not claimed).
 - **Decision:** claim takes the project row lock, picks rank 1, inserts a 30 min lease; heartbeat
   renews; a reaper returns expired claims to `from_status`. A task moved by a person while claimed
   drops the claim (agent's next heartbeat gets 410).
+- **Fencing token:** every claim is a new `task_claims` row with an identity `claim_id`, returned by
+  `POST /agent/claim`. Heartbeat, complete, release, comments and attachment downloads take
+  `?claim=<claim_id>`; a mismatch is 410, so an old run can't act on a newer claim of the same token
+  (one daemon uses one token for every slot). A non-number is 400. Without `claim` nothing is checked,
+  for osf binaries that predate it (ponytail: make it required once every supported osf sends it).
+  The project lock itself is unchanged.
 - **Alternatives:** `SKIP LOCKED` over tasks (no global order across agents); Redis locks (second
   source of truth).
 - **Consequences:** + strict rank order, same lock as the board. − claims serialise per project;

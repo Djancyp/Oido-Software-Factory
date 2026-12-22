@@ -112,11 +112,13 @@ SELECT id FROM board_statuses WHERE project_id = $1 AND category = 'todo' AND ag
 -- name: CreateClaim :one
 INSERT INTO task_claims (task_id, project_id, token_id, status_id, from_status, role, client, lease_until)
 VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => sqlc.arg(lease_secs)::float8))
-RETURNING lease_until;
+RETURNING lease_until, claim_id;
 
 -- The holder's claim on a task, if it still holds it.
+-- claim_id (NULL = legacy caller that sends none) must be the current claim's.
 -- name: GetClaim :one
-SELECT * FROM task_claims WHERE task_id = $1 AND token_id = $2;
+SELECT * FROM task_claims WHERE task_id = sqlc.arg(task_id) AND token_id = sqlc.arg(token_id)
+  AND (sqlc.narg(claim_id)::bigint IS NULL OR claim_id = sqlc.narg(claim_id));
 
 -- The token's claims whose lease still runs: what osf run must not clean up.
 -- name: LiveClaimsOfToken :many
@@ -137,6 +139,7 @@ UPDATE task_claims c SET lease_until = now() + make_interval(secs => sqlc.arg(le
     AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END
 FROM old
 WHERE c.task_id = sqlc.arg(task_id) AND c.token_id = sqlc.arg(token_id) AND c.lease_until >= now()
+  AND (sqlc.narg(claim_id)::bigint IS NULL OR c.claim_id = sqlc.narg(claim_id))
 RETURNING c.lease_until, c.project_id, (c.note_audited IS NOT DISTINCT FROM now())::bool AS audit;
 
 -- name: DeleteClaim :exec
