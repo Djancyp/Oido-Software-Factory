@@ -14,6 +14,10 @@ osf done --refine refinement.json
 osf release --reason needs_info|blocked|failed [--note "…"]
 osf file --title "…" [--description "…"]
 osf mcp
+osf run [--agent claude|opencode] [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N]
+        [--model-code M] [--model-refine M] [--repo DIR]… [--env NAME]… [--mem 4G] [--cpu 200%] [--no-notify]
+osf pause
+osf resume
 ```
 
 All commands except `login`, `help` and `mcp` work on the claim saved in `.osf/` of the **current directory**, so run them from the repo root.
@@ -93,6 +97,32 @@ At most 20 per token per 24 hours.
 
 Runs the MCP server on stdio. See [MCP server](/docs/mcp).
 
+## osf run
+
+An unattended daemon. It claims refine and code tickets by rank and works each in its own git worktree, `.osf/wt/{KEY}`, with a headless agent (`claude -p` or `opencode run`). The daemon, not the agent, pushes the branch, opens the PR and hands the ticket back. If a run fails, it releases the ticket as `failed`. Ctrl-C stops it and releases the held tickets. See [Run unattended](/docs/agents#3c-run-unattended-osf-run).
+
+| Flag | Default | Notes |
+|---|---|---|
+| `--agent` | `claude` | `claude` or `opencode` |
+| `--slots` | `3` | Tickets worked at once |
+| `--poll` | `2m` | How often to look for work when the board is empty |
+| `--timeout` | `45m` | Per agent run. The agent is stopped and the ticket released as `failed` |
+| `--retries` | `1` | Extra agent runs after a failed one, in the same worktree, before the release |
+| `--max` | `0` | Stop after starting this many tickets (0 = keep going) |
+| `--model-code` | agent's own | Model for coding (Claude model, or OpenCode `provider/model`) |
+| `--model-refine` | agent's own | Model for refining |
+| `--repo` | | Another project repo's checkout; its GitHub-issue tasks run there. Repeatable |
+| `--env` | | Pass one daemon variable to agents by name, e.g. `DATABASE_URL` for tests. Repeatable. `OSF_*`, `GH_*` and `GITHUB_*` are refused |
+| `--mem` | `4G` | Memory cap per agent run (`512M`, `4G`, `0` = none). Linux with systemd only |
+| `--cpu` | `200%` | CPU cap per agent run (`100%` = one core, `0` = none). Linux with systemd only |
+| `--no-notify` | false | No desktop notification per outcome |
+
+Each run's log is `.osf/logs/{KEY}.log`. Unless `--no-notify` is set, a desktop notification (`notify-send`) reports each done or released ticket. A worktree is removed after a successful hand-back and kept after a failure, so you can inspect it. When it starts, `osf run` removes worktrees left by a crash for tickets it no longer holds, unless they carry uncommitted or unpushed work.
+
+## osf pause / osf resume
+
+`osf pause` makes `osf run` in this repo claim nothing new; held tickets keep running. `osf resume` lets it claim again. Both just create or delete the file `.osf/paused`, so a pause survives a daemon restart. They need no login.
+
 ## Environment
 
 | Variable | Effect |
@@ -109,6 +139,9 @@ Runs the MCP server on stdio. See [MCP server](/docs/mcp).
 |---|---|
 | `.osf/task.json` | The claim: task, role, branch, lease, fork point |
 | `.osf/task.md` | The brief for the agent |
+| `.osf/wt/{KEY}/` | `osf run`: one git worktree per ticket |
+| `.osf/logs/{KEY}.log` | `osf run`: the agent's output and the daemon's notes for the ticket |
+| `.osf/paused` | Exists while `osf pause` is in effect |
 | `.osf/.gitignore` | `*`, so `.osf/` is never committed |
 
 ## Exit codes

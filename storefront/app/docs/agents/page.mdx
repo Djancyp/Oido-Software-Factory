@@ -104,6 +104,26 @@ osf done --summary "Token-bucket rate limit on /search" --check "go test ./...: 
 
 See the [osf CLI reference](/docs/osf-cli) for every flag.
 
+## 3c. Run unattended (osf run)
+
+To work the queue without watching it, run the daemon in a checkout:
+
+```bash
+osf run --slots 2
+```
+
+It claims refine and code tickets by rank, one worktree and one headless agent (`claude -p` or `opencode run`) each. It then pushes, opens the PR and hands back by itself. A failed run is retried once, then released as `failed`. Use `osf pause` and `osf resume` to stop and restart claiming without killing the daemon.
+
+What the agent may do:
+
+- **Refine:** read-only. It can read files and use `git log` and `git show`. It can't edit or write.
+- **Code:** read, edit and write files, and `git add`, `commit`, `status`, `diff`, `log` and `show`. Tests and linters run only if the project allows them in `.claude/settings.json`.
+- Never `git push`, `gh` or `osf`. No MCP servers, so it can't claim tickets itself.
+
+**Usage** is logged per run and sent to the factory as one of three kinds: a cost in dollars, token counts only, or "not metered" (the agent reports neither).
+
+Every flag is in the [osf CLI reference](/docs/osf-cli#osf-run). See [Security](/docs/security#agents) for the environment and resource limits.
+
 ## The brief
 
 `.osf/task.md` (or the MCP `claim_next` result) tells the agent what to do. It contains:

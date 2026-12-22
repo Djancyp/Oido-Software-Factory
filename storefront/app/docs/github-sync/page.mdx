@@ -64,6 +64,7 @@ A PR whose **title or branch** contains a task key (e.g. `OSF-42`) is linked to 
 
 - Open, closed and merged state shows as a badge on the card and a list in the panel.
 - **Merged** moves the task to the first *Done* column, which closes a linked issue.
+- Open PRs are also re-read from GitHub every 15 minutes if no webhook touched them, so a missed webhook can't leave a task stuck in *Review*. Redelivered webhooks (same `X-GitHub-Delivery`) don't repeat PR feedback.
 - CI checks and reviews on the PR feed the [quality stage](/docs/quality).
 
 ## Permissions needed
