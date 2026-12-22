@@ -339,6 +339,51 @@ func (q *Queries) ListProjects(ctx context.Context, userID pgtype.UUID) ([]Proje
 	return items, nil
 }
 
+const listProjectStats = `-- name: ListProjectStats :many
+SELECT p.id, p.name, p.key, p.created_at, p.updated_at,
+       (SELECT count(*) FROM tasks t JOIN board_statuses s ON s.id = t.status_id
+         WHERE t.project_id = p.id AND t.archived_at IS NULL AND s.category <> 'done')::int AS open_tasks,
+       (SELECT count(*) FROM tasks t JOIN board_statuses s ON s.id = t.status_id
+         WHERE t.project_id = p.id AND t.archived_at IS NULL AND s.category = 'active')::int AS active_tasks,
+       (SELECT count(DISTINCT pr.github_repo_id) FROM project_repos pr WHERE pr.project_id = p.id)::int AS repos
+FROM projects p
+WHERE p.id IN (SELECT project_id FROM project_members WHERE user_id = $1)
+ORDER BY p.created_at DESC
+`
+
+type ListProjectStatsRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	Name        string             `json:"name"`
+	Key         string             `json:"key"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	OpenTasks   int32              `json:"open_tasks"`
+	ActiveTasks int32              `json:"active_tasks"`
+	Repos       int32              `json:"repos"`
+}
+
+// Dashboard overview: one row per accessible project; archived tasks excluded,
+// open = category <> done, in progress = category active, repos = allocations.
+func (q *Queries) ListProjectStats(ctx context.Context, userID pgtype.UUID) ([]ListProjectStatsRow, error) {
+	rows, err := q.db.Query(ctx, listProjectStats, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectStatsRow
+	for rows.Next() {
+		var i ListProjectStatsRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Key, &i.CreatedAt, &i.UpdatedAt, &i.OpenTasks, &i.ActiveTasks, &i.Repos); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ownedProject = `-- name: OwnedProject :one
 SELECT id FROM projects WHERE id = $1 AND owner_id = $2
 `

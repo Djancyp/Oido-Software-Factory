@@ -4,6 +4,19 @@
 -- name: ListProjects :many
 SELECT * FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id = $1) ORDER BY created_at DESC;
 
+-- Dashboard overview: one row per accessible project; archived tasks excluded,
+-- open = category <> done, in progress = category active, repos = allocations.
+-- name: ListProjectStats :many
+SELECT p.id, p.name, p.key, p.created_at, p.updated_at,
+       (SELECT count(*) FROM tasks t JOIN board_statuses s ON s.id = t.status_id
+         WHERE t.project_id = p.id AND t.archived_at IS NULL AND s.category <> 'done')::int AS open_tasks,
+       (SELECT count(*) FROM tasks t JOIN board_statuses s ON s.id = t.status_id
+         WHERE t.project_id = p.id AND t.archived_at IS NULL AND s.category = 'active')::int AS active_tasks,
+       (SELECT count(DISTINCT pr.github_repo_id) FROM project_repos pr WHERE pr.project_id = p.id)::int AS repos
+FROM projects p
+WHERE p.id IN (SELECT project_id FROM project_members WHERE user_id = $1)
+ORDER BY p.created_at DESC;
+
 -- Seeds the default board workflow in the same statement (atomic, no tx).
 -- name: CreateProject :one
 WITH p AS (
