@@ -199,78 +199,9 @@ export function statusTotals(board: Partial<Pick<Board, "task_counts">>): Record
 
 export const remainingCount = (total: number, loaded: number) => Math.max(0, (total || 0) - (loaded || 0));
 
-// Client-side paging on top of /board's first pages. extra: rows from later
-// pages (any status; merged with board.tasks by id, newest wins). pages: a
-// column's cursor once it has loaded past the first page. load: per-column
-// request state; cursor = the page being (or last) requested.
+// A column's next-page request: cursor = the page being (or last) requested;
+// loaded = a page past the first one arrived.
 export type ColumnLoad = { state: "idle" | "loading" | "error"; cursor: string | null; error?: string; loaded?: boolean };
-export type Paging = { extra: Task[]; pages: Record<string, PageState>; load: Record<string, ColumnLoad> };
-export const NO_PAGING: Paging = { extra: [], pages: {}, load: {} };
-
-export type PagingAction =
-  | { type: "start"; statusId: string; cursor: string }
-  | { type: "loaded"; statusId: string; cursor: string; page: TaskPage }
-  | { type: "failed"; statusId: string; cursor: string; error: string }
-  | { type: "moved"; task: Task } // the server's copy after a move
-  | { type: "drop"; taskIds: string[] } // archived, deleted
-  | { type: "reset"; statusIds: string[] }; // back to the first page from /board
-
-export const pageOf = (paging: Paging, board: Partial<Pick<Board, "task_pages">>, statusId: string) =>
-  paging.pages[statusId] ?? pageStateOf(board, statusId);
-
-// The cursor a load would request now; null = nothing to load or already loading.
-export function nextCursor(paging: Paging, board: Partial<Pick<Board, "task_pages">>, statusId: string): string | null {
-  const page = pageOf(paging, board, statusId);
-  if (!page.has_more || !page.next_cursor || paging.load[statusId]?.state === "loading") return null;
-  return page.next_cursor;
-}
-
-export function reducePaging(p: Paging, a: PagingAction): Paging {
-  switch (a.type) {
-    case "start": {
-      const cur = p.load[a.statusId];
-      if (cur?.state === "loading" && cur.cursor === a.cursor) return p;
-      return { ...p, load: { ...p.load, [a.statusId]: { ...cur, state: "loading", cursor: a.cursor, error: undefined } } };
-    }
-    case "loaded":
-    case "failed": {
-      const cur = p.load[a.statusId];
-      if (cur?.state !== "loading" || cur.cursor !== a.cursor) return p; // reset or superseded meanwhile
-      if (a.type === "failed") return { ...p, load: { ...p.load, [a.statusId]: { ...cur, state: "error", error: a.error } } };
-      const page = applyTaskPage(pageOf(p, {}, a.statusId), a.page);
-      // a page row that has since moved elsewhere still merges by id; toView files it by status_id
-      return {
-        extra: mergeTaskPages(p.extra, a.page.tasks ?? []),
-        pages: { ...p.pages, [a.statusId]: page },
-        load: { ...p.load, [a.statusId]: { state: "idle", cursor: a.cursor, loaded: true } },
-      };
-    }
-    case "moved": // only kept where the first pages alone could lose it
-      if (!p.pages[a.task.status_id] && !p.extra.some((t) => t.id === a.task.id)) return p;
-      return { ...p, extra: mergeTaskPages(p.extra, [a.task]) };
-    case "drop": {
-      const ids = new Set(a.taskIds);
-      const extra = p.extra.filter((t) => !ids.has(t.id));
-      return extra.length === p.extra.length ? p : { ...p, extra };
-    }
-    case "reset": {
-      const ids = new Set(a.statusIds);
-      const pages = Object.fromEntries(Object.entries(p.pages).filter(([k]) => !ids.has(k)));
-      const load = Object.fromEntries(Object.entries(p.load).filter(([k]) => !ids.has(k)));
-      return { extra: p.extra.filter((t) => !ids.has(t.status_id)), pages, load };
-    }
-    default:
-      return p;
-  }
-}
-
-// board.tasks plus the later pages, deduped by id.
-export const pagedTasks = (boardTasks: Task[], paging: Paging) =>
-  paging.extra.length ? mergeTaskPages(boardTasks, paging.extra) : boardTasks;
-
-// The column header count: the server total when it sent one, else what's loaded.
-export const columnTotal = (totals: Record<string, number>, statusId: string, loaded: number) =>
-  statusId in totals ? Math.max(totals[statusId], 0) : loaded;
 
 // The column's polite live-region text.
 export function loadStatusText(name: string, load: ColumnLoad | undefined, page: PageState, total: number) {
@@ -278,6 +209,80 @@ export function loadStatusText(name: string, load: ColumnLoad | undefined, page:
   if (load?.state === "error") return `Couldn't load more ${name} tasks. ${load.error ?? ""}`.trim();
   if (load?.loaded && !page.has_more) return `All ${total} ${name} tasks loaded.`;
   return "";
+}
+
+// What the client fetched past a column's first page (GET /tasks), and the
+// paging state after its last fetch. Kept across router.refresh().
+export type Loaded = { tasks: Task[] } & PageState;
+export type LoadedColumns = Record<string, Loaded>; // status id →
+
+// A refresh (SSE, focus, after a mutation) brings a fresh first page per
+// status; this re-merges it with the deeper rows already loaded instead of
+// dropping them. Per status:
+// - no more pages: the first page is the whole column, held rows go;
+// - held rows at or before the first page's last position that it doesn't
+//   have were deleted, archived or moved out: they go too (no ghosts);
+// - a row in any fresh first page is fresh truth: its held copy goes, also
+//   from other columns; between held copies the newer updated_at wins;
+// - with deeper rows left, cursor and has_more stay those of the deepest
+//   fetch, so the next scroll doesn't re-fetch pages already held.
+// Pure and idempotent: merging the same board twice gives the same result.
+export function mergeLoaded(
+  board: Pick<Board, "statuses" | "tasks"> & Partial<Pick<Board, "task_pages">>,
+  loaded: LoadedColumns,
+): { tasks: Task[]; pages: Record<string, PageState> } {
+  const fresh = new Map<string, Task[]>();
+  for (const t of board.tasks) fresh.set(t.status_id, [...(fresh.get(t.status_id) ?? []), t]);
+  const freshIds = new Set(board.tasks.map((t) => t.id));
+  const newest = new Map<string, Task>(); // id → winning held copy
+  for (const col of Object.values(loaded)) {
+    for (const t of col?.tasks ?? []) {
+      const had = newest.get(t.id);
+      if (!had || time(t.updated_at) > time(had.updated_at)) newest.set(t.id, t);
+    }
+  }
+  const tasks: Task[] = [];
+  const pages: Record<string, PageState> = {};
+  for (const s of board.statuses) {
+    const first = [...(fresh.get(s.id) ?? [])].sort(byPos);
+    const page = pageStateOf(board, s.id);
+    const held = loaded[s.id];
+    const last = first.at(-1)?.position ?? "";
+    const deeper =
+      page.has_more && held
+        ? held.tasks.filter((t) => t.status_id === s.id && !freshIds.has(t.id) && newest.get(t.id) === t && t.position > last)
+        : [];
+    tasks.push(...mergeTaskPages(deeper, first));
+    pages[s.id] = deeper.length ? applyTaskPage(page, held!) : page;
+  }
+  return { tasks, pages };
+}
+
+// The after_id that puts taskId at the very end of a fully loaded column
+// (the task itself skipped, it may already be there). null = empty column.
+export function endAfterId(column: Pick<Task, "id">[], taskId: string): string | null {
+  return column.filter((t) => t.id !== taskId).at(-1)?.id ?? null;
+}
+
+// after_id for a card dropped into a column. ids: the column's loaded (or,
+// when filtering, visible) ids in on-screen order with the card in place.
+// undefined = it lands after the last loaded row of a column with more
+// pages: that isn't the column's end, so load the rest and use endAfterId.
+// A filtered drop keeps the visible-neighbour rule: the neighbour is a valid
+// position in the full column too.
+export function dropAfterId(ids: string[], taskId: string, page: PageState, filtered: boolean): string | null | undefined {
+  const i = ids.indexOf(taskId);
+  if (i >= 0 && i === ids.length - 1 && page.has_more && !filtered) return undefined;
+  return afterIdOf(ids, taskId);
+}
+
+// after_id that moves status ids[i] dir places left (-1) or right (1).
+// Statuses are never paged, so the loaded list is the whole board.
+export function moveColumnAfterId(ids: string[], i: number, dir: number): string | null {
+  const moved = [...ids];
+  const [id] = moved.splice(i, 1);
+  moved.splice(Math.max(0, Math.min(moved.length, i + dir)), 0, id);
+  return afterIdOf(moved, id);
 }
 
 export function findColumn(columns: Columns, taskId: string) {

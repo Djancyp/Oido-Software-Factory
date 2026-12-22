@@ -3,7 +3,7 @@
 import { refresh } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
 
-import type { Task, TaskPage } from "@/components/factory/board/model";
+import type { TaskPage } from "@/components/factory/board/model";
 import { factory } from "@/lib/auth";
 
 // Board mutations, called from the client inside transitions (useOptimistic).
@@ -21,7 +21,7 @@ const MESSAGES: Record<number, string> = {
   404: "That item no longer exists. The board has been reloaded.",
 };
 
-async function call(path: string, method: string, body?: unknown, onData?: (data: unknown) => void): Promise<Result> {
+async function call(path: string, method: string, body?: unknown): Promise<Result> {
   let res;
   try {
     res = await factory(path, { method, body });
@@ -36,7 +36,6 @@ async function call(path: string, method: string, body?: unknown, onData?: (data
     const detail = typeof res.data === "string" && res.data ? res.data : "";
     return { error: res.status === 400 && detail ? cap(detail) : MESSAGES[res.status] ?? (cap(detail) || "Couldn't save.") };
   }
-  onData?.(res.data);
   return { error: null };
 }
 
@@ -76,24 +75,11 @@ export async function createTask(projectId: Id, statusId: Id, title: string, par
   return call(`${p(projectId)}/tasks`, "POST", body);
 }
 
-// moved: where the server put it, so a card from a later page stays in place
-// after refresh() (the first pages alone may no longer hold it).
-export type Moved = Pick<Task, "id" | "status_id" | "position" | "updated_at" | "completed_at">;
-
-export async function moveTask(projectId: Id, taskId: Id, statusId: Id, afterId: Id | null): Promise<Result & { moved?: Moved }> {
-  let moved: Moved | undefined;
-  const res = await call(
-    `${p(projectId)}/tasks/${seg(taskId)}/move`,
-    "POST",
-    { status_id: String(statusId), after_id: afterId ? String(afterId) : null },
-    (data) => {
-      const t = data as Partial<Moved> | null;
-      if (t && typeof t === "object" && t.id && t.status_id && typeof t.position === "string") {
-        moved = { id: t.id, status_id: t.status_id, position: t.position, updated_at: t.updated_at ?? "", completed_at: t.completed_at ?? null };
-      }
-    },
-  );
-  return moved ? { ...res, moved } : res;
+export async function moveTask(projectId: Id, taskId: Id, statusId: Id, afterId: Id | null) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/move`, "POST", {
+    status_id: String(statusId),
+    after_id: afterId ? String(afterId) : null,
+  });
 }
 
 export async function archiveTask(projectId: Id, taskId: Id) {
