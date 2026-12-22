@@ -17,6 +17,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +35,7 @@ type runOpts struct {
 	model   map[string]string // per role, "" = agent's default
 	repos   []string          // --repo: more checkouts, for tasks of their repos
 	env     []string          // --env: daemon variables passed through to agents by name
+	lim     limits            // --mem/--cpu, per agent run
 
 	noNotify bool // no desktop notification per outcome
 }
@@ -78,6 +81,7 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 		}
 		os.WriteFile(filepath.Join(r, ".osf/.gitignore"), []byte("*\n"), 0o644)
 	}
+	o.lim.probe(ctx)
 	log.Printf("osf run: %d slots, poll %s, timeout %s per agent run, %d retries, Ctrl-C stops (held tickets are released)", o.slots, o.poll, o.timeout, o.retries)
 	if _, err := exec.LookPath("notify-send"); err != nil && !o.noNotify {
 		log.Print("notify-send is not on PATH: outcomes are only logged")
@@ -356,7 +360,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 	var used []runUsage // one per agent run, sent with every hand-back
 	for attempt := 1; ; attempt++ {
 		agentCtx, stopAgent := context.WithTimeout(held, o.timeout)
-		res, u, err := runAgent(agentCtx, agentName(o), wt, cl.Role, o.model[cl.Role], prompt, o.env, logf)
+		res, u, err := runAgent(agentCtx, agentName(o), wt, cl.Role, o.model[cl.Role], prompt, o.agentRun(key, attempt), logf)
 		stopAgent() // keeps an earlier DeadlineExceeded
 		u.Attempt = attempt
 		used = append(used, u)
@@ -698,18 +702,103 @@ func kilo(n int64) string {
 	return fmt.Sprintf("%dk", (n+500)/1000)
 }
 
+// limits: --mem / --cpu per agent run, as systemd takes them ("" or "0" = no
+// limit). scoped: set by probe, when systemd-run can start a user scope.
+type limits struct {
+	mem, cpu string
+	scoped   bool
+}
+
+var (
+	memRe  = regexp.MustCompile(`^(0|[0-9]+[KMGT])$`)
+	cpuRe  = regexp.MustCompile(`^(0|[0-9]+%)$`)
+	unitRe = regexp.MustCompile(`[^A-Za-z0-9]+`)
+)
+
+const (
+	defaultMem = "4G"
+	defaultCPU = "200%"
+)
+
+func (l limits) validate() error {
+	if !memRe.MatchString(l.mem) {
+		return fmt.Errorf("--mem %q: want a size such as 512M or 4G, or 0", l.mem)
+	}
+	if !cpuRe.MatchString(l.cpu) {
+		return fmt.Errorf("--cpu %q: want a percentage such as 200%%, or 0", l.cpu)
+	}
+	return nil
+}
+
+func (l limits) on() bool { return (l.mem != "" && l.mem != "0") || (l.cpu != "" && l.cpu != "0") }
+
+// probe turns the scope on when systemd can run one, else logs once why the
+// limits are off. ponytail: Linux only; macOS has no cgroups (launchd or
+// taskpolicy limits are not built), so agents run unconstrained there.
+func (l *limits) probe(ctx context.Context) {
+	if !l.on() {
+		return
+	}
+	err := errors.New("only Linux with systemd is supported (not " + runtime.GOOS + ")")
+	if runtime.GOOS == "linux" {
+		if _, err = exec.LookPath("systemd-run"); err == nil {
+			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if out, e := exec.CommandContext(pctx, "systemd-run", "--user", "--scope", "--quiet", "--collect", "true").CombinedOutput(); e != nil {
+				err = fmt.Errorf("systemd-run --user failed: %w: %s", e, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	if l.scoped = err == nil; err != nil {
+		log.Printf("resource limits off: %v; agents run unconstrained (--mem/--cpu ignored)", err)
+	}
+}
+
+// agentRun: what runAgent needs besides the prompt.
+type agentRun struct {
+	env  []string // --env names
+	lim  limits
+	unit string // systemd scope name, unique per run
+}
+
+func (o runOpts) agentRun(key string, attempt int) agentRun {
+	return agentRun{env: o.env, lim: o.lim, unit: fmt.Sprintf("osf-%s-%d-%d", strings.Trim(unitRe.ReplaceAllString(key, "-"), "-"), os.Getpid(), attempt)}
+}
+
+// agentCmd builds the agent's command: under a systemd user scope with the
+// memory and CPU caps when limits are on and usable, plain otherwise. Either
+// way the agent leads its own process group, and stopping it kills the group
+// (and the scope), so tests and builds it started don't outlive it.
+func agentCmd(ctx context.Context, lim limits, unit, name string, args ...string) *exec.Cmd {
+	scoped := lim.scoped && lim.on()
+	if scoped {
+		pre := []string{"--user", "--scope", "--quiet", "--collect", "--unit=" + unit}
+		if lim.mem != "" && lim.mem != "0" {
+			pre = append(pre, "-p", "MemoryMax="+lim.mem)
+		}
+		if lim.cpu != "" && lim.cpu != "0" {
+			pre = append(pre, "-p", "CPUQuota="+lim.cpu)
+		}
+		args = append(append(pre, "--", name), args...)
+		name = "systemd-run"
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	killGroup(cmd, unit, scoped)
+	return cmd
+}
+
 // runAgent runs the selected agent CLI in dir and returns the JSON object of
 // its final answer, and what the run used (also on an error).
-func runAgent(ctx context.Context, agent, dir, role, model, prompt string, extraEnv []string, logw io.Writer) (map[string]any, runUsage, error) {
+func runAgent(ctx context.Context, agent, dir, role, model, prompt string, ar agentRun, logw io.Writer) (map[string]any, runUsage, error) {
 	start := time.Now()
 	var res map[string]any
 	var u runUsage
 	var err error
 	switch agent {
 	case "claude":
-		res, u, err = runClaude(ctx, dir, role, model, prompt, extraEnv, logw)
+		res, u, err = runClaude(ctx, dir, role, model, prompt, ar, logw)
 	case "opencode":
-		res, u, err = runOpencode(ctx, dir, role, model, prompt, extraEnv, logw)
+		res, u, err = runOpencode(ctx, dir, role, model, prompt, ar, logw)
 	default:
 		err = fmt.Errorf("unknown agent %q", agent)
 	}
@@ -728,19 +817,19 @@ func runAgent(ctx context.Context, agent, dir, role, model, prompt string, extra
 
 // runClaude runs `claude -p` in dir, streams its transcript to logw and
 // returns the JSON object of its final answer.
-func runClaude(ctx context.Context, dir, role, model, prompt string, extraEnv []string, logw io.Writer) (map[string]any, runUsage, error) {
+func runClaude(ctx context.Context, dir, role, model, prompt string, ar agentRun, logw io.Writer) (map[string]any, runUsage, error) {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk", "--strict-mcp-config",
 		"--setting-sources", "project,local"}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
 	args = append(args, claudeArgs[role]...)
-	cmd := exec.CommandContext(ctx, "claude", args...)
+	cmd := agentCmd(ctx, ar.lim, ar.unit, "claude", args...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt) // not an argument: a flag list must not swallow it
 	cmd.Stderr = logw
 	cmd.WaitDelay = 10 * time.Second
-	cmd.Env = agentEnv("claude", extraEnv)
+	cmd.Env = agentEnv("claude", ar.env)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, runUsage{}, err
@@ -913,7 +1002,7 @@ func projectShellAllows(dir string) []string {
 
 // runOpencode runs `opencode run` in dir with an isolated overlay config,
 // streams its NDJSON events to logw and returns the final answer's JSON.
-func runOpencode(ctx context.Context, dir, role, model, prompt string, extraEnv []string, logw io.Writer) (map[string]any, runUsage, error) {
+func runOpencode(ctx context.Context, dir, role, model, prompt string, ar agentRun, logw io.Writer) (map[string]any, runUsage, error) {
 	cfg, err := opencodeConfig(role, dir)
 	if err != nil {
 		return nil, runUsage{}, err
@@ -935,12 +1024,12 @@ func runOpencode(ctx context.Context, dir, role, model, prompt string, extraEnv 
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	cmd := exec.CommandContext(ctx, "opencode", args...)
+	cmd := agentCmd(ctx, ar.lim, ar.unit, "opencode", args...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.Stderr = logw
 	cmd.WaitDelay = 10 * time.Second
-	cmd.Env = agentEnv("opencode", extraEnv, "OPENCODE_CONFIG="+path, "OPENCODE_CONFIG_PROJECT_DISABLE=1")
+	cmd.Env = agentEnv("opencode", ar.env, "OPENCODE_CONFIG="+path, "OPENCODE_CONFIG_PROJECT_DISABLE=1")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, runUsage{}, err
