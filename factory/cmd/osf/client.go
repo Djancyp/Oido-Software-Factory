@@ -16,11 +16,14 @@ import (
 	"time"
 )
 
-// config: where the factory is and which agent token to use. Env wins over
-// the file, so CI or a second terminal can point elsewhere.
+// config: where the factory is and which agent token to use. A token is one
+// project's, so the file keeps one per repo checkout (ADR-Q07), keyed by its
+// origin owner/name, plus a default for checkouts without their own. Env wins
+// over the file, so CI or a second terminal can point elsewhere.
 type config struct {
-	URL   string `json:"url"`   // e.g. https://factory.example.com/api/factory
-	Token string `json:"token"` // osf_…, from project settings → Agents
+	URL   string            `json:"url,omitempty"`   // e.g. https://factory.example.com/api/factory
+	Token string            `json:"token,omitempty"` // osf_…, from project settings → Agents
+	Repos map[string]config `json:"repos,omitempty"` // owner/name → its own login
 }
 
 func configPath() (string, error) {
@@ -31,14 +34,35 @@ func configPath() (string, error) {
 	return filepath.Join(dir, "osf", "config.json"), nil
 }
 
-func loadConfig() (config, error) {
+// readConfig: the file as saved (no env); missing = empty.
+func readConfig() (config, string, error) {
 	var c config
-	if p, err := configPath(); err == nil {
-		if b, err := os.ReadFile(p); err == nil {
-			if err := json.Unmarshal(b, &c); err != nil {
-				return c, fmt.Errorf("%s: %w", p, err)
-			}
-		}
+	p, err := configPath()
+	if err != nil {
+		return c, "", err
+	}
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return c, p, nil
+	} else if err != nil {
+		return c, p, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, p, fmt.Errorf("%s: %w", p, err)
+	}
+	return c, p, nil
+}
+
+// loadConfig: the login to use in the checkout of repo ("" = not in one):
+// OSF_URL/OSF_TOKEN, else the repo's own login, else the default.
+func loadConfig(repo string) (config, error) {
+	f, _, err := readConfig()
+	if err != nil {
+		return config{}, err
+	}
+	c := config{URL: f.URL, Token: f.Token}
+	if r, ok := f.Repos[repo]; ok && repo != "" {
+		c = config{URL: r.URL, Token: r.Token}
 	}
 	if v := os.Getenv("OSF_URL"); v != "" {
 		c.URL = v
@@ -47,21 +71,34 @@ func loadConfig() (config, error) {
 		c.Token = v
 	}
 	if c.URL == "" || c.Token == "" {
-		return c, errors.New("not logged in: run `osf login --url https://<domain>/api/factory` and approve it in the browser")
+		where := ""
+		if repo != "" {
+			where = " (in " + repo + ")"
+		}
+		return c, fmt.Errorf("not logged in%s: run `osf login --url https://<domain>/api/factory` here and approve it in the browser", where)
 	}
 	return c, nil
 }
 
-// saveConfig writes the token 0600: it is a secret.
-func saveConfig(c config) (string, error) {
-	p, err := configPath()
+// saveConfig stores a login for repo ("" = the default), keeping the
+// others. 0600: tokens are secrets.
+func saveConfig(repo string, login config) (string, error) {
+	f, p, err := readConfig()
 	if err != nil {
 		return "", err
+	}
+	if repo == "" {
+		f.URL, f.Token = login.URL, login.Token
+	} else {
+		if f.Repos == nil {
+			f.Repos = map[string]config{}
+		}
+		f.Repos[repo] = config{URL: login.URL, Token: login.Token}
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return "", err
 	}
-	b, _ := json.MarshalIndent(c, "", "  ")
+	b, _ := json.MarshalIndent(f, "", "  ")
 	return p, os.WriteFile(p, b, 0o600)
 }
 

@@ -39,3 +39,11 @@ DELETE FROM agent_logins WHERE expires_at < now() - interval '1 minute';
 
 -- name: ProjectBrief :one
 SELECT id, key, name FROM projects WHERE id = $1;
+
+-- Projects of this member that have this repo (owner/name, any case): the
+-- connect page preselects the one, if there is exactly one.
+-- name: MemberProjectsWithRepo :many
+SELECT DISTINCT pr.project_id FROM project_repos pr
+JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+JOIN project_members m ON m.project_id = pr.project_id AND m.user_id = sqlc.arg(user_id)
+WHERE lower(ir.full_name) = lower(sqlc.arg(full_name)::text);

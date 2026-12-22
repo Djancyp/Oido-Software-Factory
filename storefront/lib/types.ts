@@ -66,10 +66,15 @@ export type TriageSettings = { available: boolean; enabled: boolean; auto_apply:
 export type ActionResult = { error?: string | null } | undefined;
 
 // What an agent reports about itself (factory api/agent.go clientInfo); unverified.
-export type AgentClient = { osf?: string; runtime?: string; model?: string; host?: string };
+export type AgentClient = { osf?: string; runtime?: string; model?: string; host?: string; repo?: string };
 
-// GET /agent-logins/{code}.
-export type AgentLogin = { client: AgentClient | null; created_at: string; expires_at: string };
+// GET /agent-logins/{code}. suggested_project_id: the one project of yours that has client.repo.
+export type AgentLogin = {
+  client: AgentClient | null;
+  created_at: string;
+  expires_at: string;
+  suggested_project_id?: string | null;
+};
 
 // GET /projects/{id}/files entries (factory internal/files Entry).
 export type FileEntry = { name: string; path: string; size?: number; modified?: string };

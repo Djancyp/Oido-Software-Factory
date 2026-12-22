@@ -133,6 +133,40 @@ func (q *Queries) DenyAgentLogin(ctx context.Context, userCode string) (int64, e
 	return result.RowsAffected(), nil
 }
 
+const memberProjectsWithRepo = `-- name: MemberProjectsWithRepo :many
+SELECT DISTINCT pr.project_id FROM project_repos pr
+JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+JOIN project_members m ON m.project_id = pr.project_id AND m.user_id = $1
+WHERE lower(ir.full_name) = lower($2::text)
+`
+
+type MemberProjectsWithRepoParams struct {
+	UserID   pgtype.UUID `json:"user_id"`
+	FullName string      `json:"full_name"`
+}
+
+// Projects of this member that have this repo (owner/name, any case): the
+// connect page preselects the one, if there is exactly one.
+func (q *Queries) MemberProjectsWithRepo(ctx context.Context, arg MemberProjectsWithRepoParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, memberProjectsWithRepo, arg.UserID, arg.FullName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var project_id pgtype.UUID
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pendingAgentLogin = `-- name: PendingAgentLogin :one
 SELECT id, user_code, client, created_at, expires_at FROM agent_logins
 WHERE user_code = $1 AND expires_at > now() AND approved_by IS NULL AND denied_at IS NULL

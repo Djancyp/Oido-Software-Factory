@@ -53,7 +53,8 @@ export const metadata = { title: "Troubleshooting" };
 | `login denied in the browser` | Someone chose Deny, or the approver left the project | Run `osf login` again and approve |
 | Browser didn't open | No desktop browser (SSH, container) | Open the printed link on any device; or use `--no-browser` |
 | Approval page says the request expired | Code older than 10 minutes, or already answered | Run `osf login` again |
-| MCP tools say "osf isn't logged in" | No saved login on this machine | Run `osf login` in a terminal, approve, restart the MCP server |
+| MCP tools say "osf isn't logged in" | No saved login for this repo, and no default | Run `osf login` in a terminal in that repo, approve, then call the tool again |
+| MCP or `osf next` works the wrong project | The repo uses the default login, or was approved for another project | Run `osf login` inside that repo and approve it for the right project; `osf mcp` uses it from its next claim |
 | `401` on every call | Token revoked, wrong project, or holder no longer a member | Mint a new token |
 | `nothing ready for code` | No coding column, or everything held | See [Why is nothing being handed out?](/docs/agent-queue#why-is-nothing-being-handed-out) |
 | `the board has no active (in progress) column` | No *Active* column | Add one |

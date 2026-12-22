@@ -41,10 +41,15 @@ func siteURL(apiBase string) string {
 
 // deviceLogin runs the whole flow and returns the approved token. say
 // prints for the person; open tries to open the browser (nil = don't).
-func deviceLogin(ctx context.Context, apiBase string, say io.Writer, open func(string) error) (loginResult, error) {
+// repo (owner/name, "" = none) lets the approval page preselect its project.
+func deviceLogin(ctx context.Context, apiBase, repo string, say io.Writer, open func(string) error) (loginResult, error) {
 	c := newClient(config{URL: apiBase}) // no token yet: these two routes take none
+	info := clientInfo("")
+	if repo != "" {
+		info["repo"] = repo
+	}
 	var st loginStart
-	if err := c.do(ctx, "/agent/login", map[string]any{"client": clientInfo("")}, &st); err != nil {
+	if err := c.do(ctx, "/agent/login", map[string]any{"client": info}, &st); err != nil {
 		return loginResult{}, err
 	}
 	link := siteURL(apiBase) + st.Path

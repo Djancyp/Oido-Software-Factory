@@ -39,11 +39,11 @@ Open this page, check the code and approve:
   code: KNP8-5V62
 ```
 
-On the page (sign in with GitHub if asked), check that the code matches your terminal, pick the **project**, keep or change the **token name** (default: your machine's name), and choose **Approve**. `osf` finishes by itself:
+On the page (sign in with GitHub if asked), check that the code matches your terminal, check the **project** (preselected when exactly one of yours has the repo you ran `osf login` in; otherwise choose it), keep or change the **token name** (default: your machine's name), and choose **Approve**. `osf` finishes by itself:
 
 ```text
 approved: this machine works Payments (PAY)
-saved to ~/.config/osf/config.json
+saved to ~/.config/osf/config.json for acme/payments (other checkouts keep their own login)
 ```
 
 - The request lasts **10 minutes** and works once. **Deny**, or letting it expire, makes `osf login` stop with an error.
@@ -53,7 +53,7 @@ saved to ~/.config/osf/config.json
 
 **Pasting a token** still works, for CI and scripts: create one in **Project Settings → Agents** (shown once, stored only as a hash), then `osf login --url … --token osf_…`, or set `OSF_URL` and `OSF_TOKEN`.
 
-The login is saved to your user config directory (`~/.config/osf/config.json` on Linux) with mode 0600. `--url` must be `https://` (or `http://localhost` for local development), because the token travels with every call. `OSF_URL` and `OSF_TOKEN` override the saved values, handy in CI or containers.
+The login is saved to your user config directory (`~/.config/osf/config.json` on Linux) with mode 0600, one login per repo: run `osf login` in each repo, and each repo's `osf mcp`, `osf next` and `osf run` work that repo's project. A login made outside any repo is the default for repos without their own. `--url` must be `https://` (or `http://localhost` for local development), because the token travels with every call. `OSF_URL` and `OSF_TOKEN` override the saved values, handy in CI or containers.
 
 Tell the team what's running (all optional, shown on the dashboard):
 

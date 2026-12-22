@@ -71,21 +71,24 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if *token != "" && !strings.HasPrefix(*token, "osf_") {
 			return errors.New("--token must be an osf_ agent token")
 		}
+		repo := originRepo(ctx, "") // in a checkout: this login is that repo's (ADR-Q07)
 		if *token == "" {
 			open := openBrowser
 			if *noBrowser {
 				open = nil
 			}
-			res, err := deviceLogin(ctx, *url, os.Stdout, open)
+			res, err := deviceLogin(ctx, *url, repo, os.Stdout, open)
 			if err != nil {
 				return err
 			}
 			*token = res.Token
 			fmt.Printf("approved: this machine works %s (%s)\n", res.Project.Name, res.Project.Key)
 		}
-		p, err := saveConfig(config{URL: *url, Token: *token})
-		if err == nil {
-			fmt.Println("saved to", p)
+		p, err := saveConfig(repo, config{URL: *url, Token: *token})
+		if err == nil && repo != "" {
+			fmt.Printf("saved to %s for %s (other checkouts keep their own login)\n", p, repo)
+		} else if err == nil {
+			fmt.Println("saved to", p, "as the default login")
 		}
 		return err
 	}
@@ -99,10 +102,10 @@ func run(ctx context.Context, cmd string, args []string) error {
 		}
 		return setPaused(ctx, cmd == "pause")
 	}
-	cfg, err := loadConfig()
+	cfg, err := loadConfig(originRepo(ctx, ""))
 	if cmd == "mcp" && err != nil {
 		// stay up so the agent can tell the person what to do (it has no terminal for a login)
-		return serveMCP(ctx, nil, err, os.Stdin, os.Stdout)
+		return serveMCP(ctx, nil, err, mcpLogin(ctx), os.Stdin, os.Stdout)
 	}
 	if err != nil {
 		return err
@@ -260,7 +263,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		}
 		return err
 	case "mcp":
-		return serveMCP(ctx, c, nil, os.Stdin, os.Stdout)
+		return serveMCP(ctx, c, nil, mcpLogin(ctx), os.Stdin, os.Stdout)
 	case "run":
 		o := runOpts{model: map[string]string{}}
 		fs.IntVar(&o.slots, "slots", 3, "tickets worked at once")
@@ -483,4 +486,9 @@ func prURL(out string) string {
 		}
 	}
 	return ""
+}
+
+// mcpLogin: the login for the directory osf mcp runs in, read fresh each time.
+func mcpLogin(ctx context.Context) func() (config, error) {
+	return func() (config, error) { return loadConfig(originRepo(ctx, "")) }
 }

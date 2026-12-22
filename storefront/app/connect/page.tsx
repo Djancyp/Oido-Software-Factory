@@ -82,6 +82,12 @@ export default async function ConnectPage({ searchParams }: PageProps<"/connect"
         <dd className="font-mono font-medium">{shown}</dd>
         <dt className="text-muted-foreground">Machine</dt>
         <dd>{c.host || "unknown"}</dd>
+        {c.repo && (
+          <>
+            <dt className="text-muted-foreground">Repo</dt>
+            <dd className="font-mono">{c.repo}</dd>
+          </>
+        )}
         {machine && (
           <>
             <dt className="text-muted-foreground">Agent</dt>
@@ -118,7 +124,12 @@ export default async function ConnectPage({ searchParams }: PageProps<"/connect"
           </EmptyHeader>
         </Empty>
       ) : (
-        <ApproveForm code={code} projects={list} defaultName={(c.host || "agent").slice(0, 50)} />
+        <ApproveForm
+          code={code}
+          projects={list}
+          suggestedId={data.suggested_project_id ?? undefined}
+          defaultName={(c.host || "agent").slice(0, 50)}
+        />
       )}
     </Shell>
   );

@@ -267,6 +267,36 @@ tasks not claimed).
   − a project with more than five busy tokens now stops at 100 a day unless the owner raises it.
   The reset time is when one slot frees, so a split needing several slots may have to wait longer.
 
+### ADR-Q07: One login per repo checkout, picked by origin
+- **Context:** a token is one project's (ADR-Q05), but `osf` kept one token per machine
+  (`~/.config/osf/config.json`). A developer with repos in two projects got the same project from
+  `osf mcp` in both, whichever login was last; the connect page also preselects the first project,
+  so a quick Approve often picked the wrong one.
+- **Decision:**
+  - Config keeps a token per repo: `{"url","token","repos":{"owner/name":{"url","token"}}}`.
+    `osf login` inside a checkout saves under its origin (`originRepo`, as `osf run` maps
+    checkouts); outside one it saves the top-level default. Files from before load unchanged.
+  - Resolution, every command: `OSF_TOKEN`/`OSF_URL` → `repos[origin of the cwd's checkout]` → the
+    default. Errors name the repo when it has no login of its own and no default exists.
+  - `osf login` sends `client.repo` (owner/name, validated like the other client fields; stored in
+    the existing `agent_logins.client` JSON, no migration). `GET /agent-logins/{code}` returns
+    `suggested_project_id`: the approver's project that has that repo, if exactly one. The connect
+    page preselects it and shows the repo; with no match and more than one project nothing is
+    preselected, so the approver must choose.
+  - `osf mcp` reads its directory's login again before each tool call while it holds no ticket,
+    so a login made while it runs applies from the next claim; a held ticket keeps its token.
+  - `osf run` needs nothing new: one daemon per project, each started in that project's checkout,
+    resolves its own token; `--repo` stays for extra repos of the same project.
+- **Alternatives:** user-wide tokens with the project taken from the repo on each call (undoes
+  ADR-Q05's least privilege, touches every `/agent/*` route); a token in `<repo>/.osf/` (agents
+  read the checkout, so the secret lands in their context; lost per clone and worktree);
+  `OSF_TOKEN` in `.mcp.json` `env` (a secret in a committed file). The env override stays for CI.
+- **Consequences:** + `osf mcp` and `osf next` pick the right project in each repo with no flags;
+  approval can't silently land on the first project when the repo is known. − one login per repo
+  (a project with five repos takes five approvals, or one default login); a repo in two
+  projects gets no suggestion and the person picks; a fork with a different origin needs its own
+  login.
+
 ## Security
 - Token routes accept only tokens; session routes accept only sessions. A token for project A gets
   404 on anything of project B.

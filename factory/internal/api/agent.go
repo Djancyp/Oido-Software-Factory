@@ -602,13 +602,19 @@ type clientInfo struct {
 	Runtime string `json:"runtime,omitempty"` // e.g. "claude-code 2.1", "osf cli"
 	Model   string `json:"model,omitempty"`
 	Host    string `json:"host,omitempty"` // a label the developer chose (default: hostname)
+	Repo    string `json:"repo,omitempty"` // owner/name of the checkout osf login ran in
 }
 
+var repoName = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+
 func (c clientInfo) validate() string {
-	for _, v := range []string{c.OSF, c.Runtime, c.Model, c.Host} {
+	for _, v := range []string{c.OSF, c.Runtime, c.Model, c.Host, c.Repo} {
 		if utf8.RuneCountInString(v) > 100 || strings.ContainsAny(v, "\r\n") {
 			return "client fields must be single lines of at most 100 characters"
 		}
+	}
+	if c.Repo != "" && !repoName.MatchString(c.Repo) {
+		return "client.repo must be owner/name"
 	}
 	return ""
 }

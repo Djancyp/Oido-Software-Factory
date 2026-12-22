@@ -13,12 +13,17 @@ import type { Project } from "@/lib/types";
 export function ApproveForm({
   code,
   projects,
+  suggestedId,
   defaultName,
 }: {
   code: string;
   projects: Pick<Project, "id" | "name" | "key">[];
+  suggestedId?: string;
   defaultName: string;
 }) {
+  // The project that has the machine's repo; else the only one; else none, so
+  // a quick Approve can't land on whichever project is listed first (ADR-Q07).
+  const preselect = projects.find((p) => p.id === suggestedId)?.id ?? (projects.length === 1 ? projects[0].id : "");
   const [state, action, pending] = useActionState(approveLogin, {});
 
   if (state.done) {
@@ -37,7 +42,12 @@ export function ApproveForm({
       <FieldGroup>
         <Field>
           <FieldLabel htmlFor="connect-project">Project</FieldLabel>
-          <NativeSelect id="connect-project" name="project_id" required defaultValue={projects[0]?.id} className="w-full">
+          <NativeSelect id="connect-project" name="project_id" required defaultValue={preselect} className="w-full">
+            {!preselect && (
+              <NativeSelectOption value="" disabled>
+                Choose a project
+              </NativeSelectOption>
+            )}
             {projects.map((p) => (
               <NativeSelectOption key={p.id} value={p.id}>
                 {p.name} ({p.key})

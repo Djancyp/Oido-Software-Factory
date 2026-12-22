@@ -116,7 +116,7 @@ func TestMCPFlow(t *testing.T) {
 	outR, outW := io.Pipe()
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go serveMCP(sctx, newClient(config{URL: agents.URL, Token: tok.Token}), nil, inR, outW)
+	go serveMCP(sctx, newClient(config{URL: agents.URL, Token: tok.Token}), nil, nil, inR, outW)
 	rd := bufio.NewScanner(outR)
 	id := 0
 	call := func(method, params string) map[string]any {
@@ -285,7 +285,7 @@ func TestDeviceLogin(t *testing.T) {
 	}()
 	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	res, err := deviceLogin(tctx, agents.URL, &out, func(link string) error { opened <- link; return nil })
+	res, err := deviceLogin(tctx, agents.URL, "", &out, func(link string) error { opened <- link; return nil })
 	if err != nil {
 		t.Fatalf("login: %v\n%s", err, out.String())
 	}
@@ -471,5 +471,67 @@ func TestWorktreeAfterRefine(t *testing.T) {
 	}
 	if run(wt, "rev-parse", "HEAD") != head {
 		t.Fatal("switching to the branch lost the detached commit")
+	}
+}
+
+// ADR-Q07: each checkout uses its own repo's login, else the default; env wins;
+// logins for one repo never overwrite another's or the default.
+func TestConfigPerRepo(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("OSF_URL", "")
+	t.Setenv("OSF_TOKEN", "")
+	if _, err := loadConfig("acme/a"); err == nil || !strings.Contains(err.Error(), "acme/a") {
+		t.Fatalf("no login: %v", err)
+	}
+	for repo, tok := range map[string]string{"": "osf_def", "acme/a": "osf_a", "acme/b": "osf_b"} {
+		if _, err := saveConfig(repo, config{URL: "https://f/api/factory", Token: tok}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for repo, want := range map[string]string{"acme/a": "osf_a", "acme/b": "osf_b", "acme/c": "osf_def", "": "osf_def"} {
+		if c, err := loadConfig(repo); err != nil || c.Token != want {
+			t.Errorf("%q: got %q %v, want %s", repo, c.Token, err, want)
+		}
+	}
+	t.Setenv("OSF_TOKEN", "osf_env")
+	if c, _ := loadConfig("acme/a"); c.Token != "osf_env" {
+		t.Errorf("env should win, got %s", c.Token)
+	}
+	// a file from before ADR-Q07 (no repos) still loads as the default
+	t.Setenv("OSF_TOKEN", "")
+	p, _ := configPath()
+	os.WriteFile(p, []byte(`{"url":"https://f/api/factory","token":"osf_old"}`), 0o600)
+	if c, err := loadConfig("acme/a"); err != nil || c.Token != "osf_old" {
+		t.Errorf("old file: %q %v", c.Token, err)
+	}
+}
+
+// osf mcp picks up a login made while it runs: no ticket held → the login
+// for its directory is read again before each call (ADR-Q07).
+func TestMCPReloadsLogin(t *testing.T) {
+	var auth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusNoContent) // nothing ready
+	}))
+	defer srv.Close()
+	login := config{}
+	s := &mcpServer{ctx: context.Background(), reload: func() (config, error) {
+		if login.Token == "" {
+			return login, errors.New("not logged in")
+		}
+		return login, nil
+	}}
+	if _, err := s.call("claim_next", nil); err == nil || !strings.Contains(err.Error(), "osf login") {
+		t.Fatalf("before login: %v", err)
+	}
+	for _, tok := range []string{"osf_bk", "osf_osf"} {
+		login = config{URL: srv.URL, Token: tok}
+		if out, err := s.call("claim_next", nil); err != nil || !strings.Contains(out, "Nothing is ready") {
+			t.Fatalf("%s: %q %v", tok, out, err)
+		}
+	}
+	if strings.Join(auth, ",") != "Bearer osf_bk,Bearer osf_osf" {
+		t.Fatalf("tokens used: %v", auth)
 	}
 }

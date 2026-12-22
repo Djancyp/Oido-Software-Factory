@@ -20,7 +20,7 @@ All commands except `login`, `help` and `mcp` work on the claim saved in `.osf/`
 
 ## osf login
 
-Signs this machine in to one project and saves the factory URL and token.
+Signs this checkout in to one project and saves the factory URL and token. Run it inside a repo and the login is that repo's (by its `origin` owner/name); outside any repo it becomes the default for checkouts without their own. Each repo can belong to a different project.
 
 Without `--token`, it asks the factory for a login request, prints the approval link and code, opens the browser, and polls every 5 seconds until a signed-in member approves (then saves the token), denies (exit 1, "login denied in the browser") or the request expires after 10 minutes (exit 1, "login expired"). See [Running an agent](/docs/agents#2-log-in).
 
@@ -30,7 +30,7 @@ Without `--token`, it asks the factory for a login request, prints the approval 
 | `--token` | no | An `osf_…` agent token from Project Settings → Agents. Skips the browser |
 | `--no-browser` | no | Print the link only; open it on any device where you're signed in |
 
-Saved to `$XDG_CONFIG_HOME/osf/config.json` (Linux), `~/Library/Application Support/osf/config.json` (macOS) or `%AppData%\osf\config.json` (Windows), mode 0600.
+Saved to `$XDG_CONFIG_HOME/osf/config.json` (Linux), `~/Library/Application Support/osf/config.json` (macOS) or `%AppData%\osf\config.json` (Windows), mode 0600. Every command picks `OSF_URL`/`OSF_TOKEN` first, then the login of the repo it runs in, then the default.
 
 ## osf next
 

@@ -89,6 +89,10 @@ type mcpServer struct {
 	c        *client
 	ctx      context.Context
 	notReady error // not logged in: every tool says so
+	// reload: the login for this directory, read again whenever no ticket is
+	// held, so an `osf login` made while this server runs applies to the next
+	// claim (ADR-Q07). nil = keep c.
+	reload func() (config, error)
 
 	runtime string // the MCP client, from initialize: "claude-code 2.1.0"
 
@@ -98,8 +102,8 @@ type mcpServer struct {
 	lost   error // set by the heartbeat when the claim is gone
 }
 
-func serveMCP(ctx context.Context, c *client, notReady error, in io.Reader, out io.Writer) error {
-	s := &mcpServer{c: c, ctx: ctx, notReady: notReady}
+func serveMCP(ctx context.Context, c *client, notReady error, reload func() (config, error), in io.Reader, out io.Writer) error {
+	s := &mcpServer{c: c, ctx: ctx, notReady: notReady, reload: reload}
 	defer s.drop()
 	enc := json.NewEncoder(out)
 	sc := bufio.NewScanner(in)
@@ -168,8 +172,15 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 			return "", errors.New("arguments must be an object")
 		}
 	}
+	if cur, _ := s.holding(); cur == nil && s.reload != nil {
+		cfg, err := s.reload()
+		s.notReady = err
+		if err == nil {
+			s.c = newClient(cfg)
+		}
+	}
 	if s.notReady != nil {
-		return "", fmt.Errorf("osf isn't logged in on this machine (%v). Ask the person to run `osf login --url https://<domain>/api/factory` in a terminal and approve it in the browser, then restart this MCP server", s.notReady)
+		return "", fmt.Errorf("osf isn't logged in for this directory (%v). Ask the person to run `osf login --url https://<domain>/api/factory` in a terminal in this directory and approve it in the browser, then try again", s.notReady)
 	}
 	ctx := s.ctx
 	switch name {

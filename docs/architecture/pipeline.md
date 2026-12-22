@@ -373,7 +373,7 @@ touches?, blockers?, priority?, split?}`; refine fields on a code claim → 400.
    - Go, stdlib only, one static binary. MCP is a small hand-rolled stdio JSON-RPC server (initialize,
      ping, tools/list, tools/call); swap in an SDK if resources or prompts are ever needed.
    - Login is `osf login --url https://<domain>/api/factory --token osf_…` with a token from project
-     settings; saved 0600 in the user config dir, `OSF_URL`/`OSF_TOKEN` override. No browser login:
+     settings; saved 0600 in the user config dir, per repo checkout by origin with a default (ADR-Q07), `OSF_URL`/`OSF_TOKEN` override. No browser login:
      the gateway has no device flow, and the token UI already exists.
    - CLI: `next [--role code|refine]` writes `.osf/task.json` + `.osf/task.md` (self-ignored) and, for
      code, switches to the claim's branch from HEAD (refuses a dirty tree); `heartbeat`; `done

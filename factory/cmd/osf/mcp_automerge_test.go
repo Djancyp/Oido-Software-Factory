@@ -160,7 +160,7 @@ func TestMCPAutoMerge(t *testing.T) {
 	outR, outW := io.Pipe()
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go serveMCP(sctx, newClient(config{URL: agents.URL, Token: tok.Token}), nil, inR, outW)
+	go serveMCP(sctx, newClient(config{URL: agents.URL, Token: tok.Token}), nil, nil, inR, outW)
 	rd := bufio.NewScanner(outR)
 	id := 0
 	tool := func(name, args string) (string, bool) {

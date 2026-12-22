@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -174,6 +176,33 @@ func TestAgentLogin(t *testing.T) {
 	must(call(alice, "POST", "/agent-logins/"+st.UserCode+"/approve", `{"project_id":"`+bobProj.ID+`","name":"x"}`), 204, "approve as member")
 	pool.Exec(ctx, "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", bobProj.ID, alice)
 	must(poll(st.DeviceCode), 403, "no longer a member")
+
+	// ---- repo → suggested project (ADR-Q07): only the approver's, any case
+	n := time.Now().UnixNano()
+	repoName := fmt.Sprintf("acme/app%d", n)
+	pool.Exec(ctx, "INSERT INTO github_installations (id, account_login, account_type) VALUES ($1, 'acme', 'Organization')", n)
+	defer pool.Exec(ctx, "DELETE FROM github_installations WHERE id = $1", n)
+	if _, err := pool.Exec(ctx, "INSERT INTO installation_repos (installation_id, repo_id, full_name, private) VALUES ($1, $1, $2, false)", n, strings.ToUpper(repoName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO project_repos (project_id, installation_id, github_repo_id) VALUES ($1, $2, $2)", proj.ID, n); err != nil {
+		t.Fatal(err)
+	}
+	must(call("agent", "POST", "/agent/login", `{"client":{"repo":"`+repoName+`"}}`), 201, "start with repo", &st)
+	var sug struct {
+		Suggested *string `json:"suggested_project_id"`
+		Client    struct{ Repo string }
+	}
+	must(call(alice, "GET", "/agent-logins/"+st.UserCode, ""), 200, "suggestion", &sug)
+	if sug.Suggested == nil || *sug.Suggested != proj.ID || sug.Client.Repo != repoName {
+		t.Fatalf("suggestion for alice: %+v", sug)
+	}
+	sug.Suggested = nil
+	must(call(mallory, "GET", "/agent-logins/"+st.UserCode, ""), 200, "no suggestion", &sug)
+	if sug.Suggested != nil {
+		t.Fatalf("mallory was suggested alice's project: %v", *sug.Suggested)
+	}
+	must(call("agent", "POST", "/agent/login", `{"client":{"repo":"not a repo"}}`), 400, "bad repo")
 
 	// ---- garbage and the reaper
 	must(poll("nope"), 410, "unknown device code")

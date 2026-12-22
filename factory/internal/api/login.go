@@ -169,13 +169,28 @@ func (s *Server) pollLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // getLogin: GET /agent-logins/{code} → what the person is approving: the
-// machine as it reported itself, when, until when. 404 unknown/expired/decided.
+// machine as it reported itself, when, until when, and suggested_project_id:
+// the approver's one project that has the repo osf login ran in (ADR-Q07),
+// null when none or several do. 404 unknown/expired/decided.
 func (s *Server) getLogin(w http.ResponseWriter, r *http.Request) {
-	l, err := s.Q.PendingAgentLogin(r.Context(), normCode(r.PathValue("code")))
+	ctx := r.Context()
+	l, err := s.Q.PendingAgentLogin(ctx, normCode(r.PathValue("code")))
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"client": l.Client, "created_at": l.CreatedAt, "expires_at": l.ExpiresAt})
+	var suggested *pgtype.UUID
+	var c clientInfo
+	if json.Unmarshal(l.Client, &c) == nil && c.Repo != "" {
+		ids, err := s.Q.MemberProjectsWithRepo(ctx, store.MemberProjectsWithRepoParams{UserID: userID(ctx), FullName: c.Repo})
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if len(ids) == 1 {
+			suggested = &ids[0]
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"client": l.Client, "created_at": l.CreatedAt, "expires_at": l.ExpiresAt, "suggested_project_id": suggested})
 }
 
 // approveLogin: {project_id, name}. The token is minted on the next poll, as
