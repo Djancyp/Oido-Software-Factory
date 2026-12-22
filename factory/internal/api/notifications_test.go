@@ -129,11 +129,10 @@ func TestNotifications(t *testing.T) {
 	}
 
 	var count struct {
-		Count  int64 `json:"count"`
-		Unread int64 `json:"unread"`
+		Count int64 `json:"count"`
 	}
 	must(do(alice, "GET", "/notifications/unread-count", ""), 200, "count", &count)
-	if count.Count != 2 || count.Unread != 2 {
+	if count.Count != 2 {
 		t.Fatalf("unread count: %+v", count)
 	}
 	must(do(alice, "GET", "/notifications/unread-count?project="+bp.ID, ""), 404, "foreign count")

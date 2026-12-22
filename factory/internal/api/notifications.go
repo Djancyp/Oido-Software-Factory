@@ -15,10 +15,7 @@ const notificationsPage = 100
 func (s *Server) notificationRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /notifications", requireUser(s.listNotifications))
 	mux.Handle("GET /notifications/unread-count", requireUser(s.countUnreadNotifications))
-	mux.Handle("GET /notifications/unread", requireUser(s.countUnreadNotifications))
 	mux.Handle("POST /notifications/{id}/read", requireUser(s.markNotificationRead))
-	mux.Handle("PUT /notifications/{id}/read", requireUser(s.markNotificationRead))
-	mux.Handle("POST /notifications/read", requireUser(s.markNotificationsRead))
 	mux.Handle("POST /notifications/read-all", requireUser(s.markNotificationsRead))
 }
 
@@ -87,7 +84,7 @@ func (s *Server) countUnreadNotifications(w http.ResponseWriter, r *http.Request
 	if s.writeErr(w, r, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"count": count, "unread": count})
+	writeJSON(w, http.StatusOK, map[string]any{"count": count})
 }
 
 func (s *Server) markNotificationRead(w http.ResponseWriter, r *http.Request) {
