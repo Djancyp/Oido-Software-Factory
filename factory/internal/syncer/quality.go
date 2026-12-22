@@ -14,6 +14,7 @@ import (
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/notify"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 
@@ -183,6 +184,9 @@ func (s *Syncer) feedback(ctx context.Context, repoID int64, prNumber int, check
 		}
 		err := s.inProject(ctx, t.ProjectID, func(q *store.Queries) error {
 			if err := audit.Record(ctx, q, t.ProjectID, t.TaskID, audit.GitHub, "pr.feedback", detail); err != nil {
+				return err
+			}
+			if err := notify.Fanout(ctx, q, t.ProjectID, t.TaskID, "pr.feedback", detail, audit.GitHub); err != nil {
 				return err
 			}
 			if t.Claimed {

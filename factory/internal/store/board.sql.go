@@ -368,6 +368,22 @@ func (q *Queries) DetachTag(ctx context.Context, arg DetachTagParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const getAgentTokenOwner = `-- name: GetAgentTokenOwner :one
+SELECT user_id FROM agent_tokens WHERE id = $1 AND project_id = $2
+`
+
+type GetAgentTokenOwnerParams struct {
+	ID        pgtype.UUID `json:"id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+}
+
+func (q *Queries) GetAgentTokenOwner(ctx context.Context, arg GetAgentTokenOwnerParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getAgentTokenOwner, arg.ID, arg.ProjectID)
+	var user_id pgtype.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
 const getStatus = `-- name: GetStatus :one
 SELECT id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role FROM board_statuses WHERE id = $1 AND project_id = $2
 `

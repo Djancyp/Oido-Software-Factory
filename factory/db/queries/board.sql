@@ -224,3 +224,6 @@ SELECT user_id FROM task_assignees WHERE task_id = $1 ORDER BY user_id;
 
 -- name: ListTaskWatcherIDs :many
 SELECT user_id FROM task_watchers WHERE task_id = $1 ORDER BY user_id;
+
+-- name: GetAgentTokenOwner :one
+SELECT user_id FROM agent_tokens WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id);

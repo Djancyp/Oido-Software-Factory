@@ -31,6 +31,7 @@ import (
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/notify"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/queue"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
@@ -1015,7 +1016,11 @@ func moveToColumnEnd(ctx context.Context, q *store.Queries, pid, tid, sid pgtype
 
 // event records an agent's action on a task in the audit trail.
 func event(ctx context.Context, q *store.Queries, pid, tid, tok pgtype.UUID, kind string, detail map[string]any) error {
-	return audit.Record(ctx, q, pid, tid, audit.Agent(tok), "agent."+kind, detail)
+	action := "agent." + kind
+	if err := audit.Record(ctx, q, pid, tid, audit.Agent(tok), action, detail); err != nil {
+		return err
+	}
+	return notify.Fanout(ctx, q, pid, tid, action, detail, audit.Agent(tok))
 }
 
 // slug: "Fix login (SSO)!" → "fix-login-sso", at most 40 chars.
