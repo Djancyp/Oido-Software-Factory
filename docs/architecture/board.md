@@ -320,8 +320,10 @@ CREATE TABLE task_tags (
   the last loaded row first load the column's remaining pages, then send the true last row
   (`dropAfterId`/`endAfterId` in the board model). Fully loaded columns move at once, as before.
   Filtered drops keep the visible-neighbour rule. Statuses are never paged, so column moves
-  (`moveColumnAfterId`) are unchanged. Columns with more pages show "Show more (n)", which loads the
-  next page with the column's cursor.
+  (`moveColumnAfterId`) are unchanged. Columns with more pages load the next page with the column's
+  cursor when scrolled near the end (an `IntersectionObserver`, paused while dragging or collapsed),
+  or from a "Load more" button that turns into "Retry" after an error. One request per column at a
+  time; a polite live region announces loading, errors and "All N tasks loaded".
 
 ### ADR-B07: Assignment is not a claim
 - **Context**: Tasks get assignees (phase 3) while agents already claim work from the queue

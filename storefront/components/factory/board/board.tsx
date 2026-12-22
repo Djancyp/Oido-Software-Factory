@@ -27,7 +27,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, Columns3Icon, EllipsisIcon, ListIcon, PencilIcon, PlusIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, Columns3Icon, EllipsisIcon, ListIcon, Loader2Icon, PencilIcon, PlusIcon, RotateCcwIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { startTransition, useEffect, useMemo, useOptimistic, useRef, useState, useTransition, type ReactNode } from "react";
 
@@ -79,6 +79,7 @@ import {
   groupByStatus,
   groupTasks,
   hasFilters,
+  loadStatusText,
   matches,
   mergeLoaded,
   mergeTaskPages,
@@ -93,6 +94,7 @@ import {
   toView,
   type Action,
   type Board as BoardData,
+  type ColumnLoad,
   type Columns,
   type Loaded,
   type LoadedColumns,
@@ -158,7 +160,7 @@ export function Board({
   const [drag, setDrag] = useState<{ activeId: UniqueIdentifier; columns: Columns } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [paging, setPaging] = useState<string | null>(null); // status id whose next page is loading
+  const [load, setLoad] = useState<Record<string, ColumnLoad>>({}); // per-column next-page request
   const triageOn = Boolean(board.triage?.enabled);
   const deps = useMemo(() => dependencyIndex(board.deps, merged.tasks), [board.deps, merged]);
   const pageOf = (sid: string): PageState => merged.pages[sid] ?? { next_cursor: null, has_more: false };
@@ -252,6 +254,7 @@ export function Board({
   const setArchived = (on: boolean) => {
     fetchedRef.current = { archived: on, cols: {} }; // other cursors: start over
     setFetched(fetchedRef.current);
+    setLoad({});
     router.replace(withParams({ archived: on ? "1" : null }), { scroll: false });
   };
   const tags = useMemo(() => Object.fromEntries(view.tags.map((t) => [t.id, t])), [view.tags]);
@@ -287,36 +290,48 @@ export function Board({
     return { tasks, ...state };
   };
 
-  const withPaging = async <T,>(sid: string, run: () => Promise<T>) => {
-    setPaging(sid);
+  // One page request per column at a time; undefined = one was already out.
+  // A ref, not state: the scroll observer can fire again before state lands.
+  const busy = useRef(new Set<string>());
+  const withPaging = async <T,>(sid: string, run: () => Promise<T>): Promise<T | undefined> => {
+    if (busy.current.has(sid)) return undefined;
+    busy.current.add(sid);
     try {
       return await run();
     } finally {
-      setPaging(null);
+      busy.current.delete(sid);
     }
   };
+  const setColLoad = (sid: string, l: ColumnLoad) => setLoad((m) => ({ ...m, [sid]: l }));
+  const FAILED = { error: "The server had a problem. Try again." };
 
+  // Next page of one column. A failed page doesn't advance the cursor, so
+  // Retry asks for the same one again.
   const loadMore = (sid: string) =>
     withPaging(sid, async () => {
-      const s = pageOf(sid);
-      if (!s.has_more) return;
-      setError(null);
-      const page = await loadTaskPage(pid, sid, s.next_cursor, { archived });
-      if ("error" in page) setError(page.error);
-      else keep(sid, page);
+      const cursor = pageOf(sid).next_cursor;
+      if (!pageOf(sid).has_more || !cursor) return;
+      setColLoad(sid, { state: "loading", cursor });
+      const page = await loadTaskPage(pid, sid, cursor, { archived }).catch(() => FAILED);
+      if ("error" in page) return setColLoad(sid, { state: "error", cursor, error: page.error });
+      keep(sid, page);
+      setColLoad(sid, { state: "idle", cursor, loaded: true });
     });
 
   // The whole column, its remaining pages loaded first (server order). null = failed.
-  const loadRest = (sid: string): Promise<Task[] | null> =>
+  const loadRest = (sid: string): Promise<Task[] | null | undefined> =>
     withPaging(sid, async () => {
       const s = pageOf(sid);
       if (!s.has_more) return view.columns[sid] ?? [];
-      const rest = await fetchPages(sid, s.next_cursor);
+      setColLoad(sid, { state: "loading", cursor: s.next_cursor });
+      const rest = await fetchPages(sid, s.next_cursor).catch(() => FAILED);
       if ("error" in rest) {
         setError(rest.error);
+        setColLoad(sid, { state: "error", cursor: s.next_cursor, error: rest.error });
         return null;
       }
       keep(sid, rest);
+      setColLoad(sid, { state: "idle", cursor: s.next_cursor, loaded: true });
       return mergeTaskPages(base.columns[sid] ?? [], rest.tasks);
     });
 
@@ -607,9 +622,10 @@ export function Board({
                   onToggleCollapse={() => collapsed.toggle(s.id)}
                   isFirst={i === 0}
                   isLast={i === view.statuses.length - 1}
-                  remaining={pageOf(s.id).has_more ? Math.max(1, remainingCount(counts(s.id), allColumns[s.id]?.length ?? 0)) : 0}
-                  loadingMore={paging === s.id}
+                  page={pageOf(s.id)}
+                  load={load[s.id]}
                   onLoadMore={() => void loadMore(s.id)}
+                  paused={dragging}
                   onMoveColumn={(dir: number) => {
                     const afterId = moveColumnAfterId(view.statuses.map((x) => x.id), i, dir);
                     mutate({ type: "moveStatus", statusId: s.id, afterId }, () => moveStatus(pid, s.id, afterId));
@@ -623,7 +639,7 @@ export function Board({
                       : null
                   }
                   onDelete={() =>
-                    (columns[s.id] ?? []).length > 0
+                    (columns[s.id] ?? []).length > 0 || counts(s.id) > 0
                       ? setError(`Move the tasks out of “${s.name}” before deleting it.`)
                       : mutate({ type: "deleteStatus", statusId: s.id }, () => deleteStatus(pid, s.id))
                   }
@@ -742,16 +758,18 @@ function Column({
   onDelete,
   onTriage,
   onCreate,
-  remaining,
-  loadingMore,
+  page,
+  load,
   onLoadMore,
+  paused,
 }: {
   status: Status;
   tasks: Task[];
-  total: number;
-  remaining: number; // tasks past the loaded pages; 0 = fully loaded
-  loadingMore: boolean;
+  total: number; // the server's count, past the loaded pages
+  page: PageState;
+  load: ColumnLoad | undefined;
   onLoadMore: () => void;
+  paused: boolean; // a drag is on: no auto-loading under it
   onEdit: () => void;
   children: ReactNode;
   collapsed: boolean;
@@ -774,6 +792,46 @@ function Column({
   const count = total;
   const over = Boolean(status.wip_limit && count > status.wip_limit);
   const headingId = `col-${status.id}`;
+
+  // ---- incremental loading: a sentinel near the list's end, plus a button
+  const listRef = useRef<HTMLUListElement>(null);
+  const sentinelRef = useRef<HTMLLIElement>(null);
+  const loadRef = useRef(onLoadMore);
+  useEffect(() => {
+    loadRef.current = onLoadMore;
+  });
+  const loading = load?.state === "loading";
+  const failed = load?.state === "error";
+  const auto = page.has_more && !loading && !failed && !paused && !collapsed;
+  // A fresh observer per cursor: it reports the sentinel's current state on
+  // observe, so a page too short to scroll still loads the next one.
+  useEffect(() => {
+    const root = listRef.current;
+    const el = sentinelRef.current;
+    if (!auto || !root || !el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (es) => {
+        if (es.some((e) => e.isIntersecting)) loadRef.current();
+      },
+      { root, rootMargin: "0px 0px 160px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [auto, page.next_cursor]);
+
+  // The button goes once everything is loaded: hand its focus to the first new card.
+  const buttonFocused = useRef(false);
+  const loadedBefore = useRef(0);
+  useEffect(() => {
+    if (page.has_more || !buttonFocused.current) return;
+    buttonFocused.current = false;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const items = listRef.current?.children;
+    if (!items?.length) return;
+    const li = (items[loadedBefore.current] ?? items[items.length - 1]) as HTMLElement;
+    li.querySelector<HTMLElement>('[tabindex="0"], button, a[href]')?.focus();
+  }, [page.has_more]);
+  const statusText = loadStatusText(status.name, load, page, total);
 
   return (
     <section
@@ -877,21 +935,49 @@ function Column({
       {!collapsed && (
         <>
           <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
-            <ul className="relative flex min-h-12 flex-col gap-2 overflow-y-auto px-2 pb-1" aria-label={`${status.name} tasks`}>
+            <ul
+              ref={listRef}
+              className="relative flex min-h-12 flex-col gap-2 overflow-y-auto px-2 pb-1"
+              aria-label={`${status.name} tasks`}
+              aria-busy={loading || undefined}
+            >
               {children}
+              {page.has_more && <li ref={sentinelRef} aria-hidden className="h-px shrink-0" />}
             </ul>
           </SortableContext>
-          {remaining > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="mx-2 justify-start text-muted-foreground"
-              disabled={loadingMore}
-              aria-label={`Show more ${status.name} tasks`}
-              onClick={onLoadMore}
-            >
-              {loadingMore ? "Loading…" : `Show more (${remaining})`}
-            </Button>
+          {/* always mounted, so screen readers hear each change */}
+          <p
+            role="status"
+            aria-live="polite"
+            className={cn("px-3 pt-1 text-xs", failed ? "text-foreground" : "text-muted-foreground", !statusText && "sr-only")}
+          >
+            {statusText}
+          </p>
+          {page.has_more && (
+            <div className="px-2 pt-1">
+              {/* not `disabled` while loading: that would drop keyboard focus */}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full text-muted-foreground"
+                aria-disabled={loading || undefined}
+                aria-label={`${failed ? "Retry loading" : loading ? "Loading more" : "Load more"} ${status.name} tasks`}
+                onFocus={() => (buttonFocused.current = true)}
+                onBlur={() => (buttonFocused.current = false)}
+                onClick={() => {
+                  if (loading) return;
+                  loadedBefore.current = tasks.length;
+                  onLoadMore();
+                }}
+              >
+                {loading ? (
+                  <Loader2Icon data-icon="inline-start" className="animate-spin" aria-hidden />
+                ) : failed ? (
+                  <RotateCcwIcon data-icon="inline-start" aria-hidden />
+                ) : null}
+                {failed ? "Retry" : loading ? "Loading…" : "Load more"}
+              </Button>
+            </div>
           )}
           <QuickAdd statusName={status.name} disabled={pending} onCreate={onCreate} />
         </>

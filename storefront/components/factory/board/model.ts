@@ -199,6 +199,18 @@ export function statusTotals(board: Partial<Pick<Board, "task_counts">>): Record
 
 export const remainingCount = (total: number, loaded: number) => Math.max(0, (total || 0) - (loaded || 0));
 
+// A column's next-page request: cursor = the page being (or last) requested;
+// loaded = a page past the first one arrived.
+export type ColumnLoad = { state: "idle" | "loading" | "error"; cursor: string | null; error?: string; loaded?: boolean };
+
+// The column's polite live-region text.
+export function loadStatusText(name: string, load: ColumnLoad | undefined, page: PageState, total: number) {
+  if (load?.state === "loading") return `Loading more ${name} tasks…`;
+  if (load?.state === "error") return `Couldn't load more ${name} tasks. ${load.error ?? ""}`.trim();
+  if (load?.loaded && !page.has_more) return `All ${total} ${name} tasks loaded.`;
+  return "";
+}
+
 // What the client fetched past a column's first page (GET /tasks), and the
 // paging state after its last fetch. Kept across router.refresh().
 export type Loaded = { tasks: Task[] } & PageState;

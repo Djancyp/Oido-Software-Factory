@@ -359,3 +359,18 @@ test("moveColumnAfterId: statuses aren't paged, behaviour as before", () => {
   assert.equal(moveColumnAfterId(s, 3, -1), "b"); // d before c
   assert.deepEqual(s, ["a", "b", "c", "d"]); // pure
 });
+
+// ---- column load state (OSF-48)
+
+import { loadStatusText } from "./model.ts";
+
+test("loadStatusText per state", () => {
+  const more = { next_cursor: "c", has_more: true };
+  const end = { next_cursor: null, has_more: false };
+  assert.equal(loadStatusText("To do", undefined, more, 40), "");
+  assert.equal(loadStatusText("To do", undefined, end, 3), ""); // never loaded: nothing to announce
+  assert.equal(loadStatusText("To do", { state: "loading", cursor: "c" }, more, 40), "Loading more To do tasks…");
+  assert.equal(loadStatusText("To do", { state: "error", cursor: "c", error: "Boom." }, more, 40), "Couldn't load more To do tasks. Boom.");
+  assert.equal(loadStatusText("To do", { state: "idle", cursor: "c", loaded: true }, end, 40), "All 40 To do tasks loaded.");
+  assert.equal(loadStatusText("To do", { state: "idle", cursor: "c", loaded: true }, more, 40), "");
+});
