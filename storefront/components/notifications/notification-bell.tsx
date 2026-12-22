@@ -102,7 +102,12 @@ export function NotificationBell() {
     setCount((c) => Math.max(0, c - 1));
     setActionError(null);
     try {
-      const res = await fetch(`${API}/${n.id}/read`, { method: "POST" });
+      const res = await fetch(`${API}/${n.id}/read`, {
+        method: "POST",
+        // The "Open" link navigates away right after this fires; keepalive lets
+        // the request outlive the page so the notification still ends up read.
+        keepalive: true,
+      });
       if (!res.ok && res.status !== 404) throw new Error();
     } catch {
       setItems(prev);
