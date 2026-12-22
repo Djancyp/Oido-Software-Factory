@@ -12,7 +12,7 @@ import (
 
 // ListNotifications pages by id, so it must read straight off
 // notifications_recipient_recent / _unread (recipient_id, id DESC, migration
-// 000034) with no Sort node. Runs against the real dev Postgres:
+// 000035) with no Sort node. Runs against the real dev Postgres:
 // DATABASE_URL=... go test ./internal/store -run TestListNotificationsPlan
 func TestListNotificationsPlan(t *testing.T) {
 	dbURL := os.Getenv("DATABASE_URL")
