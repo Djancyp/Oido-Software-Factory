@@ -258,6 +258,37 @@ func (c *client) claimKey(ctx context.Context, key string, info map[string]strin
 	return cl, err
 }
 
+// heldClaims: the ticket keys this token holds a live claim on, anywhere.
+func (c *client) heldClaims(ctx context.Context) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(c.cfg.URL, "/")+"/agent/claims", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	if res.StatusCode != http.StatusOK {
+		return nil, &apiError{res.StatusCode, strings.TrimSpace(string(data))}
+	}
+	var out struct {
+		Claims []struct {
+			Key string `json:"key"`
+		} `json:"claims"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(out.Claims))
+	for i, c := range out.Claims {
+		keys[i] = c.Key
+	}
+	return keys, nil
+}
+
 // heartbeat renews the lease; note (optional) is what the agent is doing now.
 func (c *client) heartbeat(ctx context.Context, taskID, note string) error {
 	var body any

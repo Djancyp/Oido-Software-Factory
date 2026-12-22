@@ -180,6 +180,35 @@ func TestAgentFlow(t *testing.T) {
 		t.Fatalf("board claims: %+v", bc.Claims)
 	}
 
+	// --- GET /agent/claims: the caller's own, live ones, with ticket keys
+	var mine struct {
+		Claims []struct {
+			TaskID string `json:"task_id"`
+			Key    string
+		}
+	}
+	must(ag("", "GET", "/agent/claims", ""), 401, "claims without a token")
+	must(ag(tok.Token, "GET", "/agent/claims", ""), 200, "own claims", &mine)
+	if len(mine.Claims) != 10 || !strings.HasPrefix(mine.Claims[0].Key, "AGE-") {
+		t.Fatalf("own claims: %+v", mine.Claims)
+	}
+	pool.Exec(ctx, "UPDATE task_claims SET lease_until = now() - interval '1 minute' WHERE task_id = $1", ids[9])
+	must(ag(tok.Token, "GET", "/agent/claims", ""), 200, "claims after one expired", &mine)
+	if len(mine.Claims) != 9 || slices.ContainsFunc(mine.Claims, func(c struct {
+		TaskID string `json:"task_id"`
+		Key    string
+	}) bool {
+		return c.TaskID == ids[9]
+	}) {
+		t.Fatalf("an expired claim is listed: %+v", mine.Claims)
+	}
+	pool.Exec(ctx, "UPDATE task_claims SET lease_until = now() + interval '30 minutes' WHERE task_id = $1", ids[9])
+	rec = ag(tok2.Token, "GET", "/agent/claims", "")
+	must(rec, 200, "another token's claims")
+	if strings.TrimSpace(rec.Body.String()) != `{"claims":[]}` {
+		t.Fatalf("another token sees claims: %s", rec.Body.String())
+	}
+
 	// --- heartbeat: holder only; progress notes, audited at most once a minute
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", ""), 200, "heartbeat")
 	must(ag(tok2.Token, "POST", "/agent/claims/"+ids[0]+"/heartbeat", `{"note":"hijack"}`), 410, "other agent's heartbeat")
