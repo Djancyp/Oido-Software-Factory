@@ -10,10 +10,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -31,11 +33,12 @@ const usage = `osf: claim and work factory tickets
   osf file --title "…" [--description "…"]   file a follow-up ticket
   osf attachment <path>                      download a file attached to the claimed ticket into .osf/attachments/
   osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
-  osf run [--agent claude|opencode] [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--repo DIR]… [--no-notify]
+  osf run [--agent claude|opencode] [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--repo DIR]… [--env NAME]… [--no-notify]
                                              daemon: claim refine + code tickets by rank, one worktree
                                              and headless agent each (claude -p or opencode run), push + PR + hand back itself;
                                              a desktop notification (notify-send) per outcome unless --no-notify
                                              --repo: another project repo's checkout; its GitHub-issue tasks run there
+                                             --env: pass one daemon env var (by name) to agents; they get an allowlist otherwise
   osf pause                                  osf run in this repo claims nothing new; held tickets keep running
   osf resume                                 osf run claims again
 
@@ -276,9 +279,16 @@ func run(ctx context.Context, cmd string, args []string) error {
 		code := fs.String("model-code", "", "model for coding (Claude model, or OpenCode provider/model; default: agent's)")
 		refine := fs.String("model-refine", "", "model for refining (Claude model, or OpenCode provider/model; default: agent's)")
 		fs.Var((*multi)(&o.repos), "repo", "another project repo's checkout: its GitHub-issue tasks run there (repeatable)")
+		fs.Var((*multi)(&o.env), "env", "daemon env var NAME passed through to agents, e.g. DATABASE_URL for tests (repeatable; OSF_*, GH_*, GITHUB_* refused)")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
+		o.env = slices.DeleteFunc(o.env, func(n string) bool {
+			if envDenied(n) {
+				log.Printf("osf run: --env %s refused: never passed to agents", n)
+			}
+			return envDenied(n)
+		})
 		if o.slots < 1 || o.poll <= 0 || o.timeout <= 0 || o.retries < 0 || o.max < 0 {
 			return errors.New("--slots, --poll and --timeout must be positive, --retries and --max not negative")
 		}

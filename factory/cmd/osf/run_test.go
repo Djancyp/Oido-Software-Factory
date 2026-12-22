@@ -32,6 +32,7 @@ func TestRunDaemon(t *testing.T) {
 	// OSF-1 fails its first run then commits a file and succeeds
 	os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/sh
 p=$(cat)
+env > "$FAKE_CLAUDE_STATE.env"
 say() { printf '{"type":"result","is_error":false,"result":%s,"total_cost_usd":0.42,"duration_ms":360000,"num_turns":14,"usage":{"input_tokens":120000,"output_tokens":8000,"cache_read_input_tokens":95000}}\n' "$1"; }
 case "$p" in
 *"You are REFINING"*) say '"Here: {\"summary\":\"spec\",\"blast_radius\":\"low\"}"' ;;
@@ -49,6 +50,9 @@ exit 1
 	notified := fakeNotifySend(t, bin)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_CLAUDE_STATE", filepath.Join(tmp, "state"))
+	for _, k := range []string{"OSF_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"} {
+		t.Setenv(k, "secret")
+	}
 
 	ctx := context.Background()
 	origin, repo := filepath.Join(tmp, "origin.git"), filepath.Join(tmp, "repo")
@@ -108,11 +112,15 @@ exit 1
 	defer srv.Close()
 
 	c := newClient(config{URL: srv.URL, Token: "osf_x"})
-	o := runOpts{slots: 2, poll: time.Second, timeout: time.Minute, retries: 1, max: 4, model: map[string]string{}}
+	o := runOpts{slots: 2, poll: time.Second, timeout: time.Minute, retries: 1, max: 4, model: map[string]string{}, env: []string{"FAKE_CLAUDE_STATE", "FAKE_DIR"}}
 	if err := runDaemon(ctx, c, o); err != nil {
 		t.Fatal(err)
 	}
 
+	if env, _ := os.ReadFile(filepath.Join(tmp, "state.env")); !strings.Contains(string(env), "PATH=") ||
+		strings.Contains(string(env), "secret") {
+		t.Fatalf("agent env leaks the daemon's secrets: %s", env)
+	}
 	code := done["OSF-1"]
 	if code["pr_url"] != "https://github.com/a/b/pull/9" || code["summary"] != "did it" || code["branch"] != "osf-1-x" ||
 		fmt.Sprint(code["touched"]) != "[left.txt work.txt]" || fmt.Sprint(code["checks"]) != "[go test: pass]" || len(code["commits"].([]any)) != 2 {
@@ -301,7 +309,7 @@ exec "`+realGit+`" "$@"
 	stopped := make(chan error, 1)
 	go func() {
 		stopped <- runDaemon(ctx, newClient(config{URL: srv.URL, Token: "osf_x"}),
-			runOpts{slots: 1, poll: time.Hour, timeout: time.Minute, noNotify: true, model: map[string]string{}})
+			runOpts{slots: 1, poll: time.Hour, timeout: time.Minute, noNotify: true, model: map[string]string{}, env: []string{"FAKE_DIR"}})
 	}()
 	quiet(0)
 
@@ -455,7 +463,7 @@ printf '%s\n' \
 `), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var log strings.Builder
-	res, u, err := runOpencode(context.Background(), work, "code", "bruna/oidostudio", "PROMPT", &log)
+	res, u, err := runOpencode(context.Background(), work, "code", "bruna/oidostudio", "PROMPT", []string{"FAKE_DIR"}, &log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +504,7 @@ echo '{"type":"error","error":{"message":"Model unavailable: nope/nope"}}'
 exit 1
 `), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if _, _, err := runOpencode(context.Background(), t.TempDir(), "refine", "nope/nope", "PROMPT", &strings.Builder{}); err == nil ||
+	if _, _, err := runOpencode(context.Background(), t.TempDir(), "refine", "nope/nope", "PROMPT", nil, &strings.Builder{}); err == nil ||
 		!strings.Contains(err.Error(), "opencode: Model unavailable: nope/nope") {
 		t.Fatalf("err: %v", err)
 	}
@@ -648,4 +656,45 @@ func TestClip(t *testing.T) {
 	if got := clip(strings.Repeat("é", 250), 200); len([]rune(got)) != 200 || !strings.HasSuffix(got, "…") {
 		t.Fatalf("clip long: %d runes", len([]rune(got)))
 	}
+}
+
+func TestAgentEnv(t *testing.T) {
+	for k, v := range map[string]string{
+		"OSF_TOKEN": "s", "GH_TOKEN": "s", "GITHUB_TOKEN": "s", "AWS_SECRET_ACCESS_KEY": "s", "DATABASE_URL": "s",
+		"PATH": "/bin", "HOME": "/h", "LANG": "C", "LC_ALL": "C", "ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "o",
+		"OPENCODE_FOO": "f", "OPENCODE_CONFIG": "inherited", "GOOGLE_CLOUD_PROJECT": "p", "MY_VAR": "m",
+	} {
+		t.Setenv(k, v)
+	}
+	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "")
+	t.Setenv("CLAUDE_CODE_USE_VERTEX", "")
+	has := func(env []string, name string) bool {
+		return slices.ContainsFunc(env, func(s string) bool { return strings.HasPrefix(s, name+"=") })
+	}
+	check := func(env []string, want, not []string) {
+		t.Helper()
+		for _, n := range want {
+			if !has(env, n) {
+				t.Errorf("missing %s", n)
+			}
+		}
+		for _, n := range not {
+			if has(env, n) {
+				t.Errorf("leaked %s", n)
+			}
+		}
+	}
+	secrets := []string{"OSF_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "DATABASE_URL", "MY_VAR"}
+	check(agentEnv("claude", nil), []string{"PATH", "HOME", "LANG", "LC_ALL", "ANTHROPIC_API_KEY"},
+		append([]string{"OPENAI_API_KEY", "OPENCODE_FOO", "GOOGLE_CLOUD_PROJECT"}, secrets...))
+	check(agentEnv("opencode", nil, "OPENCODE_CONFIG=set"), []string{"PATH", "OPENAI_API_KEY", "OPENCODE_FOO", "ANTHROPIC_API_KEY"}, secrets)
+	if env := agentEnv("opencode", nil, "OPENCODE_CONFIG=set"); !slices.Contains(env, "OPENCODE_CONFIG=set") || slices.Contains(env, "OPENCODE_CONFIG=inherited") {
+		t.Errorf("kv must override: %v", env)
+	}
+	// --env passes by name, but never the denied ones
+	check(agentEnv("claude", []string{"DATABASE_URL", "OSF_TOKEN", "GH_TOKEN"}), []string{"DATABASE_URL"}, []string{"OSF_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"})
+	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+	check(agentEnv("claude", nil), []string{"AWS_SECRET_ACCESS_KEY"}, []string{"GOOGLE_CLOUD_PROJECT"})
+	t.Setenv("CLAUDE_CODE_USE_VERTEX", "1")
+	check(agentEnv("claude", nil), []string{"GOOGLE_CLOUD_PROJECT"}, []string{"OSF_TOKEN", "GH_TOKEN"})
 }

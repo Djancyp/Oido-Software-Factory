@@ -32,6 +32,7 @@ type runOpts struct {
 	agent   string            // "claude" (default) or "opencode"
 	model   map[string]string // per role, "" = agent's default
 	repos   []string          // --repo: more checkouts, for tasks of their repos
+	env     []string          // --env: daemon variables passed through to agents by name
 
 	noNotify bool // no desktop notification per outcome
 }
@@ -355,7 +356,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 	var used []runUsage // one per agent run, sent with every hand-back
 	for attempt := 1; ; attempt++ {
 		agentCtx, stopAgent := context.WithTimeout(held, o.timeout)
-		res, u, err := runAgent(agentCtx, agentName(o), wt, cl.Role, o.model[cl.Role], prompt, logf)
+		res, u, err := runAgent(agentCtx, agentName(o), wt, cl.Role, o.model[cl.Role], prompt, o.env, logf)
 		stopAgent() // keeps an earlier DeadlineExceeded
 		u.Attempt = attempt
 		used = append(used, u)
@@ -699,16 +700,16 @@ func kilo(n int64) string {
 
 // runAgent runs the selected agent CLI in dir and returns the JSON object of
 // its final answer, and what the run used (also on an error).
-func runAgent(ctx context.Context, agent, dir, role, model, prompt string, logw io.Writer) (map[string]any, runUsage, error) {
+func runAgent(ctx context.Context, agent, dir, role, model, prompt string, extraEnv []string, logw io.Writer) (map[string]any, runUsage, error) {
 	start := time.Now()
 	var res map[string]any
 	var u runUsage
 	var err error
 	switch agent {
 	case "claude":
-		res, u, err = runClaude(ctx, dir, role, model, prompt, logw)
+		res, u, err = runClaude(ctx, dir, role, model, prompt, extraEnv, logw)
 	case "opencode":
-		res, u, err = runOpencode(ctx, dir, role, model, prompt, logw)
+		res, u, err = runOpencode(ctx, dir, role, model, prompt, extraEnv, logw)
 	default:
 		err = fmt.Errorf("unknown agent %q", agent)
 	}
@@ -727,7 +728,7 @@ func runAgent(ctx context.Context, agent, dir, role, model, prompt string, logw 
 
 // runClaude runs `claude -p` in dir, streams its transcript to logw and
 // returns the JSON object of its final answer.
-func runClaude(ctx context.Context, dir, role, model, prompt string, logw io.Writer) (map[string]any, runUsage, error) {
+func runClaude(ctx context.Context, dir, role, model, prompt string, extraEnv []string, logw io.Writer) (map[string]any, runUsage, error) {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "dontAsk", "--strict-mcp-config",
 		"--setting-sources", "project,local"}
 	if model != "" {
@@ -739,6 +740,7 @@ func runClaude(ctx context.Context, dir, role, model, prompt string, logw io.Wri
 	cmd.Stdin = strings.NewReader(prompt) // not an argument: a flag list must not swallow it
 	cmd.Stderr = logw
 	cmd.WaitDelay = 10 * time.Second
+	cmd.Env = agentEnv("claude", extraEnv)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, runUsage{}, err
@@ -911,7 +913,7 @@ func projectShellAllows(dir string) []string {
 
 // runOpencode runs `opencode run` in dir with an isolated overlay config,
 // streams its NDJSON events to logw and returns the final answer's JSON.
-func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.Writer) (map[string]any, runUsage, error) {
+func runOpencode(ctx context.Context, dir, role, model, prompt string, extraEnv []string, logw io.Writer) (map[string]any, runUsage, error) {
 	cfg, err := opencodeConfig(role, dir)
 	if err != nil {
 		return nil, runUsage{}, err
@@ -938,7 +940,7 @@ func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.W
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.Stderr = logw
 	cmd.WaitDelay = 10 * time.Second
-	cmd.Env = withEnv(os.Environ(), "OPENCODE_CONFIG="+path, "OPENCODE_CONFIG_PROJECT_DISABLE=1")
+	cmd.Env = agentEnv("opencode", extraEnv, "OPENCODE_CONFIG="+path, "OPENCODE_CONFIG_PROJECT_DISABLE=1")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, runUsage{}, err
@@ -1008,6 +1010,55 @@ func runOpencode(ctx context.Context, dir, role, model, prompt string, logw io.W
 	}
 	res, err := resultJSON(final.String())
 	return res, u, err
+}
+
+// Agents read untrusted ticket and repo text, so they get an allowlisted
+// environment, never the daemon's own (OSF_TOKEN, GH_TOKEN, cloud keys…).
+var (
+	baseEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "COLORTERM", "TZ", "TMPDIR",
+		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+		"GOPATH", "GOCACHE", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GOPRIVATE", "GONOSUMDB", "CGO_ENABLED",
+		"NODE_OPTIONS", "NPM_CONFIG_CACHE", "SSL_CERT_FILE", "SSL_CERT_DIR",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
+	opencodeEnv = []string{"OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY",
+		"GROQ_API_KEY", "MISTRAL_API_KEY", "DEEPSEEK_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY"}
+	vertexEnv = []string{"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLOUD_ML_REGION"}
+)
+
+// envDenied: never reaches an agent, whatever allows it (prefix rules, --env).
+func envDenied(name string) bool {
+	return strings.HasPrefix(name, "OSF_") || strings.HasPrefix(name, "GH_") || strings.HasPrefix(name, "GITHUB_")
+}
+
+// agentEnv: the daemon's environment cut down to the allowlist for agent
+// ("claude" or "opencode") plus the extra names (--env), then kv set on top.
+func agentEnv(agent string, extra []string, kv ...string) []string {
+	names := append(slices.Clone(baseEnv), extra...)
+	prefixes := []string{"LC_"}
+	switch agent {
+	case "claude":
+		prefixes = append(prefixes, "ANTHROPIC_", "CLAUDE_")
+		if os.Getenv("CLAUDE_CODE_USE_BEDROCK") != "" {
+			prefixes = append(prefixes, "AWS_")
+		}
+		if os.Getenv("CLAUDE_CODE_USE_VERTEX") != "" {
+			names = append(names, vertexEnv...)
+		}
+	case "opencode":
+		prefixes = append(prefixes, "OPENCODE_")
+		names = append(names, opencodeEnv...)
+	}
+	var env []string
+	for _, s := range os.Environ() {
+		k, _, _ := strings.Cut(s, "=")
+		if envDenied(k) {
+			continue
+		}
+		if slices.Contains(names, k) || slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(k, p) }) {
+			env = append(env, s)
+		}
+	}
+	return withEnv(env, kv...)
 }
 
 func withEnv(env []string, kv ...string) []string {
