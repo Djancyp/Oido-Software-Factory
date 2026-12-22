@@ -71,7 +71,18 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   / `GH_TOKEN` is logged and ignored.
 - **Guardrails.** `--timeout 45m` per agent run (agent killed, ticket released), `--retries 1`
   extra runs after a failed one before release, `--max N` claims per run, `--agent`, `--model-code` /
-  `--model-refine`, `--env NAME`.
+  `--model-refine`, `--env NAME`, `--mem 4G`, `--cpu 200%`.
+  **Resource limits.** `--mem` (systemd `MemoryMax`: `512M`, `4G`, `0` = none) and `--cpu`
+  (`CPUQuota`: `100%` = one core, `0` = none) cap each agent run, so the total is slots × mem. On
+  Linux each agent starts as `systemd-run --user --scope --quiet --collect --unit=osf-<KEY>-<pid>-<attempt>
+  -p MemoryMax=… -p CPUQuota=… -- claude …` (foreground: stdin, stdout and the exit code are
+  unchanged). At start `osf run` probes `systemd-run --user --scope true`; if that fails (no user bus,
+  a container, ssh without lingering) it logs once `resource limits off: <reason>; agents run
+  unconstrained (--mem/--cpu ignored)` and runs agents as before. macOS (and anything without
+  systemd) has no cgroups: limits aren't built there yet (launchd/`taskpolicy` later). On any unix
+  the agent leads its own process group; on timeout or stop the group gets SIGTERM, then SIGKILL after
+  10 s, and a scope is killed through `systemctl --user kill`, so tests, builds and dev servers the
+  agent started don't outlive it.
 - **Idle.** Polls every `--poll 2m`; a finished slot claims again at once.
 - **Pause.** `osf pause` creates `.osf/paused` in the repo root, `osf resume` removes it. A file, not
   a signal: it survives daemon restarts, people can see it, and no PID is needed. While it exists the

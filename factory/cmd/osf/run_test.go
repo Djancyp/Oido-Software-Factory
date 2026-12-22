@@ -463,7 +463,7 @@ printf '%s\n' \
 `), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var log strings.Builder
-	res, u, err := runOpencode(context.Background(), work, "code", "bruna/oidostudio", "PROMPT", []string{"FAKE_DIR"}, &log)
+	res, u, err := runOpencode(context.Background(), work, "code", "bruna/oidostudio", "PROMPT", agentRun{env: []string{"FAKE_DIR"}}, &log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ echo '{"type":"error","error":{"message":"Model unavailable: nope/nope"}}'
 exit 1
 `), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if _, _, err := runOpencode(context.Background(), t.TempDir(), "refine", "nope/nope", "PROMPT", nil, &strings.Builder{}); err == nil ||
+	if _, _, err := runOpencode(context.Background(), t.TempDir(), "refine", "nope/nope", "PROMPT", agentRun{}, &strings.Builder{}); err == nil ||
 		!strings.Contains(err.Error(), "opencode: Model unavailable: nope/nope") {
 		t.Fatalf("err: %v", err)
 	}

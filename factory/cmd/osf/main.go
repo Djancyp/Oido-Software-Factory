@@ -33,11 +33,12 @@ const usage = `osf: claim and work factory tickets
   osf file --title "…" [--description "…"]   file a follow-up ticket
   osf attachment <path>                      download a file attached to the claimed ticket into .osf/attachments/
   osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
-  osf run [--agent claude|opencode] [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--repo DIR]… [--env NAME]… [--no-notify]
+  osf run [--agent claude|opencode] [--slots 3] [--poll 2m] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--repo DIR]… [--env NAME]… [--mem 4G] [--cpu 200%] [--no-notify]
                                              daemon: claim refine + code tickets by rank, one worktree
                                              and headless agent each (claude -p or opencode run), push + PR + hand back itself;
                                              a desktop notification (notify-send) per outcome unless --no-notify
                                              --repo: another project repo's checkout; its GitHub-issue tasks run there
+                                             --mem/--cpu: per agent run, a systemd scope's MemoryMax/CPUQuota (0 = none; Linux with systemd only)
                                              --env: pass one daemon env var (by name) to agents; they get an allowlist otherwise
   osf pause                                  osf run in this repo claims nothing new; held tickets keep running
   osf resume                                 osf run claims again
@@ -279,8 +280,13 @@ func run(ctx context.Context, cmd string, args []string) error {
 		code := fs.String("model-code", "", "model for coding (Claude model, or OpenCode provider/model; default: agent's)")
 		refine := fs.String("model-refine", "", "model for refining (Claude model, or OpenCode provider/model; default: agent's)")
 		fs.Var((*multi)(&o.repos), "repo", "another project repo's checkout: its GitHub-issue tasks run there (repeatable)")
+		fs.StringVar(&o.lim.mem, "mem", defaultMem, "memory cap per agent run (systemd MemoryMax: 512M, 4G, 0 = none); Linux with systemd only")
+		fs.StringVar(&o.lim.cpu, "cpu", defaultCPU, "CPU cap per agent run (systemd CPUQuota: 100% = one core, 0 = none); Linux with systemd only")
 		fs.Var((*multi)(&o.env), "env", "daemon env var NAME passed through to agents, e.g. DATABASE_URL for tests (repeatable; OSF_*, GH_*, GITHUB_* refused)")
 		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		if err := o.lim.validate(); err != nil {
 			return err
 		}
 		o.env = slices.DeleteFunc(o.env, func(n string) bool {
