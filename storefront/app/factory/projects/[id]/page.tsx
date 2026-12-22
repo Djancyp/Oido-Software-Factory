@@ -4,7 +4,8 @@ import { notFound, redirect } from "next/navigation";
 
 import { quiet, type ActivityPage, type Flow as FlowData } from "@/components/factory/activity/model";
 import { Flow } from "@/components/factory/activity/flow";
-import { OverviewActivity } from "@/components/factory/activity/live-activity";
+import { LiveRefresh } from "@/components/factory/activity/live-refresh";
+import { RecentActivity } from "@/components/factory/activity/recent-activity";
 import {
   HOLD_REASONS,
   PRIORITY,
@@ -71,7 +72,7 @@ export default async function ProjectPage({ params }: PageProps<"/factory/projec
   const [proj, board, activity, ready, flow] = await Promise.all([
     factory<{ project: Project; repos: ProjectRepo[] }>(base),
     factory<Board>(`${base}/board`),
-    factory<ActivityPage>(`${base}/activity`),
+    factory<ActivityPage>(`${base}/activity?limit=5`),
     factory<{ tasks: QueueEntry[] }>(`${base}/ready`),
     factory<FlowData>(`${base}/flow`),
   ]);
@@ -224,7 +225,9 @@ export default async function ProjectPage({ params }: PageProps<"/factory/projec
 
       {flow.status === 200 && <Flow projectId={project.id} initial={flow.data!} />}
 
-      {activity.status === 200 && <OverviewActivity projectId={project.id} initial={activity.data!} />}
+      <LiveRefresh projectId={project.id} />
+
+      {activity.status === 200 && <RecentActivity projectId={project.id} page={activity.data!} />}
 
       <section aria-label="Summary" className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Stat label="Open tasks" value={open.length} />

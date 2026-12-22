@@ -57,6 +57,7 @@ const activityPage = 100
 // page arrived, so the client should drop its list and start from the top.
 // order=asc lists oldest first from `after` (page forward with the last id;
 // has_more = more rows after the page) and refuses `before`.
+// ?limit=N (1..100, default 100) sizes the page.
 // Filters: task (uuid), actor (user|agent|github|triage|system), user
 // (uuid: that person and their agents), area (task, agent, pr, …).
 func (s *Server) getActivity(w http.ResponseWriter, r *http.Request) {
@@ -69,8 +70,17 @@ func (s *Server) getActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	p := store.ListActivityParams{ProjectID: pid, Lim: activityPage + 1}
+	lim := activityPage
+	p := store.ListActivityParams{ProjectID: pid}
 	bad := ""
+	if v := q.Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err != nil || n < 1 || n > activityPage {
+			bad = "limit must be 1 to 100"
+		} else {
+			lim = n
+		}
+	}
+	p.Lim = int32(lim + 1)
 	if v := q.Get("after"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err != nil || n < 0 {
 			bad = "after must be an event id"
@@ -82,8 +92,9 @@ func (s *Server) getActivity(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || n <= 0 {
 			bad = "before must be an event id"
+		} else {
+			p.Before = pgtype.Int8{Int64: n, Valid: true}
 		}
-		p.Before = pgtype.Int8{Int64: n, Valid: true}
 	}
 	if v := q.Get("task"); v != "" && p.TaskID.Scan(v) != nil {
 		bad = "task must be a task id"
@@ -131,8 +142,8 @@ func (s *Server) getActivity(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	more := len(rows) > activityPage
-	writeJSON(w, http.StatusOK, map[string]any{"events": orEmpty(rows[:min(len(rows), activityPage)]), "has_more": more})
+	more := len(rows) > lim
+	writeJSON(w, http.StatusOK, map[string]any{"events": orEmpty(rows[:min(len(rows), lim)]), "has_more": more})
 }
 
 var areaRe = regexp.MustCompile(`^[a-z_]{1,20}$`)
