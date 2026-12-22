@@ -1,6 +1,7 @@
 import { FolderPlusIcon } from "lucide-react";
 
-import { CreateProjectForm } from "@/components/factory/create-project-form";
+import { NewProjectDialog } from "@/components/factory/new-project-dialog";
+import { getInstallations } from "@/lib/auth";
 import {
   Empty,
   EmptyContent,
@@ -12,7 +13,8 @@ import {
 
 export const metadata = { title: "Projects | Oido Software Factory" };
 
-export default function Factory() {
+export default async function Factory() {
+  const installations = await getInstallations();
   return (
     <Empty className="flex-1 border">
       <EmptyHeader>
@@ -26,7 +28,7 @@ export default function Factory() {
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <CreateProjectForm />
+        <NewProjectDialog installations={installations} variant="default" />
       </EmptyContent>
     </Empty>
   );

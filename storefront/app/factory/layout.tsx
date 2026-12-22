@@ -1,11 +1,9 @@
-import { PlusIcon } from "lucide-react";
 import { cookies } from "next/headers";
-import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { AppHeader } from "@/components/app-header";
+import { NewProjectDialog } from "@/components/factory/new-project-dialog";
 import { ProjectNav } from "@/components/factory/project-nav";
-import { Button } from "@/components/ui/button";
 import {
   Sidebar,
   SidebarContent,
@@ -15,7 +13,7 @@ import {
   SidebarInset,
   SidebarProvider,
 } from "@/components/ui/sidebar";
-import { factory, getMe, getSettings } from "@/lib/auth";
+import { factory, getInstallations, getMe, getSettings } from "@/lib/auth";
 import type { Project } from "@/lib/types";
 import themes from "@/lib/themes.json";
 
@@ -23,11 +21,12 @@ import "./themes.css";
 
 // Dashboard shell: full-height main area, projects in a sidebar on the left.
 export default async function FactoryLayout({ children }: LayoutProps<"/factory">) {
-  const [me, { status, data: projects }, settings, jar] = await Promise.all([
+  const [me, { status, data: projects }, settings, jar, installations] = await Promise.all([
     getMe(),
     factory<Project[]>("/projects"),
     getSettings(),
     cookies(),
+    getInstallations(),
   ]);
   if (!me || status === 401) redirect("/");
   // Dashboard-only theme: themes.css keys off these attributes; "system"/unknown → default look.
@@ -49,10 +48,7 @@ export default async function FactoryLayout({ children }: LayoutProps<"/factory"
           </SidebarGroup>
         </SidebarContent>
         <SidebarFooter>
-          <Button variant="outline" render={<Link href="/factory" />} nativeButton={false}>
-            <PlusIcon data-icon="inline-start" />
-            New project
-          </Button>
+          <NewProjectDialog installations={installations} />
         </SidebarFooter>
       </Sidebar>
       <SidebarInset className="min-w-0">
