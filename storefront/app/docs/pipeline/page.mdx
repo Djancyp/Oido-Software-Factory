@@ -68,6 +68,8 @@ A developer's agent claims with `role=refine`. It reads the repo (it must not ch
 
 The task is marked actionable and moves to the first coding column. If the agent releases it instead, it goes to the first *Not started* column without an agent role, so it isn't handed straight back.
 
+**Several at once:** the MCP tool `refine_bulk` takes 1–20 of these objects, each with the ticket's `key`, and refines exactly those tickets of the project (each must be ready in a refine column, unclaimed and not archived). Each ticket is claimed, handed back with the same rules and reported on its own (`success`, `not_found`, `already_held`, `unavailable`, `invalid_input` or `complete_failed`); a failed ticket does not stop the rest. Invalid input claims nothing. See [MCP server](/docs/mcp).
+
 **Editing a refined task** (title or description) before a coder claims it clears the refinement and sends it back to the Refine column. That works for edits on GitHub too.
 
 ## Policy gate

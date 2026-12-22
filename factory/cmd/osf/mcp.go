@@ -82,6 +82,7 @@ var tools = []tool{
 		obj(map[string]any{"path": str}, "path")},
 	{"file_task", "File a follow-up ticket found while working (it goes through triage before anyone works it).",
 		obj(map[string]any{"title": str, "description": str}, "title")},
+	{"refine_bulk", refineBulkDoc, refineBulkSchema},
 }
 
 type mcpServer struct {
@@ -197,6 +198,15 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 			return "No ticket held. Use claim_next.", nil
 		}
 		return brief(*cur), nil
+	case "refine_bulk":
+		if cur, _ := s.holding(); cur != nil {
+			return "", fmt.Errorf("already holding %s: complete or release it first, then call refine_bulk", cur.Task.Key)
+		}
+		items, err := parseRefineBulk(raw)
+		if err != nil {
+			return "", err
+		}
+		return s.refineBulk(ctx, items), nil
 	case "complete", "release", "file_task", "report_progress", "get_attachment", "add_comment":
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)

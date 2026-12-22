@@ -235,3 +235,10 @@ UPDATE tasks SET priority = $2, updated_at = now() WHERE id = $1 AND priority = 
 
 -- name: TaskIDByNumber :one
 SELECT id FROM tasks WHERE project_id = $1 AND number = $2;
+
+-- A claim by key (bulk refinement): why a task of this project isn't in
+-- QueueFacts. No row = no such task here.
+-- name: TaskClaimState :one
+SELECT t.id, (t.archived_at IS NOT NULL)::bool AS archived,
+       EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id)::bool AS claimed
+FROM tasks t WHERE t.project_id = $1 AND t.number = $2;

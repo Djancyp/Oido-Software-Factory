@@ -911,6 +911,32 @@ func (q *Queries) SetTaskNotActionable(ctx context.Context, id pgtype.UUID) erro
 	return err
 }
 
+const taskClaimState = `-- name: TaskClaimState :one
+SELECT t.id, (t.archived_at IS NOT NULL)::bool AS archived,
+       EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id)::bool AS claimed
+FROM tasks t WHERE t.project_id = $1 AND t.number = $2
+`
+
+type TaskClaimStateParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	Number    int32       `json:"number"`
+}
+
+type TaskClaimStateRow struct {
+	ID       pgtype.UUID `json:"id"`
+	Archived bool        `json:"archived"`
+	Claimed  bool        `json:"claimed"`
+}
+
+// A claim by key (bulk refinement): why a task of this project isn't in
+// QueueFacts. No row = no such task here.
+func (q *Queries) TaskClaimState(ctx context.Context, arg TaskClaimStateParams) (TaskClaimStateRow, error) {
+	row := q.db.QueryRow(ctx, taskClaimState, arg.ProjectID, arg.Number)
+	var i TaskClaimStateRow
+	err := row.Scan(&i.ID, &i.Archived, &i.Claimed)
+	return i, err
+}
+
 const taskIDByNumber = `-- name: TaskIDByNumber :one
 SELECT id FROM tasks WHERE project_id = $1 AND number = $2
 `

@@ -38,6 +38,52 @@ Any MCP client that launches stdio servers works with the same command and argum
 | `add_comment` | `body` | Comments on the held ticket (Markdown) |
 | `release` | `reason`: `needs_info`, `blocked` or `failed`; `note` | Gives the ticket back unfinished |
 | `file_task` | `title`, `description` | Files a follow-up (goes through triage) |
+| `refine_bulk` | `tickets`: 1–20 refine items (below) | Refines several named tickets in one call, each reported on its own |
+
+## Bulk refinement (`refine_bulk`)
+
+`refine_bulk` refines up to **20** tickets of the logged-in project in one call, without changing code. Each item is the refine hand-back of `complete` plus the ticket's key:
+
+| Field | Required | Limit |
+|---|---|---|
+| `key` | yes | a ticket key such as `OSF-12` (case-insensitive), unique within the call |
+| `summary` | yes | the spec, 1–4000 characters |
+| `blast_radius` | yes | `low`, `medium` or `high` |
+| `acceptance` | no | at most 30, each 1–500 characters |
+| `touches` | no | at most 50 repo-relative paths of 1–300 characters, without `..` |
+| `blockers` | no | at most 20 task keys of this project |
+| `priority` | no | `urgent`, `high`, `normal` or `low` (fills a blank priority only) |
+| `split` | no | at most 10 `{title, description}`: title 1–500, description at most 100000 characters |
+
+No other fields are accepted (no code fields such as `branch` or `pr_url`).
+
+- **Input is checked first.** An empty or longer-than-20 list, a duplicate or malformed key, an unknown field or a value outside the limits fails the whole call with one `invalid_input` error naming each bad item, and **nothing is claimed**.
+- **Exact key, eligible tickets only.** Each ticket is claimed by its key (`POST /agent/claim?role=refine&key=OSF-12`), never the next one in rank order. Only a ticket of the token's project that is in a refine column, not archived, not claimed and not held back can be claimed.
+- **One at a time, not atomic.** Each claimed ticket is handed back through the same `complete` as a single refine (same approval, split and blocker rules). A failed ticket **does not stop the remaining ones**, and none is skipped silently.
+- If the hand-back fails after the claim, the ticket is released as `failed` with the error in the note, so it is not left held. A lost lease (410) is reported as is; there is nothing to release.
+- Refused while the server holds a ticket from `claim_next`: complete or release it first.
+
+The result is JSON text:
+
+```json
+{
+  "requested": 3, "processed": 3, "succeeded": 1, "failed": 2,
+  "results": [
+    {"key": "OSF-12", "status": "success", "summary": "OSF-12 refined and handed back"},
+    {"key": "OSF-13", "status": "already_held", "error": "OSF-13 is already claimed by an agent (HTTP 409)"},
+    {"key": "OSF-14", "status": "not_found", "error": "OSF-14 is not a ticket of this project (HTTP 404)"}
+  ]
+}
+```
+
+| Status | Meaning |
+|---|---|
+| `success` | Refined and handed back; no claim is left |
+| `not_found` | No such ticket in this project (including another project's keys) |
+| `already_held` | Another claim holds it |
+| `unavailable` | Not ready for refining (archived, not in a refine column, held back for open suggestions) or the claim itself failed |
+| `invalid_input` | The factory rejected the refinement (e.g. an unknown blocker key); the ticket was released as failed |
+| `complete_failed` | Claimed, but the hand-back failed (lost lease, server error); released as failed where possible |
 
 ## Behaviour
 

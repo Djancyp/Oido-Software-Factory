@@ -201,6 +201,8 @@ type issueRefJSON struct {
 // reading, not work in progress). ?repos=owner/a,owner/b (the claimer's
 // checkouts) skips GitHub-issue tasks of other repos; board tasks always
 // pass (?repos= empty: board tasks only). 204 when nothing is ready.
+// ?role=refine&key=OSF-9 claims exactly that ticket instead of the rank-1 one
+// (MCP refine_bulk), if it is ready for refining; else 404/409/422 (keyedEntry).
 func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	ctx, ag := r.Context(), agentOf(r.Context())
 	role := store.AgentRole(r.URL.Query().Get("role"))
@@ -210,6 +212,11 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	anyRole := role == "any"
 	if !anyRole && !role.Valid() {
 		badRequest(w, "role must be refine, code or any")
+		return
+	}
+	key := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("key")))
+	if r.URL.Query().Has("key") && role != store.AgentRoleRefine {
+		badRequest(w, "key: only refining claims (role=refine) can name a ticket")
 		return
 	}
 	var b struct {
@@ -225,6 +232,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	var out map[string]any
 	var noActive bool
 	var badRepos string
+	var keyErr *keyClaimErr
 	err := s.tx(ctx, func(q *store.Queries) error {
 		if _, err := q.LockProjectByID(ctx, ag.ProjectID); err != nil {
 			return err
@@ -253,11 +261,20 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ranked := queue.Rank(facts, busy, today())
-		i := slices.IndexFunc(ranked, func(e queue.Entry) bool {
-			// first ready one in rank order: its role's rank 1, unless the repo filter skipped better ones
-			return (anyRole || e.Role == role) && e.Rank > 0 &&
-				(only == nil || e.IssueRepo == "" || slices.ContainsFunc(only, func(n string) bool { return strings.EqualFold(n, e.IssueRepo) }))
-		})
+		var i int
+		if r.URL.Query().Has("key") { // exactly this ticket, if it is ready for refining
+			if i, err = keyedEntry(ctx, q, ag.ProjectID, key, ranked); errors.As(err, &keyErr) {
+				return errRollback
+			} else if err != nil {
+				return err
+			}
+		} else {
+			i = slices.IndexFunc(ranked, func(e queue.Entry) bool {
+				// first ready one in rank order: its role's rank 1, unless the repo filter skipped better ones
+				return (anyRole || e.Role == role) && e.Rank > 0 &&
+					(only == nil || e.IssueRepo == "" || slices.ContainsFunc(only, func(n string) bool { return strings.EqualFold(n, e.IssueRepo) }))
+			})
+		}
 		if i < 0 {
 			return nil
 		}
@@ -343,6 +360,8 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case badRepos != "":
 		badRequest(w, badRepos)
+	case keyErr != nil:
+		http.Error(w, keyErr.msg, keyErr.status)
 	case noActive:
 		http.Error(w, "the board has no active (in progress) column to move claimed tasks to", http.StatusConflict)
 	case err != nil:
@@ -352,6 +371,51 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// keyClaimErr: why ?key= can't claim that ticket. 404: no such task in this
+// project; 409: someone holds it; 422: it isn't ready for refining.
+type keyClaimErr struct {
+	status int
+	msg    string
+}
+
+func (e *keyClaimErr) Error() string { return e.msg }
+
+// keyedEntry finds key ("OSF-9") in ranked, if it is a ready refine task:
+// unclaimed, not archived, in a refine column and not held back by the gate.
+// Anything else is a *keyClaimErr; a task of another project is not found.
+func keyedEntry(ctx context.Context, q *store.Queries, pid pgtype.UUID, key string, ranked []queue.Entry) (int, error) {
+	p, err := q.ProjectKeyByID(ctx, pid)
+	if err != nil {
+		return -1, err
+	}
+	n, err := strconv.ParseInt(strings.TrimPrefix(key, p+"-"), 10, 32)
+	if !strings.HasPrefix(key, p+"-") || err != nil || n <= 0 {
+		return -1, &keyClaimErr{http.StatusNotFound, fmt.Sprintf("%q is not a ticket of this project", key)}
+	}
+	st, err := q.TaskClaimState(ctx, store.TaskClaimStateParams{ProjectID: pid, Number: int32(n)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return -1, &keyClaimErr{http.StatusNotFound, fmt.Sprintf("%s is not a ticket of this project", key)}
+	} else if err != nil {
+		return -1, err
+	}
+	switch {
+	case st.Claimed:
+		return -1, &keyClaimErr{http.StatusConflict, key + " is already claimed by an agent"}
+	case st.Archived:
+		return -1, &keyClaimErr{http.StatusUnprocessableEntity, key + " is archived"}
+	}
+	i := slices.IndexFunc(ranked, func(e queue.Entry) bool { return e.ID == st.ID })
+	switch {
+	case i < 0:
+		return -1, &keyClaimErr{http.StatusUnprocessableEntity, key + " is not in an agent column"}
+	case ranked[i].Role != store.AgentRoleRefine:
+		return -1, &keyClaimErr{http.StatusUnprocessableEntity, key + " is not in a refine column"}
+	case ranked[i].Rank == 0:
+		return -1, &keyClaimErr{http.StatusUnprocessableEntity, key + " is held back from refining: " + strings.Join(ranked[i].Reasons, ", ")}
+	}
+	return i, nil
 }
 
 // claimedAttachment: ?path=… downloads a file attached to a task this token
