@@ -768,22 +768,23 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 		} else if err != nil {
 			return err
 		}
-		after := ""
-		if b.AfterID.Valid {
-			after, err = q.TaskPosition(ctx, store.TaskPositionParams{ID: b.AfterID, ProjectID: pid, StatusID: b.StatusID})
-			if errors.Is(err, pgx.ErrNoRows) {
-				invalid = "after_id is not a task in that status"
-				return errRollback
-			} else if err != nil {
-				return err
+		// Neighbours are re-read if the column gets rebalanced: a repeated
+		// drop between the same two cards would otherwise grow the key
+		// until its page cursor passes decodeCursor's 512-byte cap.
+		pos, err := keyBetweenOrRebalance(ctx, q, b.StatusID, func() (string, string, error) {
+			after := ""
+			if b.AfterID.Valid {
+				after, err = q.TaskPosition(ctx, store.TaskPositionParams{ID: b.AfterID, ProjectID: pid, StatusID: b.StatusID})
+				if errors.Is(err, pgx.ErrNoRows) {
+					invalid = "after_id is not a task in that status"
+					return "", "", errRollback
+				} else if err != nil {
+					return "", "", err
+				}
 			}
-		}
-		next, err := q.NextTaskPosition(ctx, store.NextTaskPositionParams{StatusID: b.StatusID, After: after, MovingID: tid})
-		if err != nil {
-			return err
-		}
-		// ponytail: no rebalance yet; keys past board.RebalanceLen just keep growing.
-		pos, err := board.KeyBetween(after, next)
+			next, err := q.NextTaskPosition(ctx, store.NextTaskPositionParams{StatusID: b.StatusID, After: after, MovingID: tid})
+			return after, next, err
+		})
 		if err != nil {
 			return err
 		}

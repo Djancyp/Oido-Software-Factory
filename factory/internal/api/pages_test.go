@@ -58,6 +58,22 @@ func TestCursorMalformed(t *testing.T) {
 	}
 }
 
+// The move-rebalance check in TestBoardPages relies on 300 drops after the
+// same card growing an unbalanced key past board.RebalanceLen.
+func TestRepeatedMoveGrowsKey(t *testing.T) {
+	anchor, next := "a0000000001V", "a0000000002V"
+	for range 300 {
+		pos, err := board.KeyBetween(anchor, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next = pos
+	}
+	if len(next) <= board.RebalanceLen {
+		t.Fatalf("300 moves only grew the key to %d chars", len(next))
+	}
+}
+
 func TestPageLimit(t *testing.T) {
 	for q, want := range map[string]int{"": DefaultTaskPage, "limit=1": 1, "limit=50": 50, "limit=0": 0, "limit=51": 0, "limit=-1": 0, "limit=x": 0, "limit=2.5": 0} {
 		n, msg := pageLimit(httptest.NewRequest("GET", "/x?"+q, nil))
@@ -412,8 +428,36 @@ func TestBoardPages(t *testing.T) {
 	if len(keys(review)) != 12 {
 		t.Fatal("concurrent creates lost a task")
 	}
-	if ids, _ := pages(review, 5, false); len(ids) != 12 {
-		t.Fatalf("review pages: %d", len(ids))
+	reviewIDs, _ := pages(review, 5, false)
+	if len(reviewIDs) != 12 {
+		t.Fatalf("review pages: %d", len(reviewIDs))
+	}
+
+	// --- move rebalance: dropping cards between the same two neighbours
+	// again and again would grow the key past the cursor cap; the column is
+	// rewritten instead, so keys stay ≤ board.RebalanceLen and it still pages.
+	anchor, mover := reviewIDs[0], [2]string{reviewIDs[2], reviewIDs[3]}
+	for i := range 300 {
+		var m task
+		must(do(alice, "POST", P+"/tasks/"+mover[i%2]+"/move", `{"status_id":"`+review+`","after_id":"`+anchor+`"}`), 200, fmt.Sprint("move ", i), &m)
+		if len(m.Position) > board.RebalanceLen {
+			t.Fatalf("move %d: key of %d chars", i, len(m.Position))
+		}
+	}
+	stored := keys(review)
+	for id, pos := range stored {
+		if len(pos) > board.RebalanceLen {
+			t.Fatalf("stored key %q (%d chars) for %s", pos, len(pos), id)
+		}
+	}
+	if !backfilled.MatchString(stored[reviewIDs[4]]) {
+		t.Fatalf("no rebalance ran: untouched key %q", stored[reviewIDs[4]])
+	}
+	wantReview := append([]string{anchor, mover[1], mover[0], reviewIDs[1]}, reviewIDs[4:]...)
+	for _, limit := range []int{1, 5} {
+		if got, _ := pages(review, limit, false); !slices.Equal(got, wantReview) {
+			t.Fatalf("review after moves, limit %d: %v, want %v", limit, got, wantReview)
+		}
 	}
 
 	// --- past the old 5 000-task cap: /board boots with one page per status
