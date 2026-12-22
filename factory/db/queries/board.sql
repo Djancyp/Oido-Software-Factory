@@ -253,7 +253,7 @@ WHERE tt.project_id = p.id AND tt.task_id = $1 AND tt.tag_id = $2 AND p.id = $3 
 -- The caller holds the project lock and has checked the task; the composite
 -- FK to project_members rejects a non-member (23503 → 422). Idempotent.
 
--- name: AddAssignee :exec
+-- name: AddAssignee :execrows
 INSERT INTO task_assignees (project_id, task_id, user_id) VALUES ($1, $2, $3)
 ON CONFLICT (task_id, user_id) DO NOTHING;
 

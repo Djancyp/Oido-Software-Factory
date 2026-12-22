@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const addAssignee = `-- name: AddAssignee :exec
+const addAssignee = `-- name: AddAssignee :execrows
 
 INSERT INTO task_assignees (project_id, task_id, user_id) VALUES ($1, $2, $3)
 ON CONFLICT (task_id, user_id) DO NOTHING
@@ -26,9 +26,12 @@ type AddAssigneeParams struct {
 // ---------- assignees & watchers (board.md phase 3) ----------
 // The caller holds the project lock and has checked the task; the composite
 // FK to project_members rejects a non-member (23503 → 422). Idempotent.
-func (q *Queries) AddAssignee(ctx context.Context, arg AddAssigneeParams) error {
-	_, err := q.db.Exec(ctx, addAssignee, arg.ProjectID, arg.TaskID, arg.UserID)
-	return err
+func (q *Queries) AddAssignee(ctx context.Context, arg AddAssigneeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addAssignee, arg.ProjectID, arg.TaskID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const addWatcher = `-- name: AddWatcher :exec
