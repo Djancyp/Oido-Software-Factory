@@ -173,6 +173,40 @@ func TestNotifications(t *testing.T) {
 		t.Fatalf("store count: %d %v", storeCount, err)
 	}
 	_ = p2
+
+	// A removed member sees none of that project's notifications: the
+	// composite FK to project_members cascades the rows away, so the queries
+	// need no membership check of their own.
+	if _, err := pool.Exec(ctx, "INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)", p.ID, bob); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := q.CreateNotification(ctx, store.CreateNotificationParams{
+		RecipientID: bid,
+		ProjectID:   pid,
+		Kind:        "project.member",
+		Payload:     json.RawMessage(`{"name":"Notification Project"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(do(bob, "GET", "/notifications", ""), 200, "bob list as member", &bobListed)
+	if len(bobListed) != 2 {
+		t.Fatalf("bob notifications as member: got %d, want 2", len(bobListed))
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", p.ID, bob); err != nil {
+		t.Fatal(err)
+	}
+	must(do(bob, "GET", "/notifications", ""), 200, "bob list after removal", &bobListed)
+	if len(bobListed) != 1 || bobListed[0].ID != foreign.ID {
+		t.Fatalf("bob notifications after removal: %+v", bobListed)
+	}
+	bobCount, err := q.CountUnreadNotifications(ctx, store.CountUnreadNotificationsParams{RecipientID: bid})
+	if err != nil || bobCount != 1 {
+		t.Fatalf("bob unread count after removal: %d %v", bobCount, err)
+	}
+	if _, err := q.MarkNotificationRead(ctx, store.MarkNotificationReadParams{ID: removed.ID, RecipientID: bid}); err == nil {
+		t.Fatal("removed member marked a cascaded notification read")
+	}
 }
 
 func strconvInt64(n int64) string {
