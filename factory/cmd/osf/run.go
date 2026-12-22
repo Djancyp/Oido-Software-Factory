@@ -425,12 +425,30 @@ func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map
 			return nil, "", err
 		}
 	}
-	// The factory caps summary at 4000 runes; the PR body keeps the full text.
-	if s, _ := res["summary"].(string); len([]rune(strings.TrimSpace(s))) > 4000 {
-		res["summary"] = string([]rune(strings.TrimSpace(s))[:3999]) + "…"
+	// The factory caps summary at 4000 runes and checks at 20 of 1-200; the
+	// PR body keeps the full text. A long check must not lose a pushed PR.
+	if s, _ := res["summary"].(string); s != "" {
+		res["summary"] = clip(strings.TrimSpace(s), 4000)
+	}
+	if cs, ok := res["checks"].([]any); ok {
+		var out []any
+		for _, c := range cs {
+			if s, _ := c.(string); strings.TrimSpace(s) != "" && len(out) < 20 {
+				out = append(out, clip(strings.TrimSpace(s), 200))
+			}
+		}
+		res["checks"] = out
 	}
 	res["usage"] = used
 	return res, "hand-back rejected: ", c.complete(hctx, cl.Task.ID, res)
+}
+
+// clip cuts s to at most n runes, marking a cut with "…".
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n-1]) + "…"
+	}
+	return s
 }
 
 // retryNote tells the next attempt what went wrong. The error is quoted: it
@@ -729,11 +747,15 @@ func runClaude(ctx context.Context, dir, role, model, prompt string, logw io.Wri
 		return nil, runUsage{}, err
 	}
 	final, failed, u := readClaude(out, logw)
-	if err := cmd.Wait(); err != nil {
+	err = cmd.Wait()
+	if failed && final != "" { // its own reason (usage limit, auth) beats "exit status 1"
+		return nil, u, fmt.Errorf("claude: %s", final)
+	}
+	if err != nil {
 		return nil, u, fmt.Errorf("claude: %w", err)
 	}
 	if failed {
-		return nil, u, fmt.Errorf("claude: %s", final)
+		return nil, u, errors.New("claude: failed without a reason")
 	}
 	res, err := resultJSON(final)
 	return res, u, err

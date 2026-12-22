@@ -639,3 +639,13 @@ not json
 		t.Fatalf("String: %q", s)
 	}
 }
+
+// A finished PR must not be lost to the factory's caps on summary and checks.
+func TestClip(t *testing.T) {
+	if got := clip("abc", 3); got != "abc" {
+		t.Fatalf("clip short: %q", got)
+	}
+	if got := clip(strings.Repeat("é", 250), 200); len([]rune(got)) != 200 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("clip long: %d runes", len([]rune(got)))
+	}
+}
