@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { describe, duration, merge, quiet, quote, sumUsage, usageLine, usageTotal, type Usage } from "./model.ts";
+import { activityQuery, describe, duration, merge, quiet, quote, sumUsage, usageLine, usageTotal, type Usage } from "./model.ts";
 
 test("describe", () => {
   assert.equal(describe({ action: "task.move", task_key: "OE-1", detail: { from: "To do", to: "Ready" } }), "moved OE-1 from To do to Ready");
@@ -45,4 +45,13 @@ test("usage: $ only when a price is known, never $0", () => {
   assert.equal(usageLine(none), "attempt 1 · claude · not metered · 5 s");
   assert.equal(usageTotal(sumUsage([cost, sub, none])), "$0.42 · 446K tokens · 1 not metered");
   assert.equal(usageTotal(sumUsage([sub])), "223K tokens");
+});
+
+test("activityQuery: known filters and cursor only", () => {
+  const u = "0d3b6f5e-1c2a-4b7e-9a10-5f6e7d8c9b0a";
+  assert.equal(activityQuery({}), "");
+  assert.equal(activityQuery({ area: "pr", actor: "agent", user: u, order: "asc" }), `area=pr&actor=agent&user=${u}&order=asc`);
+  assert.equal(activityQuery({ area: "nope", actor: "robot", user: "x", order: "desc" }), "");
+  assert.equal(activityQuery({ order: "asc" }, { after: 7 }), "order=asc&after=7");
+  assert.equal(activityQuery({ area: "task" }, { before: 9 }), "area=task&before=9");
 });

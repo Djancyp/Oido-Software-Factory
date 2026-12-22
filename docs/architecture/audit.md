@@ -225,7 +225,8 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    `GET /projects/{id}/activity` (members): newest first, 100 a page, `{events, has_more}`;
    `?before=N` pages back, `?after=N` catches up (has_more there = more than a page arrived: reload from
    the top); filters `task`, `actor`, `user` (a person and their agents), `area` (`task`, `agent`,
-   `pr`, …). Planner: per-partition `(project_id, id)` index scans merged under the LIMIT.
+   `pr`, …); `order=asc` lists oldest first (`ListActivityAsc`; page forward with `after`, `before`
+   is a 400). Planner: per-partition `(project_id, id)` index scans merged under the LIMIT.
    Tests: `TestActivityFeed`, `TestBoardEvents` (activity event).
 5. Dashboard: Now, Queue, Feed. Then Flow metrics. ✅ (Now, Queue, Feed)
    As built: project Overview page (`app/factory/projects/[id]/page.js`). **Agents working now** from the
@@ -235,7 +236,10 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    (`components/factory/activity/live-activity.tsx`): server-rendered first page, then live — the
    project stream's `activity` → `?after=<newest id>` (reconnect does the same; `has_more` reloads the
    top), `change` → `router.refresh()` for the other cards; area filter, "Show older" (`?before`).
-   Wording in `activity/model.js` (tested); agent text shown as plain text. Times are formatted in the
+   A dedicated **Activity** page (`/factory/projects/{id}/activity`, in the project nav) exposes the
+   area, who (`actor`), person (`user`) and sort (`order`) filters as URL search params, so a filtered
+   view is shareable and server-rendered; oldest first isn't live and pages forward. The Overview
+   card links to it with its area. Wording in `activity/model.js` (tested); agent text shown as plain text. Times are formatted in the
    browser (the server's zone isn't the reader's). Verified live in the browser: an agent's claim and
    note appeared on an open page without a reload.
    **Flow** ✅ — `GET /projects/{id}/flow?days=7|30` (members), computed on request from the window

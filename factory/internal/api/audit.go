@@ -55,6 +55,8 @@ const activityPage = 100
 // the page older than N (scrolling back); both unset → the newest page.
 // has_more: older rows remain (before-paging), or — with after — more than a
 // page arrived, so the client should drop its list and start from the top.
+// order=asc lists oldest first from `after` (page forward with the last id;
+// has_more = more rows after the page) and refuses `before`.
 // Filters: task (uuid), actor (user|agent|github|triage|system), user
 // (uuid: that person and their agents), area (task, agent, pr, …).
 func (s *Server) getActivity(w http.ResponseWriter, r *http.Request) {
@@ -101,10 +103,31 @@ func (s *Server) getActivity(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Area = pgtype.Text{String: v, Valid: true}
 	}
+	asc := false
+	switch q.Get("order") {
+	case "", "desc":
+	case "asc":
+		asc = true
+		if q.Get("before") != "" {
+			bad = "before can't be combined with order=asc"
+		}
+	default:
+		bad = "order must be asc or desc"
+	}
 	if badRequest(w, bad) {
 		return
 	}
-	rows, err := s.Q.ListActivity(ctx, p)
+	var rows []store.ListActivityRow
+	var err error
+	if asc {
+		var a []store.ListActivityAscRow
+		a, err = s.Q.ListActivityAsc(ctx, store.ListActivityAscParams(p))
+		for _, e := range a {
+			rows = append(rows, store.ListActivityRow(e))
+		}
+	} else {
+		rows, err = s.Q.ListActivity(ctx, p)
+	}
 	if s.boardErr(w, r, err, "") {
 		return
 	}

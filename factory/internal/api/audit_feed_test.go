@@ -74,7 +74,7 @@ func TestActivityFeed(t *testing.T) {
 	if code := do(bob, "GET", P+"/activity", "", nil); code != 404 {
 		t.Fatalf("non-member: %d", code)
 	}
-	for _, q := range []string{"after=x", "before=0", "actor=robot", "area=TASK", "task=1"} {
+	for _, q := range []string{"after=x", "before=0", "actor=robot", "area=TASK", "task=1", "order=up", "order=asc&before=9"} {
 		if code := do(alice, "GET", P+"/activity?"+q, "", nil); code != 400 {
 			t.Fatalf("%s: %d", q, code)
 		}
@@ -89,6 +89,16 @@ func TestActivityFeed(t *testing.T) {
 	do(alice, "GET", fmt.Sprintf("%s/activity?before=%d", P, last), "", &second)
 	if len(second.Events) != 6 || second.HasMore || second.Events[5].Action != "project.create" || second.Events[0].ID >= last {
 		t.Fatalf("second page: %+v", second)
+	}
+	// oldest first: from the start, then forward from the last id
+	var up, upNext page
+	do(alice, "GET", P+"/activity?order=asc", "", &up)
+	if len(up.Events) != activityPage || !up.HasMore || up.Events[0].Action != "project.create" || up.Events[0].ID >= up.Events[1].ID {
+		t.Fatalf("asc first page: %d events, more %v, %+v", len(up.Events), up.HasMore, up.Events[0])
+	}
+	do(alice, "GET", fmt.Sprintf("%s/activity?order=asc&after=%d", P, up.Events[len(up.Events)-1].ID), "", &upNext)
+	if len(upNext.Events) != 6 || upNext.HasMore || upNext.Events[0].ID <= up.Events[len(up.Events)-1].ID || upNext.Events[5].ID != first.Events[0].ID {
+		t.Fatalf("asc second page: %+v", upNext)
 	}
 	// catch-up: only what's newer than the newest seen
 	top := first.Events[0].ID

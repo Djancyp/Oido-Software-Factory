@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { quiet, type ActivityPage, type Flow as FlowData } from "@/components/factory/activity/model";
 import { Flow } from "@/components/factory/activity/flow";
-import { LiveActivity } from "@/components/factory/activity/live-activity";
+import { OverviewActivity } from "@/components/factory/activity/live-activity";
 import {
   HOLD_REASONS,
   PRIORITY,
@@ -224,7 +224,7 @@ export default async function ProjectPage({ params }: PageProps<"/factory/projec
 
       {flow.status === 200 && <Flow projectId={project.id} initial={flow.data!} />}
 
-      {activity.status === 200 && <LiveActivity projectId={project.id} projectKey={project.key} initial={activity.data!} />}
+      {activity.status === 200 && <OverviewActivity projectId={project.id} initial={activity.data!} />}
 
       <section aria-label="Summary" className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Stat label="Open tasks" value={open.length} />

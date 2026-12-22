@@ -37,6 +37,20 @@ WHERE project_id = sqlc.arg(project_id)
 ORDER BY id DESC
 LIMIT sqlc.arg(lim);
 
+-- Same filters, oldest first (?order=asc): sqlc can't take the direction as a
+-- parameter, and a CASE in ORDER BY would lose the (project_id, id) index scan.
+-- name: ListActivityAsc :many
+SELECT id, task_id, task_key, actor_kind, actor_name, action, detail, created_at FROM audit_events
+WHERE project_id = sqlc.arg(project_id)
+  AND id > sqlc.arg(after)::bigint
+  AND (sqlc.narg(before)::bigint IS NULL OR id < sqlc.narg(before))
+  AND (sqlc.narg(task_id)::uuid IS NULL OR task_id = sqlc.narg(task_id))
+  AND (sqlc.narg(actor_kind)::audit_actor IS NULL OR actor_kind = sqlc.narg(actor_kind))
+  AND (sqlc.narg(actor_user)::uuid IS NULL OR actor_user = sqlc.narg(actor_user))
+  AND (sqlc.narg(area)::text IS NULL OR action LIKE sqlc.narg(area) || '.%')
+ORDER BY id ASC
+LIMIT sqlc.arg(lim);
+
 -- ---------- flow metrics (audit.md step 5), all bounded to the window ----------
 -- Time-bounded on created_at, so only the window's monthly partitions are read.
 
