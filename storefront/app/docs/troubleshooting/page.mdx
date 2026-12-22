@@ -58,6 +58,10 @@ export const metadata = { title: "Troubleshooting" };
 | `401` on every call | Token revoked, wrong project, or holder no longer a member | Mint a new token |
 | `nothing ready for code` | No coding column, or everything held | See [Why is nothing being handed out?](/docs/agent-queue#why-is-nothing-being-handed-out) |
 | `the board has no active (in progress) column` | No *Active* column | Add one |
+| `osf run` logs `resource limits off` | No user systemd bus (e.g. over SSH), no `systemd-run`, or not Linux. Agents run uncapped | Enable lingering (`loginctl enable-linger $USER`) or ignore it |
+| A test passes by hand but fails under `osf run` | Agents get an allowlisted environment, so a variable the test needs (`DATABASE_URL`…) is missing | Pass it with `--env DATABASE_URL` |
+| A ticket was released as `failed` | The agent failed, timed out or the hand-back failed, after the retries | Read `.osf/logs/{KEY}.log`. The worktree `.osf/wt/{KEY}` is kept |
+| `paused: claiming nothing until osf resume` | `.osf/paused` exists | Run `osf resume` in the checkout the daemon runs in |
 | `no claimed task here` | Running in another directory | `cd` to where you ran `osf next` |
 | `couldn't check out …` | Dirty working tree | Commit or stash, then `git switch` to the branch, or `osf release` |
 | `410` / "lost OSF-42" | Lease expired or a person moved the task | Stop; claim again |
