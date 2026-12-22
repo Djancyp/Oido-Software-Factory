@@ -358,7 +358,7 @@ func TestNotificationsEdgeCases(t *testing.T) {
 		must(do(stranger, "GET", "/notifications?project="+p.ID, ""), 404, "list (project alias)")
 		must(do(stranger, "GET", "/notifications?project_id="+p.ID+"&task_id="+task.ID, ""), 404, "list task scope")
 		must(do(stranger, "GET", "/notifications/unread-count?project_id="+p.ID, ""), 404, "count")
-		must(do(stranger, "POST", "/notifications/read-all", `{"project_id":"`+p.ID+`"}`), 404, "read-all body")
+		must(do(stranger, "POST", "/notifications/read-all", `{"project_id":"`+p.ID+`"}`), 400, "read-all body refused")
 		must(do(stranger, "POST", "/notifications/read-all?project_id="+p.ID, ""), 404, "read-all query")
 		must(do(stranger, "POST", "/notifications/"+strconvInt64(mine[0].ID)+"/read?project_id="+p.ID, ""), 404, "mark one scoped")
 		// An unknown project is indistinguishable from a foreign one.
@@ -458,7 +458,6 @@ func TestNotificationsEdgeCases(t *testing.T) {
 		}
 		id := strconvInt64(memberNote.ID)
 		must(do(owner, "POST", "/notifications/"+id+"/read", ""), 404, "owner marks member's")
-		must(do(owner, "PUT", "/notifications/"+id+"/read", ""), 404, "owner marks member's (PUT)")
 		must(do(owner, "POST", "/notifications/"+id+"/read?project_id="+p.ID, ""), 404, "owner marks member's scoped")
 		must(do(stranger, "POST", "/notifications/"+id+"/read", ""), 404, "stranger marks member's")
 		must(do(owner, "POST", "/notifications/999999999999/read", ""), 404, "unknown id")
@@ -467,7 +466,7 @@ func TestNotificationsEdgeCases(t *testing.T) {
 			t.Fatalf("member unread changed: %d → %d", before, got)
 		}
 		// Owner's mark-all in the shared project leaves the member's rows alone.
-		must(do(owner, "POST", "/notifications/read-all", `{"project_id":"`+p.ID+`"}`), 204, "owner read-all")
+		must(do(owner, "POST", "/notifications/read-all?project_id="+p.ID, ""), 204, "owner read-all")
 		if got := unread(member, "?project_id="+p.ID); got != before {
 			t.Fatalf("owner read-all changed member unread: %d → %d", before, got)
 		}

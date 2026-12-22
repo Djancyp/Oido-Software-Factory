@@ -729,7 +729,7 @@ func TestClaimByKey(t *testing.T) {
 		return rec.Code, rec.Body.String()
 	}
 	user := func(r *http.Request) { r.Header.Set("X-User-Id", alice); r.Header.Set("Sec-Fetch-Site", "same-origin") }
-	var proj, other, refineCol, codeCol, tok, tok2, otherTok struct{ ID, Token string }
+	var proj, other, refineCol, codeCol, plainCol, tok, tok2, otherTok struct{ ID, Token string }
 	call(owner, user, "POST", "/projects", `{"name":"Keyed"}`, &proj)
 	call(owner, user, "POST", "/projects", `{"name":"Elsewhere"}`, &other)
 	defer pool.Exec(ctx, "DELETE FROM projects WHERE id = ANY($1)", []string{proj.ID, other.ID})
@@ -738,6 +738,7 @@ func TestClaimByKey(t *testing.T) {
 	call(owner, user, "PATCH", P+"/statuses/"+refineCol.ID, `{"agent_role":"refine"}`)
 	call(owner, user, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`, &codeCol)
 	call(owner, user, "PATCH", P+"/statuses/"+codeCol.ID, `{"agent_role":"code"}`)
+	call(owner, user, "POST", P+"/statuses", `{"name":"Backlog","category":"todo"}`, &plainCol)
 	call(owner, user, "POST", P+"/agent-tokens", `{"name":"a"}`, &tok)
 	call(owner, user, "POST", P+"/agent-tokens", `{"name":"b"}`, &tok2)
 	call(owner, user, "POST", "/projects/"+other.ID+"/agent-tokens", `{"name":"o"}`, &otherTok)
@@ -750,11 +751,7 @@ func TestClaimByKey(t *testing.T) {
 			ID     string
 			Number int
 		}
-		body := `{"title":"` + title + `"`
-		if status != "" {
-			body += `,"status_id":"` + status + `"`
-		}
-		call(owner, user, "POST", P+"/tasks", body+"}", &x)
+		call(owner, user, "POST", P+"/tasks", `{"title":"`+title+`","status_id":"`+status+`"}`, &x)
 		return x.ID, fmt.Sprintf("%s-%d", key, x.Number)
 	}
 	firstID, _ := mk("first", refineCol.ID)
@@ -762,7 +759,7 @@ func TestClaimByKey(t *testing.T) {
 	_, archived := mk("archived", refineCol.ID)
 	pool.Exec(ctx, "UPDATE tasks SET archived_at = now() WHERE project_id = $1 AND title = 'archived'", proj.ID)
 	_, coding := mk("coding", codeCol.ID)
-	_, plain := mk("plain", "")
+	_, plain := mk("plain", plainCol.ID)
 
 	as := func(token string) func(*http.Request) {
 		return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
