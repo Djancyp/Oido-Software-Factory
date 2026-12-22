@@ -13,7 +13,7 @@ const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 // RebalanceLen: past this, rewrite the column's keys. New tasks prepend, so
 // the API rebalances a column (rewrite_task_positions, migration 000033) when
-// a new top key would pass it.
+// a new top key, or a moved task's key, would pass it.
 const RebalanceLen = 50
 
 var ErrBadKeys = errors.New("board: invalid position keys")
