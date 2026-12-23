@@ -275,6 +275,66 @@ func TestAgentFlow(t *testing.T) {
 	}
 	must(ag(tok.Token, "POST", "/agent/claim", ""), 204, "released task not handed out again")
 
+	// --- release blocked: names its blockers → edges, stays actionable, freed when they're done
+	rel := func(i int, body string) *httptest.ResponseRecorder {
+		return ag(tok.Token, "POST", "/agent/claims/"+ids[i]+"/release", body)
+	}
+	must(rel(4, `{"reason":"blocked","note":"needs t1"}`), 400, "blocked without blockers")
+	must(rel(4, `{"reason":"failed","blockers":["AGE-2"]}`), 400, "blockers with failed")
+	must(rel(4, `{"reason":"needs_info","blockers":["AGE-2"]}`), 400, "blockers with needs_info")
+	must(rel(4, `{"reason":"blocked","blockers":["AGE-99"]}`), 400, "unknown blocker")
+	must(rel(4, `{"reason":"blocked","blockers":["5"]}`), 400, "own key as blocker")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[4]+"/heartbeat", ""), 200, "claim kept after rejected releases")
+	must(rel(4, `{"reason":"blocked","note":"needs t1","blockers":["AGE-2"]}`), 204, "release blocked")
+	var src string
+	pool.QueryRow(ctx, "SELECT source FROM task_dependencies WHERE task_id = $1 AND blocker_id = $2", ids[4], ids[1]).Scan(&src)
+	must(do(alice, "GET", P+"/tasks/5", ""), 200, "blocked task", &cur)
+	if src != "agent" || cur.StatusID != ready.ID || cur.Actionable == nil || !*cur.Actionable {
+		t.Fatalf("after release blocked: edge source %q, task %+v", src, cur)
+	}
+	var held struct {
+		Tasks []struct {
+			ID      string
+			Reasons []string
+		}
+	}
+	must(do(alice, "GET", P+"/ready", ""), 200, "ready with blocked", &held)
+	if !slices.ContainsFunc(held.Tasks, func(e struct {
+		ID      string
+		Reasons []string
+	}) bool {
+		return e.ID == ids[4] && slices.Contains(e.Reasons, "blocked")
+	}) {
+		t.Fatalf("blocked task not held as blocked: %+v", held.Tasks)
+	}
+	must(ag(tok.Token, "POST", "/agent/claim", ""), 204, "blocked task not handed out")
+	if _, err := pool.Exec(ctx, `UPDATE tasks SET status_id = (SELECT id FROM board_statuses WHERE project_id = $2 AND category = 'done' LIMIT 1)
+		WHERE id = $1`, ids[1], proj.ID); err != nil {
+		t.Fatal(err)
+	}
+	var back struct{ Task struct{ ID string } }
+	must(ag(tok.Token, "POST", "/agent/claim", ""), 200, "blocker done → task handed out", &back)
+	if back.Task.ID != ids[4] {
+		t.Fatalf("claimed %s, want the unblocked task %s", back.Task.ID, ids[4])
+	}
+	// only blocker already done → nothing would hold it: not actionable
+	must(rel(5, `{"reason":"blocked","blockers":["AGE-2"]}`), 204, "release blocked on a done task")
+	must(do(alice, "GET", P+"/tasks/6", ""), 200, "blocked on done", &cur)
+	if cur.Actionable == nil || *cur.Actionable {
+		t.Fatalf("blocked on a done task stays actionable: %+v", cur)
+	}
+	// cycle: t8 already waits on t7, so t7 ← t8 is dropped and counted
+	must(do(alice, "PUT", P+"/tasks/"+ids[7]+"/blockers/"+ids[6], ""), 204, "t8 blocked by t7")
+	must(rel(6, `{"reason":"blocked","blockers":["AGE-8"]}`), 204, "release blocked with a cycle")
+	var edges int
+	var detail string
+	pool.QueryRow(ctx, "SELECT count(*) FROM task_dependencies WHERE task_id = $1", ids[6]).Scan(&edges)
+	pool.QueryRow(ctx, "SELECT detail->>'skipped_blockers' || ' ' || (detail->'blockers')::text FROM audit_events WHERE task_id = $1 AND action = 'agent.release'", ids[6]).Scan(&detail)
+	must(do(alice, "GET", P+"/tasks/7", ""), 200, "cycle release", &cur)
+	if edges != 0 || detail != `1 ["AGE-8"]` || cur.Actionable == nil || *cur.Actionable {
+		t.Fatalf("cycle release: %d edges, audit %q, task %+v", edges, detail, cur)
+	}
+
 	// --- a person moves a claimed task → claim dropped
 	must(do(alice, "POST", P+"/tasks/"+ids[2]+"/move", `{"status_id":"`+ready.ID+`"}`), 200, "person moves claimed task")
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[2]+"/heartbeat", ""), 410, "heartbeat after move")

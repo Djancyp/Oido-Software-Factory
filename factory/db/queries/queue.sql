@@ -252,3 +252,10 @@ SELECT id FROM tasks WHERE project_id = $1 AND number = $2;
 SELECT t.id, (t.archived_at IS NOT NULL)::bool AS archived,
        EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = t.id)::bool AS claimed
 FROM tasks t WHERE t.project_id = $1 AND t.number = $2;
+
+-- Blockers of a task not in a done column yet (the gate's open_blockers).
+-- name: CountOpenBlockers :one
+SELECT count(*)::int FROM task_dependencies d
+JOIN tasks b ON b.id = d.blocker_id
+JOIN board_statuses bs ON bs.id = b.status_id
+WHERE d.task_id = $1 AND bs.category <> 'done';

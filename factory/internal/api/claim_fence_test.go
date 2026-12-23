@@ -94,7 +94,7 @@ func TestClaimFencing(t *testing.T) {
 		{"POST", "/heartbeat", ""},
 		{"POST", "/comments", `{"body":"hi"}`},
 		{"GET", "/attachments/content?path=a.txt", ""},
-		{"POST", "/release", `{"reason":"blocked","note":"x"}`},
+		{"POST", "/release", `{"reason":"failed","note":"x"}`},
 		{"POST", "/complete", `{"summary":"done"}`},
 	} {
 		sep := "?"

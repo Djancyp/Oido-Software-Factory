@@ -139,6 +139,21 @@ func (q *Queries) ClaimTask(ctx context.Context, id pgtype.UUID) (ClaimTaskRow, 
 	return i, err
 }
 
+const countOpenBlockers = `-- name: CountOpenBlockers :one
+SELECT count(*)::int FROM task_dependencies d
+JOIN tasks b ON b.id = d.blocker_id
+JOIN board_statuses bs ON bs.id = b.status_id
+WHERE d.task_id = $1 AND bs.category <> 'done'
+`
+
+// Blockers of a task not in a done column yet (the gate's open_blockers).
+func (q *Queries) CountOpenBlockers(ctx context.Context, taskID pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countOpenBlockers, taskID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createAgentToken = `-- name: CreateAgentToken :one
 
 INSERT INTO agent_tokens (project_id, user_id, name, hash)
