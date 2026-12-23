@@ -2,6 +2,7 @@ import { ExternalLinkIcon, LockIcon, XIcon } from "lucide-react";
 
 import { removeRepo } from "@/app/factory/actions";
 import { AddRepoForm } from "@/components/factory/add-repo-form";
+import { BaseBranch } from "@/components/factory/base-branch";
 import { IssueSync } from "@/components/factory/issue-sync";
 import { RepoLanguages, RepoMeta } from "@/components/factory/repo-stats";
 import { Button } from "@/components/ui/button";
@@ -23,10 +24,12 @@ export function ProjectRepos({
   project,
   repos,
   installations,
+  isOwner,
 }: {
   project: Pick<Project, "id">;
   repos: ProjectRepo[];
   installations: Installation[] | null;
+  isOwner: boolean;
 }) {
   const added = new Set(repos.map((r) => r.repo_id));
   const groups = (installations ?? [])
@@ -72,6 +75,7 @@ export function ProjectRepos({
               <ItemFooter className="flex-col items-stretch gap-3">
                 <RepoLanguages languages={r.languages} />
                 <IssueSync projectId={project.id} repo={r} />
+                {isOwner && <BaseBranch projectId={project.id} repo={r} />}
               </ItemFooter>
             </Item>
           ))}

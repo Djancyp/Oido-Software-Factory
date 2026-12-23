@@ -89,6 +89,20 @@ export async function setIssuesSync(projectId: string, repoId: string | number, 
   return { error: typeof data === "string" && data ? data : "Couldn't change issue sync." };
 }
 
+// Branch agent PRs in this repo target; empty → null → the repo's default branch.
+export async function setBaseBranch(projectId: string, repoId: string | number, branch: string): Promise<FormError> {
+  const value = String(branch ?? "").trim();
+  const { status, data } = await factory<string>(`/projects/${seg(projectId)}/repos/${seg(repoId)}`, {
+    method: "PATCH",
+    body: { base_branch: value === "" ? null : value },
+  });
+  signedOut(status);
+  refresh();
+  if (status === 200 || status === 204) return { error: null };
+  if (status === 404) return { error: "Only the project owner can change this repository." };
+  return { error: typeof data === "string" && data ? data.trim() : "Couldn't save the PR base branch." };
+}
+
 export async function resyncRepo(projectId: string, repoId: string | number): Promise<FormError> {
   const { status } = await factory(`/projects/${seg(projectId)}/repos/${seg(repoId)}/resync`, { method: "POST" });
   signedOut(status);

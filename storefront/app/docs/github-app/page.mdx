@@ -66,6 +66,7 @@ When you add a permission or event (e.g. Checks for the quality stage), every in
 - **Repo work** (issue sync, PR links) uses 1-hour installation tokens minted from the private key. Only the gateway holds the key; the factory asks the gateway for a token scoped to one repo over an internal port.
 - Issue edits from the board appear as `<app-slug>[bot]` on GitHub.
 - Agents don't use the App at all: they push with the developer's own credentials.
+- PRs target the repo's **PR base branch** (set per repo in **Settings → Repositories**), or the repo's default branch when none is set. Automerge only merges PRs whose base is that branch.
 
 ## Key hygiene
 

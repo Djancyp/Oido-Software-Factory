@@ -40,6 +40,8 @@ Click a card to open the **task panel** (deep-linkable as `?task=OSF-42`). Every
 
 The panel also shows the task's GitHub issue, pull requests and checks, triage results, refinement, and agent activity.
 
+Agent PRs for a task target each repo's **PR base branch**, set per repo by the project owner in **Settings → Repositories** (empty means the repo's default branch). Automerge only merges PRs into that base branch.
+
 **Archive** hides a task from the board but keeps it (**Show archived** in the filter bar brings it back into view). **Delete** removes it permanently. A task linked to a GitHub issue can't be deleted, because the next issue event would bring it back: archive it, or close the issue.
 
 ## Drag and drop
