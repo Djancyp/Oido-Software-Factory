@@ -83,7 +83,7 @@ func TestAgentFlow(t *testing.T) {
 	}
 	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
 	inProgress, review := b.Statuses[3].ID, b.Statuses[4].ID
-	ready := b.Statuses[2] // seeded Ready for agents, agent_role code
+	ready := b.Statuses[2]          // seeded Ready for agents, agent_role code
 	var backlog struct{ ID string } // status.create and status.update for the audit checks below
 	must(do(alice, "POST", P+"/statuses", `{"name":"Backlog","category":"todo"}`), 201, "backlog col", &backlog)
 	must(do(alice, "PATCH", P+"/statuses/"+backlog.ID, `{"name":"Later"}`), 200, "rename backlog")
@@ -765,20 +765,32 @@ func TestClaimRepos(t *testing.T) {
 		}
 		ids[x.ID] = link.name
 	}
+	var bases map[string]string // the last claim's repo_bases
 	claimed := func(q string, want int) string {
 		t.Helper()
-		var c struct{ Task struct{ ID string } }
+		var c struct {
+			Task      struct{ ID string }
+			RepoBases map[string]string `json:"repo_bases"`
+		}
 		if code := call(agentAPI, ag, "POST", "/agent/claim"+q, "", &c); code != want {
 			t.Fatalf("claim%s: %d, want %d", q, code, want)
 		}
+		bases = c.RepoBases
 		return ids[c.Task.ID]
 	}
 	claimed("?repos=a/x,c/z", 400)
 	if got := claimed("?repos=", 200); got != "board" {
 		t.Fatalf("board-only claim: %q", got)
 	}
+	if bases == nil || len(bases) != 0 {
+		t.Fatalf("repo_bases with none configured: %v, want {}", bases)
+	}
+	exec("UPDATE project_repos SET base_branch = 'release/1' WHERE project_id = $1 AND github_repo_id = $2", proj.ID, ax)
 	if got := claimed("?repos=A/X", 200); got != "of-a" {
 		t.Fatalf("a/x claim: %q, want of-a (b/y's rank-1 issue skipped)", got)
+	}
+	if len(bases) != 1 || bases["a/x"] != "release/1" {
+		t.Fatalf("repo_bases: %v, want only a/x → release/1", bases)
 	}
 	claimed("?repos=a/x", 204)
 	if got := claimed("", 200); got != "of-b" {

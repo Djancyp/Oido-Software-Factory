@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -215,7 +217,7 @@ func TestChangedFiles(t *testing.T) {
 	if err := checkout(ctx, "osf-1-x"); err != nil {
 		t.Fatal(err)
 	}
-	base := mergeBase(ctx, "")
+	base := mergeBase(ctx, "", defaultBranch(ctx, ""))
 	os.MkdirAll("src", 0o755)
 	os.WriteFile("src/b.js", []byte("2"), 0o644)
 	os.WriteFile("a.js", []byte("3"), 0o644)
@@ -385,7 +387,7 @@ func TestRebaseOnDefault(t *testing.T) {
 	commit(other, "c.txt", "main")
 	run(other, "push", "-q", "origin", "main")
 
-	base, lease, ok := rebaseOnDefault(ctx, wt, "osf-1-x")
+	base, lease, ok := rebaseOnDefault(ctx, wt, "osf-1-x", "origin/HEAD")
 	if !ok || base != run(wt, "rev-parse", "origin/main") || lease != "osf-1-x:" {
 		t.Fatalf("rebase: ok=%v base=%s lease=%q", ok, base, lease)
 	}
@@ -398,7 +400,7 @@ func TestRebaseOnDefault(t *testing.T) {
 	commit(other, "d.txt", "main")
 	run(other, "push", "-q", "origin", "main")
 	commit(wt, "e.txt", "rework")
-	_, lease, ok = rebaseOnDefault(ctx, wt, "osf-1-x")
+	_, lease, ok = rebaseOnDefault(ctx, wt, "osf-1-x", "origin/HEAD")
 	if !ok || lease != "osf-1-x:"+run(wt, "rev-parse", "origin/osf-1-x") {
 		t.Fatalf("rework: ok=%v lease=%q", ok, lease)
 	}
@@ -408,7 +410,7 @@ func TestRebaseOnDefault(t *testing.T) {
 	commit(other, "f.txt", "human")
 	run(other, "push", "-q", "origin", "osf-1-x")
 	run(wt, "fetch", "-q", "origin") // the daemon's fetch between claims
-	_, lease, _ = rebaseOnDefault(ctx, wt, "osf-1-x")
+	_, lease, _ = rebaseOnDefault(ctx, wt, "osf-1-x", "origin/HEAD")
 	if _, err := gitIn(ctx, wt, "push", "-q", "--force-with-lease="+lease, "origin", "osf-1-x"); err == nil {
 		t.Fatal("lease let a push overwrite someone else's commit")
 	}
@@ -420,11 +422,85 @@ func TestRebaseOnDefault(t *testing.T) {
 	run(other, "push", "-q", "origin", "main")
 	commit(wt, "a.txt", "branch side")
 	head := run(wt, "rev-parse", "HEAD")
-	if _, _, ok := rebaseOnDefault(ctx, wt, "osf-1-x"); ok {
+	if _, _, ok := rebaseOnDefault(ctx, wt, "osf-1-x", "origin/HEAD"); ok {
 		t.Fatal("conflicting rebase reported ok")
 	}
 	if run(wt, "rev-parse", "HEAD") != head || run(wt, "status", "--porcelain") != "" {
 		t.Fatal("conflict left the branch changed or dirty")
+	}
+}
+
+// prBase: a configured base (any case of owner/name) is fetched and
+// targeted; one missing on origin, or none, falls back to the default branch.
+func TestPRBase(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	origin, wt := root+"/Owner/Repo.git", root+"/wt"
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := gitIn(ctx, dir, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return out
+	}
+	os.MkdirAll(root+"/Owner", 0o755)
+	run(root, "init", "-q", "--bare", "-b", "main", origin)
+	run(root, "clone", "-q", origin, wt)
+	run(wt, "config", "user.email", "t@t")
+	run(wt, "config", "user.name", "t")
+	run(wt, "commit", "-q", "--allow-empty", "-m", "init")
+	run(wt, "push", "-q", "origin", "main")
+	run(wt, "remote", "set-head", "origin", "main")
+	// release/1 appears on origin after the clone: prBase must fetch it
+	run(origin, "branch", "release/1", "main")
+
+	var logs strings.Builder
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	var cl claim
+	if got := prBase(ctx, wt, cl); got != "origin/HEAD" {
+		t.Fatalf("unset: %q, want origin/HEAD", got)
+	}
+	cl.RepoBases = map[string]string{"other/repo": "dev"}
+	if got := prBase(ctx, wt, cl); got != "origin/HEAD" {
+		t.Fatalf("another repo's base: %q, want origin/HEAD", got)
+	}
+	cl.RepoBases = map[string]string{"OWNER/repo": "release/1"}
+	if got := prBase(ctx, wt, cl); got != "origin/release/1" {
+		t.Fatalf("configured: %q, want origin/release/1", got)
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("unexpected warnings: %s", logs.String())
+	}
+	cl.RepoBases = map[string]string{"owner/repo": "gone"}
+	if got := prBase(ctx, wt, cl); got != "origin/HEAD" {
+		t.Fatalf("missing on origin: %q, want origin/HEAD", got)
+	}
+	if !strings.Contains(logs.String(), `base branch "gone" is not on origin`) {
+		t.Fatalf("missing base not warned: %q", logs.String())
+	}
+	if b := branchName("origin/release/1"); b != "release/1" {
+		t.Fatalf("branchName: %q", b)
+	}
+	if b := branchName("origin/HEAD") + branchName(""); b != "" {
+		t.Fatalf("branchName of the default: %q", b)
+	}
+}
+
+// gh pr create targets the resolved base; none leaves gh's default.
+func TestPRCreateArgs(t *testing.T) {
+	var cl claim
+	cl.Branch, cl.Task.Key, cl.Task.Title = "osf-1-x", "OSF-1", "Fix"
+	got := strings.Join(prCreateArgs(cl, "release/1"), " ")
+	if want := "pr create --head osf-1-x --base release/1 --title OSF-1 Fix --body Closes OSF-1 (Oido Software Factory)."; got != want {
+		t.Fatalf("args: %q\nwant %q", got, want)
+	}
+	if args := prCreateArgs(cl, ""); slices.Contains(args, "--base") {
+		t.Fatalf("no base: %q", args)
 	}
 }
 

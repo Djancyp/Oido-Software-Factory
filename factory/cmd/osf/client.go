@@ -189,15 +189,16 @@ type claim struct {
 		URL     string `json:"url"`
 		PRURL   string `json:"pr_url"`
 	} `json:"feedback"`
-	Repos         []string  `json:"repos"`
-	Attachments   []string  `json:"attachments"` // project file paths attached to the task
-	Comments      []comment `json:"comments"`    // the discussion, oldest first
-	LeaseUntil    string    `json:"lease_until"`
-	HeartbeatSecs int       `json:"heartbeat_secs"`
-	Branch        string    `json:"branch"`
-	Note          string    `json:"note"`
-	Base          string    `json:"base,omitempty"` // osf: commit the branch started from, for `done`'s touched list
-	PRBody        string    `json:"-"`              // osf run: the agent's summary, as the PR description
+	Repos         []string          `json:"repos"`
+	RepoBases     map[string]string `json:"repo_bases,omitempty"` // owner/name → PR base branch; unlisted: the default branch
+	Attachments   []string          `json:"attachments"`          // project file paths attached to the task
+	Comments      []comment         `json:"comments"`             // the discussion, oldest first
+	LeaseUntil    string            `json:"lease_until"`
+	HeartbeatSecs int               `json:"heartbeat_secs"`
+	Branch        string            `json:"branch"`
+	Note          string            `json:"note"`
+	Base          string            `json:"base,omitempty"` // osf: commit the branch started from, for `done`'s touched list
+	PRBody        string            `json:"-"`              // osf run: the agent's summary, as the PR description
 }
 
 type comment struct {

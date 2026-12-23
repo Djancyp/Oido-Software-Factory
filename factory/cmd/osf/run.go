@@ -495,18 +495,19 @@ func codeHandBack(ctx context.Context, wt, base string, cl claim, res map[string
 	if len(commitsSince(ctx, wt, base)) == 0 {
 		return nil, errors.New("the agent changed nothing")
 	}
-	b, lease, ok := rebaseOnDefault(ctx, wt, cl.Branch)
+	target := prBase(ctx, wt, cl)
+	b, lease, ok := rebaseOnDefault(ctx, wt, cl.Branch, target)
 	if ok {
 		base = b
 	} else {
-		log.Printf("%s: rebase onto the default branch conflicts; pushing as is", cl.Task.Key)
+		log.Printf("%s: rebase onto %s conflicts; pushing as is", cl.Task.Key, target)
 	}
 	if err := fence(ctx); err != nil {
 		return nil, err
 	}
 	commits := commitsSince(ctx, wt, base)
 	cl.PRBody = summary + "\n\nCloses " + cl.Task.Key + " (Oido Software Factory, osf run)."
-	url, err := pushAndOpenPR(ctx, wt, cl, lease)
+	url, err := pushAndOpenPR(ctx, wt, cl, lease, branchName(target))
 	if err != nil {
 		return nil, err
 	}
@@ -523,13 +524,13 @@ func codeHandBack(ctx context.Context, wt, base string, cl claim, res map[string
 	return body, nil
 }
 
-// rebaseOnDefault replays the branch onto the freshly fetched default
-// branch, so the PR starts from today's main, not the one the claim saw.
-// base: the new merge base. lease: what --force-with-lease must find on the
+// rebaseOnDefault replays the branch onto target (the PR base ref, see
+// prBase), freshly fetched, so the PR starts from today's base, not the one
+// the claim saw. base: the new merge base. lease: what --force-with-lease must find on the
 // remote: the last remote commit this branch contains (none: the remote must
 // not have the branch), so a push someone made during the run is refused,
 // not overwritten. ok=false on a conflict (rebase aborted, branch as it was).
-func rebaseOnDefault(ctx context.Context, wt, branch string) (base, lease string, ok bool) {
+func rebaseOnDefault(ctx context.Context, wt, branch, target string) (base, lease string, ok bool) {
 	lease = branch + ":"
 	if sha, err := gitIn(ctx, wt, "merge-base", "HEAD", "refs/remotes/origin/"+branch); err == nil {
 		lease = branch + ":" + sha
@@ -537,13 +538,13 @@ func rebaseOnDefault(ctx context.Context, wt, branch string) (base, lease string
 	if _, err := gitIn(ctx, wt, "fetch", "--quiet", "--no-write-fetch-head", "origin"); err != nil {
 		log.Printf("fetch before rebase: %v", err) // rebase onto what's here
 	}
-	if def := defaultBranch(ctx, wt); def != "" {
-		if _, err := gitIn(ctx, wt, "rebase", "--quiet", def); err != nil {
+	if target != "" {
+		if _, err := gitIn(ctx, wt, "rebase", "--quiet", target); err != nil {
 			gitIn(ctx, wt, "rebase", "--abort")
 			return "", lease, false
 		}
 	}
-	return mergeBase(ctx, wt), lease, true
+	return mergeBase(ctx, wt, target), lease, true
 }
 
 // release gives the ticket back with what its agent runs used, and tells
@@ -612,14 +613,16 @@ func cleanWorktrees(ctx context.Context, c *client, roots []string) {
 
 // worktree: {root}/.osf/wt/{key} ("" = the working directory), on the claim's branch for code (reused if a
 // failed run left it, so the work carries on; from origin when the PR came
-// back with feedback), detached at the default branch for refine.
+// back with feedback), detached at the PR base (prBase) for refine. A new
+// branch starts from the PR base too.
 // base: where the work started, for the commit and touched lists.
 func worktree(ctx context.Context, root string, cl claim) (string, string, error) {
 	wt, err := filepath.Abs(filepath.Join(root, ".osf/wt", cl.Task.Key))
 	if err != nil || !filepath.IsLocal(cl.Task.Key) {
 		return "", "", fmt.Errorf("bad ticket key %q", cl.Task.Key)
 	}
-	def := defaultBranch(ctx, root)
+	target := prBase(ctx, root, cl)
+	def := target
 	if def == "" {
 		def = "HEAD"
 	}
@@ -652,7 +655,7 @@ func worktree(ctx context.Context, root string, cl claim) (string, string, error
 			}
 		}
 	}
-	return wt, mergeBase(ctx, wt), nil
+	return wt, mergeBase(ctx, wt, target), nil
 }
 
 func refExists(ctx context.Context, dir, ref string) bool {

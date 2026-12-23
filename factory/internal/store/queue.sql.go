@@ -712,6 +712,38 @@ func (q *Queries) ProjectProtectedPaths(ctx context.Context, id pgtype.UUID) ([]
 	return protected_paths, err
 }
 
+const projectRepoBases = `-- name: ProjectRepoBases :many
+SELECT ir.full_name, pr.base_branch FROM project_repos pr
+JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+WHERE pr.project_id = $1 AND pr.base_branch IS NOT NULL ORDER BY ir.full_name
+`
+
+type ProjectRepoBasesRow struct {
+	FullName   string      `json:"full_name"`
+	BaseBranch pgtype.Text `json:"base_branch"`
+}
+
+// The project's repos with a configured PR base branch (claim's repo_bases).
+func (q *Queries) ProjectRepoBases(ctx context.Context, projectID pgtype.UUID) ([]ProjectRepoBasesRow, error) {
+	rows, err := q.db.Query(ctx, projectRepoBases, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProjectRepoBasesRow
+	for rows.Next() {
+		var i ProjectRepoBasesRow
+		if err := rows.Scan(&i.FullName, &i.BaseBranch); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const projectRepoNames = `-- name: ProjectRepoNames :many
 SELECT ir.full_name FROM project_repos pr
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id

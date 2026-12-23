@@ -189,6 +189,12 @@ SELECT ir.full_name FROM project_repos pr
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
 WHERE pr.project_id = $1 ORDER BY ir.full_name;
 
+-- The project's repos with a configured PR base branch (claim's repo_bases).
+-- name: ProjectRepoBases :many
+SELECT ir.full_name, pr.base_branch FROM project_repos pr
+JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+WHERE pr.project_id = $1 AND pr.base_branch IS NOT NULL ORDER BY ir.full_name;
+
 -- name: SetTaskNotActionable :exec
 UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1;
 

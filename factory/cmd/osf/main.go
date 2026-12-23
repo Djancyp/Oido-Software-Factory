@@ -134,7 +134,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 				saveTask(cl) // still held: release or heartbeat it from here
 				return fmt.Errorf("claimed %s but couldn't check out %s: %w", cl.Task.Key, cl.Branch, err)
 			}
-			cl.Base = mergeBase(ctx, "")
+			cl.Base = mergeBase(ctx, "", prBase(ctx, "", cl))
 		}
 		if err := saveTask(cl); err != nil {
 			return err
@@ -194,7 +194,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 					body["checks"] = []string(checks)
 				}
 				if *prURL == "" && !*noPush {
-					if *prURL, err = pushAndOpenPR(ctx, "", cl, ""); err != nil {
+					if *prURL, err = pushAndOpenPR(ctx, "", cl, "", branchName(prBase(ctx, "", cl))); err != nil {
 						return err
 					}
 				}
@@ -410,15 +410,49 @@ func checkout(ctx context.Context, branch string) error {
 }
 
 // mergeBase: where the work starts, so `done` can list what it changed. A
-// reused branch (feedback round) diffs from where it forked off the default
-// branch, not from its own tip. "" if git can't tell.
-func mergeBase(ctx context.Context, dir string) string {
-	if ref := defaultBranch(ctx, dir); ref != "" {
+// reused branch (feedback round) diffs from where it forked off ref (the PR
+// base, see prBase), not from its own tip. "" if git can't tell.
+func mergeBase(ctx context.Context, dir, ref string) string {
+	if ref != "" {
 		if b, err := gitIn(ctx, dir, "merge-base", "HEAD", ref); err == nil {
 			return b
 		}
 	}
 	b, _ := gitIn(ctx, dir, "rev-parse", "HEAD")
+	return b
+}
+
+// prBase: the ref the claim's PR targets in dir's repo: origin/<branch> when
+// the claim's repo_bases configures one for dir's origin (owner/name, any
+// case), fetched first; else, or when that branch isn't on origin (warning
+// logged), the default branch. "" if there is neither.
+func prBase(ctx context.Context, dir string, cl claim) string {
+	repo := originRepo(ctx, dir)
+	for name, branch := range cl.RepoBases {
+		if repo == "" || !strings.EqualFold(name, repo) || branch == "" {
+			continue
+		}
+		if strings.HasPrefix(branch, "-") { // never an option to git
+			log.Printf("%s: base branch %q is not a branch name, using the default branch", repo, branch)
+			break
+		}
+		gitIn(ctx, dir, "fetch", "--quiet", "--no-write-fetch-head", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+		if refExists(ctx, dir, "refs/remotes/origin/"+branch) {
+			return "origin/" + branch
+		}
+		log.Printf("%s: base branch %q is not on origin, using the default branch", repo, branch)
+		break
+	}
+	return defaultBranch(ctx, dir)
+}
+
+// branchName: a remote-tracking ref's branch ("origin/x" → "x"); "" for
+// origin/HEAD or none, where gh picks the repo's default branch itself.
+func branchName(ref string) string {
+	b := strings.TrimPrefix(ref, "origin/")
+	if b == "HEAD" || b == ref {
+		return ""
+	}
 	return b
 }
 
@@ -466,8 +500,9 @@ func changedFiles(ctx context.Context, dir, base string) []string {
 // pushAndOpenPR pushes the branch and opens a PR titled with the key (which
 // links it to the task), or returns the existing PR's URL. lease ""
 // pushes plainly; else "branch:sha" for --force-with-lease, after osf run
-// rebased its own branch onto main.
-func pushAndOpenPR(ctx context.Context, dir string, cl claim, lease string) (string, error) {
+// rebased its own branch onto main. base: the branch the PR targets ("" =
+// the repo's default branch).
+func pushAndOpenPR(ctx context.Context, dir string, cl claim, lease, base string) (string, error) {
 	push := []string{"push", "-u", "origin", cl.Branch}
 	if lease != "" {
 		push = []string{"push", "--force-with-lease=" + lease, "-u", "origin", cl.Branch}
@@ -484,12 +519,7 @@ func pushAndOpenPR(ctx context.Context, dir string, cl claim, lease string) (str
 	if out, err := view.Output(); err == nil {
 		return strings.TrimSpace(string(out)), nil
 	}
-	body := cl.PRBody
-	if body == "" {
-		body = "Closes " + cl.Task.Key + " (Oido Software Factory)."
-	}
-	cmd := exec.CommandContext(ctx, "gh", "pr", "create", "--head", cl.Branch,
-		"--title", cl.Task.Key+" "+cl.Task.Title, "--body", body)
+	cmd := exec.CommandContext(ctx, "gh", prCreateArgs(cl, base)...)
 	cmd.Dir = dir
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -498,6 +528,20 @@ func pushAndOpenPR(ctx context.Context, dir string, cl claim, lease string) (str
 		return "", fmt.Errorf("gh pr create: %w\n%s", err, stderr.String())
 	}
 	return prURL(string(out)), nil
+}
+
+// prCreateArgs: gh's arguments to open the claim's PR against base ("" =
+// gh's default, the repo's default branch).
+func prCreateArgs(cl claim, base string) []string {
+	body := cl.PRBody
+	if body == "" {
+		body = "Closes " + cl.Task.Key + " (Oido Software Factory)."
+	}
+	args := []string{"pr", "create", "--head", cl.Branch}
+	if base != "" {
+		args = append(args, "--base", base)
+	}
+	return append(args, "--title", cl.Task.Key+" "+cl.Task.Title, "--body", body)
 }
 
 // prURL picks the PR link out of gh's output (it may print notices around
