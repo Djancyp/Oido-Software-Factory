@@ -351,7 +351,7 @@ export function reduce(view: View, a: Action): View {
 }
 
 // ---- multi-select (bulk actions). A selection is task ids in the order picked,
-// which is the order a bulk move appends them in.
+// which is the order a bulk move puts them on top of the target column in.
 
 // Drops ids no longer on screen (filtered out, archived, deleted). Returns the
 // same array when nothing was dropped.

@@ -219,7 +219,7 @@ func (s *Syncer) feedback(ctx context.Context, repoID int64, prNumber int, check
 			} else if err != nil {
 				return err
 			}
-			pos, err := endOf(ctx, q, to)
+			pos, err := topOf(ctx, q, to)
 			if err != nil {
 				return err
 			}

@@ -493,7 +493,7 @@ export function Board({
     tags,
     members: memberById,
     statuses: view.statuses,
-    onMove: (sid: string) => moveToEnd(t.id, sid),
+    onMove: (sid: string) => move(t.id, sid, null), // columns read newest first: on top (OSF-101)
     onOpen: () => {
       if (!t.id.startsWith("tmp-")) openTaskKey(t);
     },
@@ -724,7 +724,7 @@ export function Board({
         prs={openId ? board.prs?.[openId] : undefined}
         allTasks={merged.tasks}
         taskHref={taskHref}
-        onMove={(sid: string) => openId && moveToEnd(openId, sid)}
+        onMove={(sid: string) => openId && move(openId, sid, null)}
         onClose={closeTask}
       />
       <StatusDialog

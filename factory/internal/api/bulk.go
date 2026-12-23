@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 
@@ -66,7 +65,6 @@ func (s *Server) bulkTasks(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		detail := map[string]any{}
-		last := "" // move: end of the target column so far
 		switch b.Action {
 		case "move":
 			to, err := q.GetStatus(ctx, store.GetStatusParams{ID: b.StatusID, ProjectID: pid})
@@ -74,9 +72,6 @@ func (s *Server) bulkTasks(w http.ResponseWriter, r *http.Request) {
 				invalid = "status_id is not a status of this project"
 				return errRollback
 			} else if err != nil {
-				return err
-			}
-			if last, err = q.LastTaskPosition(ctx, b.StatusID); err != nil {
 				return err
 			}
 			detail["status_id"], detail["to"] = b.StatusID, to.Name
@@ -102,13 +97,7 @@ func (s *Server) bulkTasks(w http.ResponseWriter, r *http.Request) {
 			keys = append(keys, fmt.Sprintf("%s-%d", p.Key, t.Number))
 
 			switch b.Action {
-			case "move":
-				if last, err = board.KeyBetween(last, ""); err != nil {
-					return err
-				}
-				if _, err = q.MoveTask(ctx, store.MoveTaskParams{Position: last, ID: id, ProjectID: pid, StatusID: b.StatusID}); err != nil {
-					return err
-				}
+			case "move": // after the loop
 			case "delete": // archived only; linked tasks leave a tombstone, as single delete (ADR-I07)
 				if !t.ArchivedAt.Valid {
 					invalid = "only archived tasks can be deleted"
@@ -137,6 +126,17 @@ func (s *Server) bulkTasks(w http.ResponseWriter, r *http.Request) {
 					ID: id, ProjectID: pid, Title: t.Title, Description: t.Description, Priority: t.Priority,
 					StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin, ArchivedAt: t.ArchivedAt, Actionable: t.Actionable,
 				}); err != nil {
+					return err
+				}
+			}
+		}
+		if b.Action == "move" {
+			// Columns read newest first (OSF-101): the moved tasks go on top of
+			// the target column, in selection order. Prepending last to first
+			// keeps keys short (one char per ~61 tasks; TopTaskPosition
+			// rebalances past board.RebalanceLen).
+			for i := len(ids) - 1; i >= 0; i-- {
+				if err = q.MoveTaskToTop(ctx, pid, ids[i], b.StatusID); err != nil {
 					return err
 				}
 			}

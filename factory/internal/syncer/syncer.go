@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
-	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/ghsync"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
@@ -189,7 +188,7 @@ func (s *Syncer) importIssue(ctx context.Context, q *store.Queries, rs store.Syn
 	if err != nil {
 		return err
 	}
-	pos, err := endOf(ctx, q, sid)
+	pos, err := topOf(ctx, q, sid)
 	if err != nil {
 		return err
 	}
@@ -285,7 +284,7 @@ func applyLocal(ctx context.Context, q *store.Queries, projectID, taskID pgtype.
 	} else if err != nil {
 		return false, err
 	}
-	pos, err := endOf(ctx, q, sid)
+	pos, err := topOf(ctx, q, sid)
 	if err != nil {
 		return false, err
 	}
@@ -688,12 +687,9 @@ func tagColors(ctx context.Context, q *store.Queries, taskID pgtype.UUID) (map[s
 	return m, err
 }
 
-func endOf(ctx context.Context, q *store.Queries, statusID pgtype.UUID) (string, error) {
-	last, err := q.LastTaskPosition(ctx, statusID)
-	if err != nil {
-		return "", err
-	}
-	return board.KeyBetween(last, "")
+// topOf: columns read newest first (OSF-101), so synced tasks go on top.
+func topOf(ctx context.Context, q *store.Queries, statusID pgtype.UUID) (string, error) {
+	return q.TopTaskPosition(ctx, statusID)
 }
 
 func clip(s string, n int) string {
@@ -784,7 +780,7 @@ func (s *Syncer) ApplyPullRequest(ctx context.Context, repoID int64, pr github.P
 				} else if err != nil {
 					return err
 				}
-				pos, err := endOf(ctx, q, done)
+				pos, err := topOf(ctx, q, done)
 				if err != nil {
 					return err
 				}

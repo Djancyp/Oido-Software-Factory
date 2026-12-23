@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
-	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
 )
 
@@ -317,7 +316,7 @@ func allUndone(as []Action) bool {
 func apply(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID, a Action) error {
 	switch a.Kind {
 	case KindStatus:
-		return moveToEnd(ctx, q, projectID, taskID, a.TargetID)
+		return moveToTop(ctx, q, projectID, taskID, a.TargetID)
 	case KindTag:
 		tag, err := uuid(a.TargetID)
 		if err != nil {
@@ -365,7 +364,7 @@ func revert(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID
 		if t.StatusID.String() != a.TargetID {
 			return nil // moved by a person since
 		}
-		err := moveToEnd(ctx, q, projectID, taskID, a.From)
+		err := moveToTop(ctx, q, projectID, taskID, a.From)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // original column deleted
 		}
@@ -399,21 +398,14 @@ func boolText(b pgtype.Bool) string {
 	return strconv.FormatBool(b.Bool)
 }
 
-func moveToEnd(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID, statusID string) error {
+// moveToTop: columns read newest first (OSF-101), so a triaged move lands on
+// top of the target column.
+func moveToTop(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID, statusID string) error {
 	sid, err := uuid(statusID)
 	if err != nil {
 		return err
 	}
-	last, err := q.LastTaskPosition(ctx, sid)
-	if err != nil {
-		return err
-	}
-	pos, err := board.KeyBetween(last, "")
-	if err != nil {
-		return err
-	}
-	_, err = q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: taskID, ProjectID: projectID, StatusID: sid})
-	return err
+	return q.MoveTaskToTop(ctx, projectID, taskID, sid)
 }
 
 // ---- helpers

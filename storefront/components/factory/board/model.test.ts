@@ -76,6 +76,23 @@ test("create puts the new task at the top of its column, like the server does", 
   assert.deepEqual(v.columns.done.map((t) => t.id), ["t3"]);
 });
 
+test("Done column reads newest first, like the server's keys (OSF-101)", () => {
+  // rewrite_task_positions(sid, true) keys: created_at DESC, id DESC → ascending position
+  const done = [
+    { id: "old", status_id: "done", position: "a0000000003V", created_at: "2026-01-01T00:00:00Z", completed_at: "x" },
+    { id: "new", status_id: "done", position: "a0000000001V", created_at: "2026-03-01T00:00:00Z", completed_at: "x" },
+    { id: "mid", status_id: "done", position: "a0000000002V", created_at: "2026-02-01T00:00:00Z", completed_at: "x" },
+  ];
+  const b = { ...board, tasks: [...board.tasks, ...done].filter((t) => t.id !== "t3") } as unknown as Board;
+  const v = toView(b);
+  assert.deepEqual(v.columns.done.map((t) => t.id), ["new", "mid", "old"]);
+  // same order on every load, whatever order the payload lists them in
+  assert.deepEqual(toView({ ...b, tasks: [...b.tasks].reverse() }).columns.done.map((t) => t.id), ["new", "mid", "old"]);
+  // moving a task into Done (menu, sheet) lands it on top, as the server does
+  const moved = reduce(v, { type: "move", taskId: "t1", statusId: "done", afterId: null });
+  assert.deepEqual(moved.columns.done.map((t) => t.id), ["t1", "new", "mid", "old"]);
+});
+
 test("statuses: add, move, rename, delete only when empty", () => {
   let v = reduce(toView(board), { type: "addStatus", status: { id: "rev", name: "Review" } as Status });
   v = reduce(v, { type: "moveStatus", statusId: "rev", afterId: null });

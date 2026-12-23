@@ -624,10 +624,10 @@ func TestBoardBulk(t *testing.T) {
 		t.Fatalf("failed requests wrote: %d events, %+v", events(), after)
 	}
 
-	// move: end of the column, in selection order
+	// move: top of the column (newest first, OSF-101), in selection order
 	bulk(204, "move", `,"status_id":"`+done+`"`, t2, t1)
 	s := state()
-	if s[t1].StatusID != done || s[t2].StatusID != done || !(s[t3].Position < s[t2].Position && s[t2].Position < s[t1].Position) {
+	if s[t1].StatusID != done || s[t2].StatusID != done || !(s[t2].Position < s[t1].Position && s[t1].Position < s[t3].Position) {
 		t.Fatalf("move: %+v", s)
 	}
 	bulk(204, "priority", `,"priority":"high"`, t1, t2)
