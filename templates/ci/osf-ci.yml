@@ -59,3 +59,11 @@ jobs:
       # Tests that skip without a database or queue also skip here. Add `services:` and the env vars
       # they read (e.g. DATABASE_URL) to run them.
       - run: go test ./...
+
+  # Shared static checks (Semgrep, gitleaks) on PRs; new findings only. Keep the job id `static`: the
+  # check runs become `static / semgrep` and `static / gitleaks`, which the factory files as static.
+  # Pinned to a commit SHA like the actions above. To bump it, take a newer commit on the factory's
+  # main that touches .github/workflows/osf-static.yml:
+  #   git log -1 --format=%H origin/main -- .github/workflows/osf-static.yml
+  static:
+    uses: Djancyp/Oido-Software-Factory/.github/workflows/osf-static.yml@b15de761db6a1a4ba6e79641e8be4a13e39b69a4

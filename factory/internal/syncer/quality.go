@@ -36,7 +36,7 @@ var failing = map[string]bool{"failure": true, "timed_out": true, "action_requir
 var categoryWords = map[string]string{}
 
 func init() {
-	for _, w := range strings.Fields("lint lints linter eslint golangci vet fmt gofmt prettier format typecheck tsc types mypy pyright clippy staticcheck codeql semgrep sast gosec") {
+	for _, w := range strings.Fields("lint lints linter eslint golangci vet fmt gofmt prettier format typecheck tsc types mypy pyright clippy staticcheck codeql semgrep sast gosec gitleaks sonar sonarcloud sonarqube") {
 		categoryWords[w] = "static"
 	}
 	for _, w := range strings.Fields("test tests jest vitest pytest coverage codecov e2e playwright cypress integration dast zap") {
