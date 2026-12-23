@@ -155,9 +155,9 @@ func TestBoardPages(t *testing.T) {
 	var b, bb boardResp
 	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
 	must(do(bob, "GET", "/projects/"+bobProj.ID+"/board", ""), 200, "bob board", &bb)
-	todo, doing, review, done := b.Statuses[0].ID, b.Statuses[1].ID, b.Statuses[2].ID, b.Statuses[3].ID
+	todo, doing, review, done := b.Statuses[0].ID, b.Statuses[3].ID, b.Statuses[4].ID, b.Statuses[5].ID
 	bobStatus := bb.Statuses[0].ID
-	if len(b.TaskCounts) != 4 || len(b.TaskPages) != 4 || b.TaskPages[todo].HasMore || b.TaskPages[todo].NextCursor != nil {
+	if len(b.TaskCounts) != 6 || len(b.TaskPages) != 6 || b.TaskPages[todo].HasMore || b.TaskPages[todo].NextCursor != nil {
 		t.Fatalf("empty board page state: %+v %+v", b.TaskCounts, b.TaskPages)
 	}
 
