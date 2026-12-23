@@ -382,6 +382,40 @@ func TestSync(t *testing.T) {
 		t.Fatal("deleted issue left its task")
 	}
 
+	// 8b. task deleted on the board (tombstone, as api deleteTask) → never re-imported;
+	// issue deleted on GitHub clears the tombstone
+	links := func(num int) (c int) {
+		one(&c, "SELECT count(*) FROM task_github WHERE github_repo_id = $1 AND issue_number = $2", repoID, num)
+		return
+	}
+	is = gh.set(4, func(is *github.Issue) { is.Title = "Ignore me" })
+	if err := s.ApplyIssue(ctx, repoID, is, "opened"); err != nil || links(4) != 1 {
+		t.Fatalf("import #4: %v", err)
+	}
+	_, t4 := task(4)
+	if n, err := q.IgnoreTaskIssue(ctx, store.IgnoreTaskIssueParams{TaskID: mustUUID(t4), ProjectID: p.ID}); err != nil || n != 1 {
+		t.Fatalf("tombstone: %d %v", n, err)
+	}
+	exec("DELETE FROM tasks WHERE id = $1", t4)
+	for _, action := range []string{"opened", "edited", "reopened"} {
+		if err := s.ApplyIssue(ctx, repoID, gh.set(4, func(*github.Issue) {}), action); err != nil || links(4) != 0 {
+			t.Fatalf("%s after board delete: err=%v links=%d", action, err, links(4))
+		}
+	}
+	rs, err := q.SyncedRepo(ctx, repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reconcile(ctx, rs); err != nil || links(4) != 0 {
+		t.Fatalf("reconcile after board delete: err=%v links=%d", err, links(4))
+	}
+	if err := s.ApplyIssue(ctx, repoID, *gh.issues[4], "deleted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyIssue(ctx, repoID, gh.set(4, func(*github.Issue) {}), "opened"); err != nil || links(4) != 1 {
+		t.Fatalf("opened after tombstone cleared: err=%v links=%d", err, links(4))
+	}
+
 	// 9. through RabbitMQ: a published issues.opened lands on the board
 	url := os.Getenv("AMQP_URL")
 	if url == "" {

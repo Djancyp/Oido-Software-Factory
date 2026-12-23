@@ -41,8 +41,9 @@ Decided with the user (2026-12-19):
 
 - New open issue (webhook or backfill) → task at the end of the first `todo` status.
 - Issue deleted on GitHub → task deleted. Issue transferred out → link removed, task kept.
-- A linked task can't be hard-deleted on the board (409, "archive it or close the issue"), otherwise
-  the next issue event would re-create it.
+- Deleting a linked task on the board is local: the issue stays open on GitHub and is ignored from
+  then on (edits, reopen and reconcile don't re-create the task). Deleting or transferring the issue
+  on GitHub clears that. See ADR-I07.
 - Card and task panel show `owner/repo#12` linking to the issue, plus a sync error if pushing failed.
 - Pull requests are ignored (GitHub's issues API also returns PRs).
 
@@ -147,7 +148,7 @@ Factory (public, via Traefik):
 | POST | `/projects/{id}/repos/{repo_id}/resync` | Full reconcile now (also runs every 6 h). |
 | POST | `/projects/{id}/tasks/{tid}/issue` | `{"repo_id"}`: create an issue from this task and link it. Repo must have sync on. |
 | — | `GET /board`, task responses | gain `github: {repo, number, url, push_error}` or `null`. |
-| DELETE | `/projects/{id}/tasks/{tid}` | 409 for linked tasks. |
+| DELETE | `/projects/{id}/tasks/{tid}` | 204 for linked tasks too: writes an ignored-issue tombstone, the issue stays open (ADR-I07). |
 
 Gateway (internal port only, ADR-I02):
 
@@ -238,6 +239,17 @@ Gateway (internal port only, ADR-I02):
   issues_synced_at` every 6 h and on "Resync", applying through the same merge path as webhooks.
 - **Consequences**: + self-heals. − up to 6 h stale if webhooks break silently; "Resync" for now.
 
+### ADR-I07: Deleting a linked task leaves an ignored-issue tombstone
+- **Context**: Most tasks are linked. Deleting only the row is undone by the next issue event or
+  reconcile (`ApplyIssue` → `importIssue`), so delete used to answer 409 and archived linked tasks
+  could never be removed.
+- **Decision**: Delete stays local, like archive: the issue is never closed or deleted. In the same tx
+  as the delete, `github_ignored_issues (repo, issue)` gets a row (migration 000039);
+  `importIssue` skips such issues, for webhooks and reconcile alike. Issue `deleted`/`transferred`
+  removes the row; unallocating the repo cascades it away.
+- **Consequences**: + archived linked tasks can be removed. − no un-ignore on the board: a reopened
+  issue stays hidden. − re-allocating the repo forgets the tombstones and re-imports open issues.
+
 ## Security
 - Issue titles/bodies/label names are untrusted: stored as text, rendered as text (Markdown rendering,
   when added, without raw HTML); size limits as above.
@@ -290,7 +302,7 @@ Gateway (internal port only, ADR-I02):
    so nothing flips back on GitHub.
    API: `PATCH …/repos/{repo_id}` `{issues_sync}`, `POST …/repos/{repo_id}/resync`,
    `POST …/tasks/{tid}/issue` `{repo_id}`; `GET /board` gains `github: {task_id: link}`, `GET task`
-   gains `github`; linked tasks: delete → 409, title ≤ 256 / description ≤ 65 536.
+   gains `github`; linked tasks: delete → 204 + ignored-issue tombstone (ADR-I07), title ≤ 256 / description ≤ 65 536.
    Tests: `internal/syncer/syncer_test.go` (fake GitHub, dev Postgres + RabbitMQ),
    `internal/api/sync_test.go`. Verified live: signed webhook → Traefik → gateway → RabbitMQ →
    factory consumer → acked.
