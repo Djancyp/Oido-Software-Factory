@@ -244,4 +244,37 @@ func TestAutoMerge(t *testing.T) {
 	if rs := s.EvaluateMerge(ctx, repoID, 8); len(rs) != 0 { // a PR linked to no task: no decision
 		t.Fatalf("unlinked PR: %+v", rs)
 	}
+
+	// OSF-95: the latest verdict is stored on the link, and the board shows it while the PR is open
+	shown := func() string {
+		t.Helper()
+		prs, err := store.New(pool).ListProjectPRs(ctx, p.ID)
+		if err != nil || len(prs) != 1 {
+			t.Fatalf("board PRs: %+v %v", prs, err)
+		}
+		return prs[0].AutoMergeBlocker
+	}
+	if got := shown(); got != "check tests isn't green" {
+		t.Fatalf("stored blocker %q", got)
+	}
+	gh.mergeCode, gh.conclude = http.StatusConflict, "success"
+	s.EvaluateMerge(ctx, repoID, 7)
+	if got := shown(); got != "GitHub answered 409 (retried on the next event)" {
+		t.Fatalf("stored refusal %q", got)
+	}
+	gh.mergeCode = 200
+	if rs := s.EvaluateMerge(ctx, repoID, 7); len(rs) != 1 || !rs[0].Merged {
+		t.Fatalf("merge again: %+v", rs)
+	}
+	var stored *string
+	one(&stored, "SELECT auto_merge_blocker FROM task_pull_requests WHERE task_id = $1", task)
+	if stored != nil || shown() != "" {
+		t.Fatalf("merged PR keeps blocker %v", *stored)
+	}
+	gh.conclude = "failure"
+	s.EvaluateMerge(ctx, repoID, 7)
+	exec("UPDATE task_pull_requests SET state = 'closed' WHERE task_id = $1", task)
+	if got := shown(); got != "" {
+		t.Fatalf("closed PR shows blocker %q", got)
+	}
 }

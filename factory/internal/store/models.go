@@ -618,16 +618,17 @@ type TaskGithub struct {
 }
 
 type TaskPullRequest struct {
-	TaskID       pgtype.UUID        `json:"task_id"`
-	ProjectID    pgtype.UUID        `json:"project_id"`
-	GithubRepoID int64              `json:"github_repo_id"`
-	Number       int32              `json:"number"`
-	Title        string             `json:"title"`
-	Url          string             `json:"url"`
-	State        string             `json:"state"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
-	ReviewState  pgtype.Text        `json:"review_state"`
-	CheckedAt    pgtype.Timestamptz `json:"checked_at"`
+	TaskID           pgtype.UUID        `json:"task_id"`
+	ProjectID        pgtype.UUID        `json:"project_id"`
+	GithubRepoID     int64              `json:"github_repo_id"`
+	Number           int32              `json:"number"`
+	Title            string             `json:"title"`
+	Url              string             `json:"url"`
+	State            string             `json:"state"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ReviewState      pgtype.Text        `json:"review_state"`
+	CheckedAt        pgtype.Timestamptz `json:"checked_at"`
+	AutoMergeBlocker pgtype.Text        `json:"auto_merge_blocker"`
 }
 
 type TaskTag struct {

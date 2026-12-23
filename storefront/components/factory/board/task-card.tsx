@@ -105,6 +105,11 @@ function PullRequestRef({ prs }: { prs: PullRequest[] }) {
         </>
       )}
       {changes && <span className="font-medium text-orange-600 dark:text-orange-400">changes requested</span>}
+      {pr.state === "open" && pr.auto_merge_blocker && (
+        <span className="max-w-40 truncate text-muted-foreground" title={`auto-merge: ${pr.auto_merge_blocker}`}>
+          auto-merge: {pr.auto_merge_blocker}
+        </span>
+      )}
     </span>
   );
 }
