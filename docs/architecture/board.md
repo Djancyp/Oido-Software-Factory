@@ -43,7 +43,10 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
   controls while grouped; dropping into a priority or tag group has no defined meaning yet.
 - Link tasks to the project's GitHub repos: branch name / PR url on a task (`OSF-42` in a PR title
   later auto-links via webhook — the factory's own domain hook).
-- Bulk select → move / set priority / tag / archive — **Built** (OSF-16): board view only.
+- Bulk select → move / set priority / tag / archive — **Built** (OSF-16): board view only. Delete
+  archived — **Built** in the API (OSF-83).
+- Hard delete of archived and GitHub-linked tasks (OSF-82, OSF-83; UI: OSF-84): task sheet and bulk
+  bar, archived only in bulk; a linked task's issue stays open and is no longer synced.
 
 **Phase 3 — Needs decisions outside this doc**
 - ✅ Assignees and watchers (OSF-18, migration 000028): `task_assignees` and `task_watchers`, both with a
@@ -107,7 +110,7 @@ sequenceDiagram
 | GET | `/projects/{id}/tasks/{key}` | full task incl. description, `subtasks[]` and `parent {number,title}` when set; `key` = `42` or `OSF-42` |
 | PATCH | `/projects/{id}/tasks/{tid}` | partial update: absent = keep, `null` clears; `archived: bool`, `parent_id` (one level); status only via move |
 | POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` (null = top of column); server finds the next neighbour |
-| DELETE | `/projects/{id}/tasks/{tid}` | 204 |
+| DELETE | `/projects/{id}/tasks/{tid}` | 204; GitHub-linked tasks too: writes an ignored-issue tombstone so the issue isn't re-imported, and the issue stays open on GitHub (github-issues.md ADR-I07). Foreign task → 404. |
 | POST | `/projects/{id}/tasks/bulk` | `{action: move\|priority\|tag\|archive\|delete, task_ids[1–500], status_id?, priority?, tag_id?}` → 204. One tx, all or nothing: an unknown or foreign task or tag → 404, a foreign status → 400. `move` appends to the column in the order listed; `tag` is idempotent; `archive` includes GitHub-linked tasks; `delete` takes archived tasks only (else 400), and linked ones get an ignored-issue tombstone like single delete (github-issues.md ADR-I07). One audit event (`task.bulk_<action>`) |
 | POST/PATCH/DELETE | `/projects/{id}/tags[/{tag_id}]` | tag CRUD |
 | PUT/DELETE | `/projects/{id}/tasks/{tid}/tags/{tag_id}` | attach / detach, idempotent |
