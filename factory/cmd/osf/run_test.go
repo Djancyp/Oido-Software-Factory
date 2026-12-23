@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -886,4 +887,31 @@ func TestCleanWorktrees(t *testing.T) {
 	}
 	// the stale entry for GONE was pruned: the key's worktree can be made again
 	run(repo, "worktree", "add", "-q", "-b", "br-GONE2", filepath.Join(repo, ".osf/wt/GONE"), "main")
+}
+
+// Every refine prompt carries the blast-radius rubric and the directory-prefix
+// rule (OSF-94): auto-merge judges both, so the refiner must know what they mean.
+func TestRefineRulesInPrompts(t *testing.T) {
+	var cl claim
+	cl.Role, cl.Task.Key = "refine", "OSF-1"
+	texts := map[string]string{"osf run": runPrompt(cl, ""), "brief": brief(cl)}
+	for _, tl := range tools {
+		if tl.Name == "complete" || tl.Name == "refine_bulk" {
+			texts["mcp "+tl.Name] = tl.Description
+		}
+	}
+	if len(texts) != 4 {
+		t.Fatalf("prompts found: %v", slices.Collect(maps.Keys(texts)))
+	}
+	for name, s := range texts {
+		for _, want := range []string{"low = UI/components", "medium = an additive migration", "high = a destructive migration", "directory prefixes"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("%s prompt lacks %q", name, want)
+			}
+		}
+	}
+	cl.Role = "code"
+	if strings.Contains(runPrompt(cl, ""), "directory prefixes") {
+		t.Error("code prompt carries the refine rules")
+	}
 }

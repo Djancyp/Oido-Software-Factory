@@ -39,7 +39,7 @@ const refineBulkDoc = "Refine several tickets of this project in one call, witho
 	"priority? (urgent|high|normal|low), split? (≤10 {title 1-500 chars, description ≤100000 chars})}. No other fields; keys must be unique. " +
 	"Invalid input fails the whole call before anything is claimed. Then a failed ticket does not stop the rest. Result: JSON " +
 	"{requested, processed, succeeded, failed, results: [{key, status, summary?, error?}]}, status success or " +
-	"invalid_input | not_found | unavailable | already_held | complete_failed. Refused while this server holds a ticket."
+	"invalid_input | not_found | unavailable | already_held | complete_failed. Refused while this server holds a ticket. " + refineRules
 
 var (
 	limited   = func(n int) map[string]any { return map[string]any{"type": "string", "maxLength": n} }
