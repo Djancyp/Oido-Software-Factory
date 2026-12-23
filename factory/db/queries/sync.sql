@@ -156,3 +156,15 @@ WHERE pr.project_id = p.id AND p.id = $1 AND p.id IN (SELECT project_id FROM pro
 
 -- name: TaskLinked :one
 SELECT EXISTS (SELECT 1 FROM task_github WHERE task_id = $1);
+
+-- Tombstone for a linked task about to be deleted; no-op when unlinked.
+-- name: IgnoreTaskIssue :execrows
+INSERT INTO github_ignored_issues (project_id, github_repo_id, issue_number)
+SELECT l.project_id, l.github_repo_id, l.issue_number FROM task_github l WHERE l.task_id = $1 AND l.project_id = $2
+ON CONFLICT DO NOTHING;
+
+-- name: IssueIgnored :one
+SELECT EXISTS (SELECT 1 FROM github_ignored_issues WHERE github_repo_id = $1 AND issue_number = $2);
+
+-- name: UnignoreIssue :exec
+DELETE FROM github_ignored_issues WHERE github_repo_id = $1 AND issue_number = $2;

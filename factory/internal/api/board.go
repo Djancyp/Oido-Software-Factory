@@ -810,24 +810,31 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// A linked task would come back with the next issue event: close or
-	// archive instead. (Checked before the owner-scoped delete; the delete
-	// itself still 404s for other users' tasks.)
-	if linked, err := s.Q.TaskLinked(r.Context(), tid); s.boardErr(w, r, err, "") {
-		return
-	} else if linked {
-		if _, err := s.Q.GetTask(r.Context(), store.GetTaskParams{ID: tid, ProjectID: pid}); err == nil {
-			if _, err := s.Q.GetProject(r.Context(), store.GetProjectParams{ID: pid, UserID: userID(r.Context())}); err == nil {
-				http.Error(w, "task is linked to a GitHub issue: archive it, or close the issue", http.StatusConflict)
-				return
-			}
+	// A linked task leaves a tombstone, so the next issue event or reconcile
+	// doesn't re-import it (ADR-I07). The issue stays open on GitHub. Another
+	// user's task: DeleteTask hits 0 rows and the tx (tombstone, audit) rolls back.
+	ctx := r.Context()
+	var n int64
+	err := s.tx(ctx, func(q *store.Queries) (err error) {
+		var detail any
+		if link, err := q.GetLinkByTask(ctx, tid); err == nil {
+			detail = map[string]any{"issue": link.IssueNumber}
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
 		}
-		http.NotFound(w, r)
-		return
-	}
-	n, err := s.recordedRows(r, pid, tid, "task.delete", nil, func(q *store.Queries) (int64, error) {
-		return q.DeleteTask(r.Context(), store.DeleteTaskParams{ID: tid, ID_2: pid, UserID: userID(r.Context())})
+		if _, err = q.IgnoreTaskIssue(ctx, store.IgnoreTaskIssueParams{TaskID: tid, ProjectID: pid}); err != nil {
+			return err
+		}
+		if n, err = q.DeleteTask(ctx, store.DeleteTaskParams{ID: tid, ID_2: pid, UserID: userID(ctx)}); err == nil && n == 0 {
+			return pgx.ErrNoRows
+		} else if err != nil {
+			return err
+		}
+		return record(r, q, pid, tid, "task.delete", detail)
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
 	s.writeRows(w, r, n, err)
 }
 

@@ -412,6 +412,13 @@ type ChecklistItem struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
+type GithubIgnoredIssue struct {
+	ProjectID    pgtype.UUID        `json:"project_id"`
+	GithubRepoID int64              `json:"github_repo_id"`
+	IssueNumber  int32              `json:"issue_number"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
 type GithubInstallation struct {
 	ID           int64              `json:"id"`
 	AccountLogin string             `json:"account_login"`

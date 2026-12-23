@@ -87,7 +87,8 @@ func (s *Syncer) Run(ctx context.Context) {
 
 // ApplyIssue mirrors one issue (from a webhook or a listing) onto the board.
 // No-op for repos without sync. action "deleted" deletes the linked task;
-// "transferred" unlinks it.
+// "transferred" unlinks it. Issues whose task was deleted on the board are
+// not re-imported.
 func (s *Syncer) ApplyIssue(ctx context.Context, repoID int64, is github.Issue, action string) error {
 	if is.PullRequest != nil {
 		return nil
@@ -103,6 +104,11 @@ func (s *Syncer) ApplyIssue(ctx context.Context, repoID int64, is github.Issue, 
 		linked := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if action == "deleted" || action == "transferred" { // gone from this repo: forget a board delete
+			if err := q.UnignoreIssue(ctx, store.UnignoreIssueParams{GithubRepoID: repoID, IssueNumber: int32(is.Number)}); err != nil {
+				return err
+			}
 		}
 		switch {
 		case action == "deleted":
@@ -124,6 +130,10 @@ func (s *Syncer) ApplyIssue(ctx context.Context, repoID int64, is github.Issue, 
 		case !linked:
 			if is.State != "open" { // closed issues are imported only once linked
 				return nil
+			}
+			// its task was deleted on the board (ADR-I07)
+			if ignored, err := q.IssueIgnored(ctx, store.IssueIgnoredParams{GithubRepoID: repoID, IssueNumber: int32(is.Number)}); err != nil || ignored {
+				return err
 			}
 			return s.importIssue(ctx, q, rs, is)
 		case is.UpdatedAt.Before(link.RemoteUpdatedAt.Time): // out-of-order delivery

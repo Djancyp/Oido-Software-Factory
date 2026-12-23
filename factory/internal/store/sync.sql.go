@@ -174,6 +174,42 @@ func (q *Queries) GetTaskLinkInfo(ctx context.Context, taskID pgtype.UUID) (GetT
 	return i, err
 }
 
+const ignoreTaskIssue = `-- name: IgnoreTaskIssue :execrows
+INSERT INTO github_ignored_issues (project_id, github_repo_id, issue_number)
+SELECT l.project_id, l.github_repo_id, l.issue_number FROM task_github l WHERE l.task_id = $1 AND l.project_id = $2
+ON CONFLICT DO NOTHING
+`
+
+type IgnoreTaskIssueParams struct {
+	TaskID    pgtype.UUID `json:"task_id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+}
+
+// Tombstone for a linked task about to be deleted; no-op when unlinked.
+func (q *Queries) IgnoreTaskIssue(ctx context.Context, arg IgnoreTaskIssueParams) (int64, error) {
+	result, err := q.db.Exec(ctx, ignoreTaskIssue, arg.TaskID, arg.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const issueIgnored = `-- name: IssueIgnored :one
+SELECT EXISTS (SELECT 1 FROM github_ignored_issues WHERE github_repo_id = $1 AND issue_number = $2)
+`
+
+type IssueIgnoredParams struct {
+	GithubRepoID int64 `json:"github_repo_id"`
+	IssueNumber  int32 `json:"issue_number"`
+}
+
+func (q *Queries) IssueIgnored(ctx context.Context, arg IssueIgnoredParams) (bool, error) {
+	row := q.db.QueryRow(ctx, issueIgnored, arg.GithubRepoID, arg.IssueNumber)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const leasePush = `-- name: LeasePush :one
 
 UPDATE github_outbox SET next_attempt = now() + interval '2 minutes', attempts = attempts + 1
@@ -564,6 +600,20 @@ func (q *Queries) TaskTags(ctx context.Context, taskID pgtype.UUID) ([]TaskTagsR
 		return nil, err
 	}
 	return items, nil
+}
+
+const unignoreIssue = `-- name: UnignoreIssue :exec
+DELETE FROM github_ignored_issues WHERE github_repo_id = $1 AND issue_number = $2
+`
+
+type UnignoreIssueParams struct {
+	GithubRepoID int64 `json:"github_repo_id"`
+	IssueNumber  int32 `json:"issue_number"`
+}
+
+func (q *Queries) UnignoreIssue(ctx context.Context, arg UnignoreIssueParams) error {
+	_, err := q.db.Exec(ctx, unignoreIssue, arg.GithubRepoID, arg.IssueNumber)
+	return err
 }
 
 const upsertLink = `-- name: UpsertLink :exec

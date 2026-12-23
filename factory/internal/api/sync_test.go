@@ -103,8 +103,14 @@ func TestSyncEndpoints(t *testing.T) {
 	if got.GitHub == nil || got.GitHub.Repo != "a/r" || got.GitHub.URL != "https://github.com/a/r/issues/5" {
 		t.Fatalf("task github link: %+v", got.GitHub)
 	}
+	tombstones := func() (n int) {
+		pool.QueryRow(ctx, "SELECT count(*) FROM github_ignored_issues WHERE github_repo_id = $1 AND issue_number = 5", repo).Scan(&n)
+		return
+	}
 	must(call(false, bob, "DELETE", A+"/tasks/"+task.ID, ""), 404, "delete other user's linked task")
-	must(call(false, alice, "DELETE", A+"/tasks/"+task.ID, ""), 409, "delete linked task")
+	if tombstones() != 0 {
+		t.Fatal("failed delete left a tombstone")
+	}
 	must(call(false, alice, "PATCH", A+"/tasks/"+task.ID, `{"title":"`+strings.Repeat("x", 257)+`"}`), 400, "linked title over 256")
 	must(call(false, alice, "PATCH", A+"/tasks/"+task.ID, `{"title":"ok"}`), 200, "linked title edit")
 	var queued int
@@ -114,7 +120,13 @@ func TestSyncEndpoints(t *testing.T) {
 	}
 	must(call(false, bob, "POST", A+"/tasks/"+task.ID+"/issue", fmt.Sprintf(`{"repo_id":%d}`, repo)), 404, "create issue in other user's project")
 	must(call(false, alice, "POST", A+"/tasks/"+task.ID+"/issue", `{"repo_id":1}`), 409, "create issue in repo without sync")
+	// linked delete: local only, tombstone keeps the issue from coming back (ADR-I07)
+	must(call(false, alice, "DELETE", A+"/tasks/"+task.ID, ""), 204, "delete linked task")
+	var issue int
+	pool.QueryRow(ctx, "SELECT (detail->>'issue')::int FROM audit_events WHERE task_id = $1 AND action = 'task.delete'", task.ID).Scan(&issue)
+	if tombstones() != 1 || issue != 5 {
+		t.Fatalf("linked delete: tombstones=%d audit issue=%d", tombstones(), issue)
+	}
 	must(call(false, alice, "PATCH", A+R, `{"issues_sync":false}`), 204, "disable")
-	must(call(false, alice, "DELETE", A+"/tasks/"+task.ID, ""), 204, "delete after unlink")
 	must(call(false, bob, "PATCH", B+R, `{"issues_sync":true}`), 202, "repo free for another project")
 }
