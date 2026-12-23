@@ -1,8 +1,18 @@
 -- Task dependencies (docs/architecture/agent-queue.md). Writes run inside
 -- inProject (project lock), so the cycle check and insert can't race.
 
+-- The board's deps: each edge with what it needs to show it without the
+-- tasks being loaded (its columns are paged). blocker_done is the queue
+-- gate's rule: only a done column unblocks, archived or not.
 -- name: ListDependencies :many
-SELECT task_id, blocker_id FROM task_dependencies WHERE project_id = $1;
+SELECT d.task_id, d.blocker_id, (bs.category = 'done')::bool AS blocker_done,
+       (b.archived_at IS NOT NULL)::bool AS blocker_archived,
+       b.number AS blocker_number, b.title AS blocker_title, t.number AS task_number, t.title AS task_title
+FROM task_dependencies d
+JOIN tasks b ON b.id = d.blocker_id
+JOIN board_statuses bs ON bs.id = b.status_id
+JOIN tasks t ON t.id = d.task_id
+WHERE d.project_id = $1;
 
 -- name: ListTaskBlockers :many
 SELECT blocker_id FROM task_dependencies WHERE task_id = $1 ORDER BY created_at;

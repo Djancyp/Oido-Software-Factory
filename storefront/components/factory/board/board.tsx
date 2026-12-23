@@ -166,7 +166,7 @@ export function Board({
   const [notice, setNotice] = useState<string | null>(null);
   const [load, setLoad] = useState<Record<string, ColumnLoad>>({}); // per-column next-page request
   const triageOn = Boolean(board.triage?.enabled);
-  const deps = useMemo(() => dependencyIndex(board.deps, merged.tasks), [board.deps, merged]);
+  const deps = useMemo(() => dependencyIndex(board.deps), [board.deps]);
   const pageOf = (sid: string): PageState => merged.pages[sid] ?? { next_cursor: null, has_more: false };
   const collapsed = useCollapsed(`board-collapsed:${board.project.id}`);
   const collapsedGroups = useCollapsed(`board-group-collapsed:${board.project.id}`); // `${groupBy}:${group key}`
