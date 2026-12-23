@@ -486,6 +486,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
                         </>
                       )}
                     </span>
+                    {p.state === "open" && p.auto_merge_blocker && <div className="text-xs text-muted-foreground">auto-merge waits: {p.auto_merge_blocker}</div>}
                   </li>
                 ))}
               </ul>

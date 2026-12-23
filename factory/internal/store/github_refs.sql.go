@@ -175,7 +175,9 @@ SELECT tp.task_id, tp.number, tp.title, tp.url, tp.state, COALESCE(tp.review_sta
        COALESCE((ARRAY['success', 'pending', 'failure'])[max(ck.rank) FILTER (WHERE ck.category = 'static')], '')::text AS static_checks,
        COALESCE((array_agg(ck.url ORDER BY ck.rank DESC) FILTER (WHERE ck.category = 'static'))[1], '')::text AS static_url,
        COALESCE((ARRAY['success', 'pending', 'failure'])[max(ck.rank) FILTER (WHERE ck.category = 'dynamic')], '')::text AS dynamic_checks,
-       COALESCE((array_agg(ck.url ORDER BY ck.rank DESC) FILTER (WHERE ck.category = 'dynamic'))[1], '')::text AS dynamic_url
+       COALESCE((array_agg(ck.url ORDER BY ck.rank DESC) FILTER (WHERE ck.category = 'dynamic'))[1], '')::text AS dynamic_url,
+       -- only while it can still matter: the PR is open and auto-merge is on
+       (CASE WHEN tp.state = 'open' AND p.auto_merge_enabled THEN COALESCE(tp.auto_merge_blocker, '') ELSE '' END)::text AS auto_merge_blocker
 FROM task_pull_requests tp
 JOIN projects p ON p.id = tp.project_id
 LEFT JOIN LATERAL (
@@ -188,22 +190,23 @@ LEFT JOIN LATERAL (
                         ORDER BY l.updated_at DESC LIMIT 1)
 ) ck ON true
 WHERE tp.project_id = $1
-GROUP BY tp.task_id, tp.github_repo_id, tp.number
+GROUP BY tp.task_id, tp.github_repo_id, tp.number, p.id
 ORDER BY tp.task_id, tp.number
 `
 
 type ListProjectPRsRow struct {
-	TaskID        pgtype.UUID `json:"task_id"`
-	Number        int32       `json:"number"`
-	Title         string      `json:"title"`
-	Url           string      `json:"url"`
-	State         string      `json:"state"`
-	ReviewState   string      `json:"review_state"`
-	Checks        string      `json:"checks"`
-	StaticChecks  string      `json:"static_checks"`
-	StaticUrl     string      `json:"static_url"`
-	DynamicChecks string      `json:"dynamic_checks"`
-	DynamicUrl    string      `json:"dynamic_url"`
+	TaskID           pgtype.UUID `json:"task_id"`
+	Number           int32       `json:"number"`
+	Title            string      `json:"title"`
+	Url              string      `json:"url"`
+	State            string      `json:"state"`
+	ReviewState      string      `json:"review_state"`
+	Checks           string      `json:"checks"`
+	StaticChecks     string      `json:"static_checks"`
+	StaticUrl        string      `json:"static_url"`
+	DynamicChecks    string      `json:"dynamic_checks"`
+	DynamicUrl       string      `json:"dynamic_url"`
+	AutoMergeBlocker string      `json:"auto_merge_blocker"`
 }
 
 // Checks on the PR's newest head SHA. checks: worst of all (failure >
@@ -231,6 +234,7 @@ func (q *Queries) ListProjectPRs(ctx context.Context, projectID pgtype.UUID) ([]
 			&i.StaticUrl,
 			&i.DynamicChecks,
 			&i.DynamicUrl,
+			&i.AutoMergeBlocker,
 		); err != nil {
 			return nil, err
 		}
@@ -389,6 +393,29 @@ func (q *Queries) PruneDeliveries(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setAutoMergeBlocker = `-- name: SetAutoMergeBlocker :exec
+UPDATE task_pull_requests SET auto_merge_blocker = $4
+WHERE project_id = $1 AND github_repo_id = $2 AND number = $3
+`
+
+type SetAutoMergeBlockerParams struct {
+	ProjectID    pgtype.UUID `json:"project_id"`
+	GithubRepoID int64       `json:"github_repo_id"`
+	Number       int32       `json:"number"`
+	Blocker      pgtype.Text `json:"blocker"`
+}
+
+// Latest auto-merge verdict for this project's link to the PR; NULL clears it.
+func (q *Queries) SetAutoMergeBlocker(ctx context.Context, arg SetAutoMergeBlockerParams) error {
+	_, err := q.db.Exec(ctx, setAutoMergeBlocker,
+		arg.ProjectID,
+		arg.GithubRepoID,
+		arg.Number,
+		arg.Blocker,
+	)
+	return err
 }
 
 const setPRReview = `-- name: SetPRReview :exec

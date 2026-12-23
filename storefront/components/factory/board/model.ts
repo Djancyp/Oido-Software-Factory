@@ -96,6 +96,8 @@ export type PullRequest = {
   static_url: string; // the worst static run
   dynamic_checks: string; // tests, coverage, DAST
   dynamic_url: string;
+  // why auto-merge holds it (OSF-95); "" = nothing to say (auto-merge off, merged, or PR not open)
+  auto_merge_blocker: string;
 };
 
 export type ChecklistCount = { done: number; total: number };

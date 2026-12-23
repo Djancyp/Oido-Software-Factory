@@ -157,9 +157,26 @@ func (s *Syncer) EvaluateMerge(ctx context.Context, repoID int64, number int) []
 		r := MergeResult{ProjectID: p.ID, PR: number}
 		r.Blocker, r.Err = s.mergeIfClean(ctx, repo, number, mergeCase{project: p, tasks: tasks})
 		r.Merged = r.Blocker == "" && (r.Err == nil || errors.Is(r.Err, errMergedNoAudit))
+		if err := s.Q.SetAutoMergeBlocker(ctx, store.SetAutoMergeBlockerParams{ProjectID: p.ID, GithubRepoID: repoID,
+			Number: int32(number), Blocker: blockerText(r)}); err != nil {
+			slog.Warn("auto-merge: store blocker", "repo", repoID, "pr", number, "project", p.ID.String(), "err", err)
+		}
 		out = append(out, r)
 	}
 	return out
+}
+
+// blockerText: what the board shows for r (OSF-95); NULL once merged.
+func blockerText(r MergeResult) pgtype.Text {
+	switch {
+	case r.Merged:
+		return pgtype.Text{}
+	case r.Blocker != "":
+		return pgtype.Text{String: r.Blocker, Valid: true}
+	case github.Status(r.Err) != 0:
+		return pgtype.Text{String: fmt.Sprintf("GitHub answered %d (retried on the next event)", github.Status(r.Err)), Valid: true}
+	}
+	return pgtype.Text{String: "couldn't be checked (retried on the next event)", Valid: true}
 }
 
 // mergeIfClean: why the PR can't merge yet, or the error reading or merging
