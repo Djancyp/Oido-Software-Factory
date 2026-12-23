@@ -685,7 +685,8 @@ func runPrompt(cl claim, fetch string) string {
 			"Your final answer is ONLY this JSON object:\n" +
 			"{\"summary\": spec of what to change and why, \"acceptance\": [done criteria], \"blast_radius\": \"low|medium|high\",\n" +
 			" \"touches\": [repo-relative path prefixes], \"blockers\": [task keys that must finish first],\n" +
-			" \"priority\": \"urgent|high|normal|low\" (optional), \"split\": [{\"title\", \"description\"}] (only if too big)}\n")
+			" \"priority\": \"urgent|high|normal|low\" (optional), \"split\": [{\"title\", \"description\"}] (only if too big)}\n" +
+			refineRules + "\n")
 	} else {
 		fmt.Fprintf(&b, "You are IMPLEMENTING this ticket in this git worktree, on branch `%s`. "+
 			"Change files with the Read/Edit/Write tools; the runner commits whatever you leave uncommitted (commit yourself if you "+

@@ -60,7 +60,7 @@ var tools = []tool{
 	{"claim_next", "Claim the next ready ticket of this project and get its brief. role=code to implement (default), role=refine to write a spec without changing code. The lease is kept alive automatically while this server runs. One ticket at a time.",
 		obj(map[string]any{"role": map[string]any{"type": "string", "enum": []string{"code", "refine"}}})},
 	{"current_task", "Show the brief of the ticket this server currently holds.", obj(map[string]any{})},
-	{"complete", "Hand the current ticket back as done. Code: summary, plus branch and pr_url of the open PR, both required (the branch must contain the ticket key, the PR title must start with it; without a PR, release instead), touched: the files you changed, commits: their SHAs, and checks: the checks you ran with their results. Refine: summary is the spec; also blast_radius, and optionally acceptance, touches, blockers, priority, split.",
+	{"complete", "Hand the current ticket back as done. Code: summary, plus branch and pr_url of the open PR, both required (the branch must contain the ticket key, the PR title must start with it; without a PR, release instead), touched: the files you changed, commits: their SHAs, and checks: the checks you ran with their results. Refine: summary is the spec; also blast_radius, and optionally acceptance, touches, blockers, priority, split. " + refineRules,
 		obj(map[string]any{
 			"summary": str, "branch": str, "pr_url": str,
 			"touched":      strList, // code: files actually changed (git diff --name-only against the base)

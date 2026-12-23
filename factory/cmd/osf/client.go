@@ -386,6 +386,16 @@ func (c *client) saveAttachment(ctx context.Context, cl claim, path string) (str
 	return dst, os.Rename(tmp.Name(), dst)
 }
 
+// refineRules: what blast_radius and touches mean, for every refine prompt
+// (brief, osf run, MCP complete and refine_bulk). Auto-merge compares them with
+// the project's maximum and the PR's real files, so vague answers block merges.
+const refineRules = "blast_radius: low = UI/components, a handler or query local to one feature, tests, docs; " +
+	"no schema, auth, API contract or shared-library change. medium = an additive migration, an API shape change " +
+	"with one caller, or a change across several features. high = a destructive migration, auth/permissions, " +
+	"secrets, CI config, billing, or deleting data. " +
+	"touches: repo-relative directory prefixes (e.g. storefront/components/factory/board/), including the tests " +
+	"and generated files you expect to change; exact files only for single-file changes."
+
 // brief renders a claim for an agent: instructions first, then the ticket
 // fenced as data (ticket text is untrusted: people or GitHub wrote it).
 func brief(cl claim) string {
@@ -397,6 +407,7 @@ func brief(cl claim) string {
 			"{\"summary\": spec of what to change and why, \"acceptance\": [done criteria], \"blast_radius\": \"low|medium|high\",\n" +
 			" \"touches\": [repo-relative path prefixes], \"blockers\": [task keys that must finish first],\n" +
 			" \"priority\": \"urgent|high|normal|low\" (optional), \"split\": [{\"title\", \"description\"}] (only if too big)}.\n" +
+			refineRules + "\n" +
 			"If it can't be specified without asking someone, release it with reason needs_info and the question.\n\n")
 	} else {
 		fmt.Fprintf(&b, "You are IMPLEMENTING this ticket on branch `%s`. Open a PR whose title starts with %s (that links it).\n"+
