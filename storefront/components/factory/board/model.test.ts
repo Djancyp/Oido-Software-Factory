@@ -211,21 +211,22 @@ test("groupTasks: priority order with empty groups; tags in board order, multi-t
   assert.deepEqual(ids(groupTasks(tasks, "tag", [])), [["none", ["a", "b", "c", "d"]]]);
 });
 
-test("dependencyIndex: open blockers, reverse edges, missing counts as open", async () => {
+test("dependencyIndex: open from the edge's blocker_done, refs for unloaded tasks", async () => {
   const { dependencyIndex } = await import("./model.ts");
-  const idx = dependencyIndex(
-    [
-      { task_id: "a", blocker_id: "b" },
-      { task_id: "a", blocker_id: "c" },
-      { task_id: "a", blocker_id: "gone" },
-    ],
-    [{ id: "a" }, { id: "b", completed_at: "x" }, { id: "c" }],
-  );
-  assert.equal(idx.a.open, 2); // c + gone
-  assert.deepEqual(idx.a.blockers, ["b", "c", "gone"]);
+  const edge = (blocker_id: string, blocker_done: boolean, blocker_archived = false) => ({
+    task_id: "a", blocker_id, blocker_done, blocker_archived,
+    blocker_number: blocker_id.length, blocker_title: `t ${blocker_id}`, task_number: 1, task_title: "t a",
+  });
+  // no tasks loaded at all: done-ness still comes through (OSF-91)
+  const idx = dependencyIndex([edge("b", true), edge("cc", false), edge("ddd", false, true)]);
+  assert.equal(idx.a.open, 2); // cc + archived-but-not-done ddd, like the server's ready rule
+  assert.deepEqual(idx.a.blockers, ["b", "cc", "ddd"]);
+  assert.deepEqual(idx.a.refs.b, { number: 1, title: "t b", done: true, archived: false });
+  assert.deepEqual(idx.a.refs.ddd, { number: 3, title: "t ddd", done: false, archived: true });
   assert.deepEqual(idx.b.blocks, ["a"]);
+  assert.deepEqual(idx.b.refs.a, { number: 1, title: "t a", done: false, archived: false });
   assert.equal(idx.b.open, 0);
-  assert.equal(dependencyIndex(undefined, []).a, undefined);
+  assert.equal(dependencyIndex(undefined).a, undefined);
 });
 
 test("unpredicted: files outside the refiner's touches", () => {

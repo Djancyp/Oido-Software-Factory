@@ -282,16 +282,46 @@ func TestBoardFlow(t *testing.T) {
 	var bobTask task
 	must(do(bob, "POST", BP+"/tasks", `{"title":"b","status_id":"`+bobStatus+`"}`), 201, "bob task", &bobTask)
 	must(do(alice, "PUT", D(t1, bobTask), ""), 404, "foreign blocker task")
-	var deps struct {
-		Deps []struct {
-			TaskID    string `json:"task_id"`
-			BlockerID string `json:"blocker_id"`
-		}
+	type dep struct {
+		TaskID          string `json:"task_id"`
+		BlockerID       string `json:"blocker_id"`
+		BlockerDone     bool   `json:"blocker_done"`
+		BlockerArchived bool   `json:"blocker_archived"`
+		BlockerNumber   int    `json:"blocker_number"`
+		BlockerTitle    string `json:"blocker_title"`
+		TaskNumber      int    `json:"task_number"`
+		TaskTitle       string `json:"task_title"`
 	}
-	must(do(alice, "GET", P+"/board", ""), 200, "board deps", &deps)
-	if len(deps.Deps) != 2 {
+	var deps struct{ Deps []dep }
+	edge := func() dep { // t1 ← t2, as the board sends it
+		t.Helper()
+		must(do(alice, "GET", P+"/board", ""), 200, "board deps", &deps)
+		for _, d := range deps.Deps {
+			if d.TaskID == t1.ID && d.BlockerID == t2.ID {
+				return d
+			}
+		}
+		t.Fatalf("board deps: no t1 ← t2 in %+v", deps.Deps)
+		return dep{}
+	}
+	// labels and done state come with the edge: the board's columns are paged,
+	// so the blocker may not be loaded (OSF-91)
+	var t1Title, t2Title string
+	pool.QueryRow(ctx, "SELECT (SELECT title FROM tasks WHERE id = $1), (SELECT title FROM tasks WHERE id = $2)", t1.ID, t2.ID).Scan(&t1Title, &t2Title)
+	if d := edge(); len(deps.Deps) != 2 || d.BlockerDone || d.BlockerArchived || d.BlockerNumber != t2.Number ||
+		d.BlockerTitle != t2Title || d.TaskNumber != t1.Number || d.TaskTitle != t1Title {
 		t.Fatalf("board deps: %+v", deps.Deps)
 	}
+	var doneCol, t2Col string
+	pool.QueryRow(ctx, "SELECT id::text FROM board_statuses WHERE project_id = $1 AND category = 'done' LIMIT 1", proj.ID).Scan(&doneCol)
+	pool.QueryRow(ctx, "SELECT status_id::text FROM tasks WHERE id = $1", t2.ID).Scan(&t2Col)
+	must(do(alice, "POST", P+"/tasks/"+t2.ID+"/move", `{"status_id":"`+doneCol+`"}`), 200, "blocker done")
+	pool.Exec(ctx, "UPDATE tasks SET archived_at = now() WHERE id = $1", t2.ID)
+	if d := edge(); !d.BlockerDone || !d.BlockerArchived {
+		t.Fatalf("done + archived blocker: %+v", d)
+	}
+	pool.Exec(ctx, "UPDATE tasks SET archived_at = NULL WHERE id = $1", t2.ID)
+	must(do(alice, "POST", P+"/tasks/"+t2.ID+"/move", `{"status_id":"`+t2Col+`"}`), 200, "blocker back")
 	var gotDeps struct {
 		BlockerIDs []string `json:"blocker_ids"`
 	}

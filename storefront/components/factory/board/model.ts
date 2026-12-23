@@ -59,7 +59,19 @@ export type Subtask = {
 export type ParentRef = { number: number; title: string };
 
 export type IssueLink = { repo: string; number: number; url: string; push_error?: string };
-export type Dependency = { task_id: string; blocker_id: string };
+// One edge of board.deps, with what's needed to show it when either task
+// isn't loaded (columns are paged). blocker_done: in a done column, the
+// server's ready rule.
+export type Dependency = {
+  task_id: string;
+  blocker_id: string;
+  blocker_done: boolean;
+  blocker_archived: boolean;
+  blocker_number: number;
+  blocker_title: string;
+  task_number: number;
+  task_title: string;
+};
 export type Ready = { role: AgentRole; rank: number; reasons: string[] | null };
 export type Claim = {
   agent: string;
@@ -469,17 +481,20 @@ export function groupTasks(tasks: Task[], by: Exclude<GroupBy, "status">, tags: 
 
 // ---- dependencies (board.deps = [{task_id, blocker_id}])
 
-// task id → { blockers: [id], blocks: [id], open: n }. open counts blockers not
-// done; a blocker missing from the payload (archived, hidden) counts as open,
-// like the server's ready check (only a done column unblocks).
-export function dependencyIndex(deps: Dependency[] | null | undefined, tasks: (Pick<Task, "id"> & Partial<Pick<Task, "completed_at">>)[]) {
-  const done = new Map(tasks.map((t) => [t.id, Boolean(t.completed_at)]));
-  const idx: Record<string, { blockers: string[]; blocks: string[]; open: number }> = {};
-  const at = (id: string) => (idx[id] ??= { blockers: [], blocks: [], open: 0 });
+// task id → its blockers and the tasks it blocks, with a ref (number, title,
+// done) for each, and open = blockers not done. Done comes from the edge, not
+// from the loaded tasks: a column's later pages aren't loaded (OSF-91).
+export function dependencyIndex(deps: Dependency[] | null | undefined) {
+  const idx: Record<string, DepInfo> = {};
+  const at = (id: string) => (idx[id] ??= { blockers: [], blocks: [], open: 0, refs: {} });
   for (const d of deps ?? []) {
-    at(d.task_id).blockers.push(d.blocker_id);
-    at(d.blocker_id).blocks.push(d.task_id);
-    if (!done.get(d.blocker_id)) at(d.task_id).open++;
+    const t = at(d.task_id);
+    t.blockers.push(d.blocker_id);
+    t.refs[d.blocker_id] = { number: d.blocker_number, title: d.blocker_title, done: d.blocker_done, archived: d.blocker_archived };
+    if (!d.blocker_done) t.open++;
+    const b = at(d.blocker_id);
+    b.blocks.push(d.task_id);
+    b.refs[d.task_id] = { number: d.task_number, title: d.task_title, done: false, archived: false };
   }
   return idx;
 }
@@ -537,7 +552,9 @@ export type OpenTask = TaskDetail | { notFound: string } | null;
 
 export type SyncedRepo = { id: number; name: string };
 
-export type DepInfo = { blockers: string[]; blocks: string[]; open: number };
+// done/archived are known for blockers only; a blocked task's ref has both false.
+export type DepRef = { number: number; title: string; done: boolean; archived: boolean };
+export type DepInfo = { blockers: string[]; blocks: string[]; open: number; refs: Record<string, DepRef> };
 
 export type TriageAction = { kind: string; target_id?: string; value: string; from?: string; p: number; state: string };
 

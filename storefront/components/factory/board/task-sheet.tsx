@@ -71,6 +71,7 @@ import {
   unpredicted,
   type AgentEvent,
   type DepInfo,
+  type DepRef,
   type IssueLink,
   type OpenTask,
   type PullRequest,
@@ -512,6 +513,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
             // the sheet's own GET carries blocker_ids even when a blocker is off the board (archived)
             blockers={task.blocker_ids ?? deps?.blockers ?? []}
             blocks={deps?.blocks ?? []}
+            refs={deps?.refs ?? {}}
             allTasks={allTasks ?? []}
             disabled={pending}
             onSet={(blockerId, on) => run(() => setBlocker(projectId, task.id, blockerId, on))}
@@ -927,6 +929,7 @@ function DependencySection({
   projectKey,
   blockers,
   blocks,
+  refs,
   allTasks,
   disabled,
   onSet,
@@ -935,15 +938,20 @@ function DependencySection({
   projectKey: string;
   blockers: string[];
   blocks: string[];
+  refs: Record<string, DepRef>; // from the board's deps: labels for tasks that aren't loaded
   allTasks: Task[];
   disabled: boolean;
   onSet: (blockerId: string, on: boolean) => void;
 }) {
   const byId = new Map(allTasks.map((t) => [t.id, t]));
+  // the edge's ref first (it knows tasks on unloaded pages), then the loaded
+  // task (an edge added since the board was fetched)
   const label = (id: string) => {
-    const t = byId.get(id);
-    return t ? `${projectKey}-${t.number} ${t.title}` : "Task not on the board (archived)";
+    const t = refs[id] ?? byId.get(id);
+    if (!t) return "Task not on the board";
+    return `${projectKey}-${t.number} ${t.title}${refs[id]?.archived ? " (archived)" : ""}`;
   };
+  const done = (id: string) => (refs[id] ? refs[id].done : Boolean(byId.get(id)?.completed_at));
   const taken = new Set([task.id, ...blockers]);
   const options = allTasks.filter((t) => !taken.has(t.id) && !t.archived_at).sort((a, b) => a.number - b.number);
   return (
@@ -953,7 +961,7 @@ function DependencySection({
         <ul className="flex flex-col gap-1" aria-label="Blocking tasks">
           {blockers.map((id) => (
             <li key={id} className="flex items-center gap-2 text-sm">
-              <span className={cn("min-w-0 flex-1 truncate", byId.get(id)?.completed_at && "text-muted-foreground line-through")}>
+              <span className={cn("min-w-0 flex-1 truncate", done(id) && "text-muted-foreground line-through")}>
                 {label(id)}
               </span>
               <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={`Remove blocker ${label(id)}`} onClick={() => onSet(id, false)}>
