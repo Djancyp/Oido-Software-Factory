@@ -45,6 +45,8 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	next = safeNext(next)
 	if r.URL.Query().Get("error") != "" { // user cancelled on GitHub
+		// next went through safeNext: same-origin paths only, no //host or /\host.
+		// nosemgrep: go.lang.security.injection.open-redirect.open-redirect
 		http.Redirect(w, r, next, http.StatusFound)
 		return
 	}
@@ -79,6 +81,8 @@ func (s *Server) githubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setCookie(w, sessionCookie, sid, session.TTL)
+	// next went through safeNext: same-origin paths only, no //host or /\host.
+	// nosemgrep: go.lang.security.injection.open-redirect.open-redirect
 	http.Redirect(w, r, next, http.StatusFound)
 }
 
