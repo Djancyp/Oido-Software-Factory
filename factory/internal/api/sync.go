@@ -3,6 +3,7 @@ package api
 // GitHub issue sync endpoints (docs/architecture/github-issues.md).
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -16,7 +17,6 @@ import (
 )
 
 func (s *Server) syncRoutes(mux *http.ServeMux) {
-	mux.Handle("PATCH /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.setIssuesSync)))
 	mux.Handle("POST /projects/{id}/repos/{repo_id}/resync", requireUser(s.freshLogin(s.resync)))
 	mux.Handle("POST /projects/{id}/tasks/{tid}/issue", requireUser(s.freshLogin(s.createIssue)))
 }
@@ -45,44 +45,34 @@ func (s *Server) syncOff(w http.ResponseWriter) bool {
 
 // setIssuesSync: {"issues_sync": bool}. On → 202, a full reconcile imports
 // open issues shortly. Off → links removed, tasks stay. 409: another project
-// already syncs this repo (ADR-I04).
-func (s *Server) setIssuesSync(w http.ResponseWriter, r *http.Request) {
-	pid, ok := pathUUID(w, r)
-	if !ok {
+// already syncs this repo (ADR-I04). Reached through patchRepo.
+func (s *Server) setIssuesSync(w http.ResponseWriter, r *http.Request, pid pgtype.UUID, repoID int64, raw json.RawMessage) {
+	if s.syncOff(w) {
 		return
 	}
-	repoID, ok := pathRepoID(w, r)
-	if !ok || s.syncOff(w) {
-		return
-	}
-	var b struct {
-		IssuesSync *bool `json:"issues_sync"`
-	}
-	if !decode(w, r, &b) {
-		return
-	}
-	if b.IssuesSync == nil {
-		http.Error(w, "issues_sync required", http.StatusBadRequest)
+	var on bool
+	if string(raw) == "null" || json.Unmarshal(raw, &on) != nil {
+		http.Error(w, "issues_sync must be true or false", http.StatusBadRequest)
 		return
 	}
 	err := s.inProject(r, pid, func(q *store.Queries) error {
 		if _, err := q.SetIssuesSync(r.Context(), store.SetIssuesSyncParams{
-			Enabled: *b.IssuesSync, ProjectID: pid, OwnerID: userID(r.Context()), RepoID: repoID,
+			Enabled: on, ProjectID: pid, OwnerID: userID(r.Context()), RepoID: repoID,
 		}); err != nil {
 			return err
 		}
-		if !*b.IssuesSync {
+		if !on {
 			if err := q.DeleteRepoLinks(r.Context(), store.DeleteRepoLinksParams{ProjectID: pid, GithubRepoID: repoID}); err != nil {
 				return err
 			}
 		}
-		return record(r, q, pid, noTask, "repo.issues_sync", map[string]any{"repo_id": repoID, "enabled": *b.IssuesSync})
+		return record(r, q, pid, noTask, "repo.issues_sync", map[string]any{"repo_id": repoID, "enabled": on})
 	})
 	if s.boardErr(w, r, err, "another project already syncs this repository's issues") {
 		return
 	}
 	s.Sync.Kick()
-	if *b.IssuesSync {
+	if on {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}

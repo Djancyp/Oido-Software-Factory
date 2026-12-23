@@ -59,6 +59,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /projects/{id}/auto-merge", requireUser(s.setAutoMerge))
 	mux.Handle("PUT /projects/{id}/filing-caps", requireUser(s.setFilingCaps))
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.allocateRepo)))
+	mux.Handle("PATCH /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.patchRepo)))
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))
 	s.boardRoutes(mux)
 	s.syncRoutes(mux)
@@ -396,6 +397,93 @@ func (s *Server) unallocateRepo(w http.ResponseWriter, r *http.Request) {
 		return q.UnallocateRepo(r.Context(), store.UnallocateRepoParams{ID: id, OwnerID: userID(r.Context()), GithubRepoID: repoID})
 	})
 	s.writeRows(w, r, n, err)
+}
+
+// patchRepo changes one setting of an allocated repo per request: either
+// {"issues_sync": bool} (setIssuesSync) or {"base_branch": string|null}
+// (setBaseBranch). Anything else → 400.
+func (s *Server) patchRepo(w http.ResponseWriter, r *http.Request) {
+	pid, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	repoID, ok := pathRepoID(w, r)
+	if !ok {
+		return
+	}
+	var b map[string]json.RawMessage
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&b) != nil || len(b) != 1 {
+		http.Error(w, `need exactly one of "issues_sync" or "base_branch"`, http.StatusBadRequest)
+		return
+	}
+	if raw, ok := b["issues_sync"]; ok {
+		s.setIssuesSync(w, r, pid, repoID, raw)
+	} else if raw, ok := b["base_branch"]; ok {
+		s.setBaseBranch(w, r, pid, repoID, raw)
+	} else {
+		http.Error(w, `need exactly one of "issues_sync" or "base_branch"`, http.StatusBadRequest)
+	}
+}
+
+// setBaseBranch: {"base_branch": string|null} (owner). The branch agent PRs
+// in this repo target; null or "" → the repo's default branch. 200
+// {"repo_id", "base_branch"}; 404 when not the owner or not allocated.
+func (s *Server) setBaseBranch(w http.ResponseWriter, r *http.Request, pid pgtype.UUID, repoID int64, raw json.RawMessage) {
+	var name *string
+	if json.Unmarshal(raw, &name) != nil {
+		http.Error(w, "base_branch must be a string or null", http.StatusBadRequest)
+		return
+	}
+	var branch pgtype.Text
+	if name != nil {
+		if v := strings.TrimSpace(*name); v != "" {
+			if !validBranchName(v) {
+				http.Error(w, "base_branch is not a valid git branch name", http.StatusBadRequest)
+				return
+			}
+			branch = pgtype.Text{String: v, Valid: true}
+		}
+	}
+	var audited any // nil → JSON null in the audit detail
+	if branch.Valid {
+		audited = branch.String
+	}
+	n, err := s.recordedRows(r, pid, noTask, "repo.base_branch", map[string]any{"repo_id": repoID, "base_branch": audited}, func(q *store.Queries) (int64, error) {
+		return q.SetProjectRepoBaseBranch(r.Context(), store.SetProjectRepoBaseBranchParams{
+			BaseBranch: branch, ProjectID: pid, OwnerID: userID(r.Context()), RepoID: repoID,
+		})
+	})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	if n == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repo_id": repoID, "base_branch": branch})
+}
+
+// validBranchName applies git check-ref-format's rules to a branch name, at
+// most 255 bytes.
+func validBranchName(s string) bool {
+	if s == "" || len(s) > 255 || s == "@" ||
+		strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") ||
+		strings.HasSuffix(s, "/") || strings.HasSuffix(s, ".") || strings.HasSuffix(s, ".lock") ||
+		strings.Contains(s, "..") || strings.Contains(s, "@{") || strings.Contains(s, "//") ||
+		strings.ContainsAny(s, " ~^:?*[\\") {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	for _, part := range strings.Split(s, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return utf8.ValidString(s)
 }
 
 // readName decodes {"name": "..."}; unknown fields → 400.

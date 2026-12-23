@@ -91,7 +91,7 @@ DELETE FROM projects WHERE id = $1 AND owner_id = $2;
 -- name: ListProjectRepos :many
 SELECT ir.repo_id, ir.full_name, ir.private, ir.installation_id,
        ir.description, ir.stargazers_count, ir.forks_count, ir.language, ir.languages,
-       pr.issues_sync, pr.issues_synced_at, pr.issues_sync_error
+       pr.issues_sync, pr.issues_synced_at, pr.issues_sync_error, pr.base_branch
 FROM project_repos pr
 JOIN projects p ON p.id = pr.project_id
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
@@ -115,6 +115,14 @@ ON CONFLICT (project_id, github_repo_id) DO UPDATE SET installation_id = EXCLUDE
 DELETE FROM project_repos pr
 USING projects p
 WHERE pr.project_id = p.id AND p.id = $1 AND p.owner_id = $2 AND pr.github_repo_id = $3;
+
+-- NULL base_branch → PRs target the repo's default branch. 0 rows → not the
+-- owner, or the repo isn't allocated to the project.
+-- name: SetProjectRepoBaseBranch :execrows
+UPDATE project_repos pr SET base_branch = sqlc.narg(base_branch)
+FROM projects p
+WHERE pr.project_id = p.id AND p.id = sqlc.arg(project_id) AND p.owner_id = sqlc.arg(owner_id)
+  AND pr.github_repo_id = sqlc.arg(repo_id);
 
 -- ---------- members (docs/architecture/pipeline.md) ----------
 

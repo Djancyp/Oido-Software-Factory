@@ -101,6 +101,7 @@ CREATE TABLE project_repos (
     github_repo_id  BIGINT NOT NULL,          -- numeric id survives renames/transfers
     installation_id BIGINT NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    base_branch     TEXT,                     -- PR base for agent work; NULL = repo default branch (OSF-103)
     PRIMARY KEY (project_id, github_repo_id),
     FOREIGN KEY (installation_id, github_repo_id)
         REFERENCES installation_repos(installation_id, repo_id) ON DELETE CASCADE
@@ -110,6 +111,7 @@ CREATE TABLE project_repos (
 - The composite FK means the DB itself rejects allocating a repo the installation didn't grant; repo removal or uninstall cascades allocations away.
 - One repo may be in several projects (default; add `UNIQUE (github_repo_id)` to forbid).
 - `AllocateRepo` is one `INSERT … SELECT` joining `projects` (owner), `installation_repos`, `user_installations` (user may use it) and `github_installations` (not suspended).
+- `PATCH /projects/{id}/repos/{repo_id}` takes exactly one of `{"issues_sync": bool}` (github-issues.md) or `{"base_branch": string|null}` (owner; fresh login). The branch name must pass git's ref-name rules and be at most 255 bytes; `null` or `""` clears it. Audited as `repo.base_branch`; 404 for non-owners and repos not in the project.
 
 ## Security
 
