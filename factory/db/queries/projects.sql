@@ -7,13 +7,30 @@ SELECT * FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE
 -- Dashboard overview: one row per accessible project; archived tasks excluded,
 -- open = category <> done, in progress = category active, repos = allocations.
 -- name: ListProjectStats :many
+-- Open = not archived, not in a done column. blocked: the queue gate's rule
+-- (a blocker outside a done column); overdue: storefront isOverdue's.
 SELECT p.id, p.name, p.key, p.created_at, p.updated_at,
-       (SELECT count(*) FROM tasks t JOIN board_statuses s ON s.id = t.status_id
-         WHERE t.project_id = p.id AND t.archived_at IS NULL AND s.category <> 'done')::int AS open_tasks,
-       (SELECT count(*) FROM tasks t JOIN board_statuses s ON s.id = t.status_id
-         WHERE t.project_id = p.id AND t.archived_at IS NULL AND s.category = 'active')::int AS active_tasks,
-       (SELECT count(DISTINCT pr.github_repo_id) FROM project_repos pr WHERE pr.project_id = p.id)::int AS repos
+       c.open_tasks, c.active_tasks, c.todo_tasks, c.done_tasks, c.blocked_tasks,
+       c.not_actionable, c.awaiting_approval, c.overdue_tasks,
+       (SELECT count(DISTINCT pr.github_repo_id) FROM project_repos pr WHERE pr.project_id = p.id)::int AS repos,
+       (SELECT count(*) FROM task_claims k WHERE k.project_id = p.id AND k.lease_until > now())::int AS agents_working,
+       COALESCE((SELECT e.created_at FROM audit_events e WHERE e.project_id = p.id ORDER BY e.id DESC LIMIT 1), p.updated_at)::timestamptz AS last_activity_at
 FROM projects p
+CROSS JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE s.category <> 'done')::int AS open_tasks,
+           count(*) FILTER (WHERE s.category = 'active')::int AS active_tasks,
+           count(*) FILTER (WHERE s.category = 'todo')::int AS todo_tasks,
+           count(*) FILTER (WHERE s.category = 'done')::int AS done_tasks,
+           count(*) FILTER (WHERE s.category <> 'done' AND EXISTS (
+               SELECT 1 FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id
+               JOIN board_statuses bs ON bs.id = b.status_id
+               WHERE d.task_id = t.id AND bs.category <> 'done'))::int AS blocked_tasks,
+           count(*) FILTER (WHERE s.category <> 'done' AND t.actionable = false)::int AS not_actionable,
+           count(*) FILTER (WHERE s.category <> 'done' AND t.approval_required AND t.approved_at IS NULL)::int AS awaiting_approval,
+           count(*) FILTER (WHERE s.category <> 'done' AND t.due_at < current_date)::int AS overdue_tasks
+    FROM tasks t JOIN board_statuses s ON s.id = t.status_id
+    WHERE t.project_id = p.id AND t.archived_at IS NULL
+) c
 WHERE p.id IN (SELECT project_id FROM project_members WHERE user_id = $1)
 ORDER BY p.created_at DESC;
 
