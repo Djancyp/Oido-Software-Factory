@@ -330,6 +330,14 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		bases, err := q.ProjectRepoBases(ctx, ag.ProjectID)
+		if err != nil {
+			return err
+		}
+		repoBases := map[string]string{} // owner/name → PR base branch, only configured repos
+		for _, rb := range bases {
+			repoBases[rb.FullName] = rb.BaseBranch.String
+		}
 		ct := claimTaskJSON{ID: t.ID, Key: fmt.Sprintf("%s-%d", p, t.Number), Title: t.Title, Description: t.Description,
 			Priority: t.Priority, DueAt: t.DueAt, Source: "board"}
 		if t.IssueRepo != "" {
@@ -346,6 +354,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			"refinement":     refinement,        // the last refining agent's spec, "" if none
 			"feedback":       orEmpty(feedback), // CI failures / review requests to fix since the last claim
 			"repos":          orEmpty(repos),
+			"repo_bases":     repoBases,  // PRs target this branch; a repo not listed targets its default branch
 			"attachments":    atts,       // paths; GET /agent/claims/{id}/attachments/content?path=
 			"comments":       discussion, // the newest, oldest first; reply with POST /agent/claims/{id}/comments
 			"lease_until":    lease.LeaseUntil,
