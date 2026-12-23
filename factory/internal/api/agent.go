@@ -708,6 +708,44 @@ func validPaths(ps []string, max int, field string) string {
 	return ""
 }
 
+// resolveBlockers turns task keys ("OSF-9" or "9") into task IDs of c's
+// project; an unknown key, or c's own task, rejects the whole hand-back.
+func resolveBlockers(ctx context.Context, q *store.Queries, c store.TaskClaim, key string, keys []string) ([]pgtype.UUID, error) {
+	var ids []pgtype.UUID
+	for _, k := range keys {
+		n, err := strconv.ParseInt(strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(k)), key+"-"), 10, 32)
+		if err != nil || n <= 0 {
+			return nil, invalidErr(fmt.Sprintf("blocker %q is not a task key of this project", k))
+		}
+		id, err := q.TaskIDByNumber(ctx, store.TaskIDByNumberParams{ProjectID: c.ProjectID, Number: int32(n)})
+		if errors.Is(err, pgx.ErrNoRows) || id == c.TaskID {
+			return nil, invalidErr(fmt.Sprintf("blocker %q is not another task of this project", k))
+		} else if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// addBlockers records "c's task is blocked by each of ids" (source agent).
+// An edge that would close a cycle is the agent's mistake: it is dropped and
+// counted, the rest are kept. Callers hold the project lock.
+func addBlockers(ctx context.Context, q *store.Queries, c store.TaskClaim, ids []pgtype.UUID) (skipped int, err error) {
+	for _, bid := range ids {
+		if cycle, err := q.WouldCycle(ctx, store.WouldCycleParams{TaskID: c.TaskID, BlockerID: bid}); err != nil {
+			return 0, err
+		} else if cycle {
+			skipped++
+			continue
+		}
+		if _, err := q.AddDependency(ctx, store.AddDependencyParams{ProjectID: c.ProjectID, TaskID: c.TaskID, BlockerID: bid, Source: "agent"}); err != nil {
+			return 0, err
+		}
+	}
+	return skipped, nil
+}
+
 func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary string, b refineBody, u []usage) error {
 	if msg := b.validate(); msg != "" {
 		return invalidErr(msg)
@@ -717,19 +755,9 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 		return err
 	}
 	// Blockers first: an unknown key rejects the whole hand-back.
-	var blockers []pgtype.UUID
-	for _, k := range b.Blockers {
-		n, err := strconv.ParseInt(strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(k)), key+"-"), 10, 32)
-		if err != nil || n <= 0 {
-			return invalidErr(fmt.Sprintf("blocker %q is not a task key of this project", k))
-		}
-		id, err := q.TaskIDByNumber(ctx, store.TaskIDByNumberParams{ProjectID: c.ProjectID, Number: int32(n)})
-		if errors.Is(err, pgx.ErrNoRows) || id == c.TaskID {
-			return invalidErr(fmt.Sprintf("blocker %q is not another task of this project", k))
-		} else if err != nil {
-			return err
-		}
-		blockers = append(blockers, id)
+	blockers, err := resolveBlockers(ctx, q, c, key, b.Blockers)
+	if err != nil {
+		return err
 	}
 	if len(b.Split) > 0 {
 		if err := checkFilingCaps(ctx, q, c.ProjectID, c.TokenID, int64(len(b.Split))); err != nil {
@@ -748,17 +776,9 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 		blockers = append(blockers, t.ID)
 		split = append(split, fmt.Sprintf("%s-%d", key, t.Number))
 	}
-	var skipped int
-	for _, bid := range blockers {
-		if cycle, err := q.WouldCycle(ctx, store.WouldCycleParams{TaskID: c.TaskID, BlockerID: bid}); err != nil {
-			return err
-		} else if cycle {
-			skipped++ // the refiner's mistake: drop the edge, keep the rest
-			continue
-		}
-		if _, err := q.AddDependency(ctx, store.AddDependencyParams{ProjectID: c.ProjectID, TaskID: c.TaskID, BlockerID: bid, Source: "agent"}); err != nil {
-			return err
-		}
+	skipped, err := addBlockers(ctx, q, c, blockers)
+	if err != nil {
+		return err
 	}
 	protected, err := q.ProjectProtectedPaths(ctx, c.ProjectID)
 	if err != nil {
@@ -793,24 +813,37 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 	})
 }
 
-// release: {reason, note, usage?}. The task goes back where it was and is marked
-// not actionable, whatever the reason: otherwise the next claim would hand
-// the same task straight back. A person (or triage, after an edit) clears it.
+// release: {reason, note, blockers?, usage?}. The task goes back where it
+// was. blocked names the tasks it waits on (blockers, task keys): they become
+// dependency edges and the queue gate holds it until every one is done, then
+// hands it out again by itself. Any other reason, or a blocked release that
+// leaves no open blocker (all done already, or every edge would cycle), marks
+// it not actionable: otherwise the next claim would hand the same task
+// straight back. A person (or triage, after an edit) clears that.
 func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathID(w, r, "tid")
 	if !ok {
 		return
 	}
 	var b struct {
-		Reason string  `json:"reason"`
-		Note   string  `json:"note"`
-		Usage  []usage `json:"usage"`
+		Reason   string   `json:"reason"`
+		Note     string   `json:"note"`
+		Blockers []string `json:"blockers"`
+		Usage    []usage  `json:"usage"`
 	}
 	if !decode(w, r, &b) {
 		return
 	}
 	if b.Reason != "needs_info" && b.Reason != "blocked" && b.Reason != "failed" {
 		badRequest(w, "reason must be needs_info, blocked or failed")
+		return
+	}
+	switch {
+	case b.Reason == "blocked" && (len(b.Blockers) == 0 || len(b.Blockers) > 20):
+		badRequest(w, "name the blocking tickets (blockers, 1-20 task keys), or use needs_info")
+		return
+	case b.Reason != "blocked" && len(b.Blockers) > 0:
+		badRequest(w, "blockers are only for reason blocked")
 		return
 	}
 	if utf8.RuneCountInString(b.Note) > 4000 {
@@ -822,6 +855,16 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.withClaim(w, r, tid, func(ctx context.Context, q *store.Queries, c store.TaskClaim) error {
+		var blockers []pgtype.UUID
+		if len(b.Blockers) > 0 { // first: a bad key rejects the release, the claim stays
+			key, err := q.ProjectKeyByID(ctx, c.ProjectID)
+			if err != nil {
+				return err
+			}
+			if blockers, err = resolveBlockers(ctx, q, c, key, b.Blockers); err != nil {
+				return err
+			}
+		}
 		if c.Role == store.AgentRoleRefine {
 			// Back in the refine column it would be handed straight out again
 			// (the refine gate ignores actionable): park it in the first plain
@@ -835,10 +878,25 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		if err := handBack(ctx, q, c); err != nil {
 			return err
 		}
-		if err := q.SetTaskNotActionable(ctx, tid); err != nil {
+		skipped, err := addBlockers(ctx, q, c, blockers)
+		if err != nil {
 			return err
 		}
-		return event(ctx, q, c.ProjectID, tid, c.TokenID, "release", map[string]any{"role": c.Role, "reason": b.Reason, "note": b.Note, "usage": orEmpty(b.Usage)})
+		var open int32
+		if len(blockers) > 0 {
+			if open, err = q.CountOpenBlockers(ctx, tid); err != nil {
+				return err
+			}
+		}
+		if open == 0 {
+			if err := q.SetTaskNotActionable(ctx, tid); err != nil {
+				return err
+			}
+		}
+		return event(ctx, q, c.ProjectID, tid, c.TokenID, "release", map[string]any{
+			"role": c.Role, "reason": b.Reason, "note": b.Note, "blockers": orEmpty(b.Blockers),
+			"skipped_blockers": skipped, "usage": orEmpty(b.Usage),
+		})
 	})
 }
 

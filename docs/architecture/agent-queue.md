@@ -191,7 +191,7 @@ Agent (Bearer token) endpoints, the token fixes the project:
 | POST | `/agent/claim` | 200 task + description + blocker summaries + repos, or 204 nothing ready. `?repos=a/x,b/y`: only board tasks and issues of these repos (empty: board tasks only; not a project repo → 400). `?role=refine&key=OSF-9`: exactly that ticket if ready for refining (MCP `refine_bulk`); 404 not in this project, 409 claimed, 422 not ready |
 | POST | `/agent/claims/{tid}/heartbeat` | renew lease; 410 if expired/stolen. Also `complete`, `release`, `comments` and `attachments/content` take `?claim=<claim_id>` (below) |
 | POST | `/agent/claims/{tid}/complete` | `{branch?, pr_url?, summary}` → review column |
-| POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note}` |
+| POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note, blockers?}`. `blockers` (1-20 task keys) required with `blocked`, refused with any other reason; an unknown key → 400, claim kept |
 | POST | `/agent/tasks` | `{title, description?, from?}` → 201 `{id, key}`: a follow-up, filed at the top of the first `todo` column (newest first, board.md ADR-B08) with no priority and actionability unjudged, so it reaches the queue only via triage or a person; `from` = task it came from (same project); at most `filing_per_token` (default 20) per token and `filing_per_project` (default 100) across the project per 24 h, split parts included; past either, 429 with `Retry-After` and the reset time in the body (ADR-Q06) |
 
 ## Triage additions (questions.go / decide.go)
@@ -346,8 +346,12 @@ tasks not claimed).
      router sends `/api/factory/agent/` there without forwardAuth.
    - Complete moves the task to the next `active` column after the claimed one (In progress →
      Review), else it stays; never to `done`.
-   - Release (any reason) moves it back and sets `actionable = false`, so the next claim doesn't hand
-     the same task straight back; editing it re-triages (step 3).
+   - Release moves it back. `blocked` names the tasks it waits on (`blockers`): they become
+     `source = 'agent'` edges (a cycling one is dropped, counted in the audit event's
+     `skipped_blockers`), the gate holds it as `blocked` and hands it out again once every blocker
+     is done (OSF-86). Any other reason, or a `blocked` release left with no open blocker, sets
+     `actionable = false`, so the next claim doesn't hand the same task straight back; editing it
+     re-triages (step 3).
    - Any move by someone else drops the claim (trigger `task_claims_drop`); revoking a token expires
      its claims and the reaper (every 30 s) hands them back.
    - Owner UI: tokens in project settings (shown once), the agent's name on claimed cards, agent
