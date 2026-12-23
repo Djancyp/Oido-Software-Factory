@@ -296,6 +296,93 @@ func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposPara
 	return items, nil
 }
 
+const listProjectStats = `-- name: ListProjectStats :many
+SELECT p.id, p.name, p.key, p.created_at, p.updated_at,
+       c.open_tasks, c.active_tasks, c.todo_tasks, c.done_tasks, c.blocked_tasks,
+       c.not_actionable, c.awaiting_approval, c.overdue_tasks,
+       (SELECT count(DISTINCT pr.github_repo_id) FROM project_repos pr WHERE pr.project_id = p.id)::int AS repos,
+       (SELECT count(*) FROM task_claims k WHERE k.project_id = p.id AND k.lease_until > now())::int AS agents_working,
+       COALESCE((SELECT e.created_at FROM audit_events e WHERE e.project_id = p.id ORDER BY e.id DESC LIMIT 1), p.updated_at)::timestamptz AS last_activity_at
+FROM projects p
+CROSS JOIN LATERAL (
+    SELECT count(*) FILTER (WHERE s.category <> 'done')::int AS open_tasks,
+           count(*) FILTER (WHERE s.category = 'active')::int AS active_tasks,
+           count(*) FILTER (WHERE s.category = 'todo')::int AS todo_tasks,
+           count(*) FILTER (WHERE s.category = 'done')::int AS done_tasks,
+           count(*) FILTER (WHERE s.category <> 'done' AND EXISTS (
+               SELECT 1 FROM task_dependencies d JOIN tasks b ON b.id = d.blocker_id
+               JOIN board_statuses bs ON bs.id = b.status_id
+               WHERE d.task_id = t.id AND bs.category <> 'done'))::int AS blocked_tasks,
+           count(*) FILTER (WHERE s.category <> 'done' AND t.actionable = false)::int AS not_actionable,
+           count(*) FILTER (WHERE s.category <> 'done' AND t.approval_required AND t.approved_at IS NULL)::int AS awaiting_approval,
+           count(*) FILTER (WHERE s.category <> 'done' AND t.due_at < current_date)::int AS overdue_tasks
+    FROM tasks t JOIN board_statuses s ON s.id = t.status_id
+    WHERE t.project_id = p.id AND t.archived_at IS NULL
+) c
+WHERE p.id IN (SELECT project_id FROM project_members WHERE user_id = $1)
+ORDER BY p.created_at DESC
+`
+
+type ListProjectStatsRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	Name             string             `json:"name"`
+	Key              string             `json:"key"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	OpenTasks        int32              `json:"open_tasks"`
+	ActiveTasks      int32              `json:"active_tasks"`
+	TodoTasks        int32              `json:"todo_tasks"`
+	DoneTasks        int32              `json:"done_tasks"`
+	BlockedTasks     int32              `json:"blocked_tasks"`
+	NotActionable    int32              `json:"not_actionable"`
+	AwaitingApproval int32              `json:"awaiting_approval"`
+	OverdueTasks     int32              `json:"overdue_tasks"`
+	Repos            int32              `json:"repos"`
+	AgentsWorking    int32              `json:"agents_working"`
+	LastActivityAt   pgtype.Timestamptz `json:"last_activity_at"`
+}
+
+// Dashboard overview: one row per accessible project; archived tasks excluded,
+// open = category <> done, in progress = category active, repos = allocations.
+// Open = not archived, not in a done column. blocked: the queue gate's rule
+// (a blocker outside a done column); overdue: storefront isOverdue's.
+func (q *Queries) ListProjectStats(ctx context.Context, userID pgtype.UUID) ([]ListProjectStatsRow, error) {
+	rows, err := q.db.Query(ctx, listProjectStats, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectStatsRow
+	for rows.Next() {
+		var i ListProjectStatsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Key,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.OpenTasks,
+			&i.ActiveTasks,
+			&i.TodoTasks,
+			&i.DoneTasks,
+			&i.BlockedTasks,
+			&i.NotActionable,
+			&i.AwaitingApproval,
+			&i.OverdueTasks,
+			&i.Repos,
+			&i.AgentsWorking,
+			&i.LastActivityAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjects = `-- name: ListProjects :many
 
 SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id = $1) ORDER BY created_at DESC
@@ -329,51 +416,6 @@ func (q *Queries) ListProjects(ctx context.Context, userID pgtype.UUID) ([]Proje
 			&i.FilingPerToken,
 			&i.FilingPerProject,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listProjectStats = `-- name: ListProjectStats :many
-SELECT p.id, p.name, p.key, p.created_at, p.updated_at,
-       (SELECT count(*) FROM tasks t JOIN board_statuses s ON s.id = t.status_id
-         WHERE t.project_id = p.id AND t.archived_at IS NULL AND s.category <> 'done')::int AS open_tasks,
-       (SELECT count(*) FROM tasks t JOIN board_statuses s ON s.id = t.status_id
-         WHERE t.project_id = p.id AND t.archived_at IS NULL AND s.category = 'active')::int AS active_tasks,
-       (SELECT count(DISTINCT pr.github_repo_id) FROM project_repos pr WHERE pr.project_id = p.id)::int AS repos
-FROM projects p
-WHERE p.id IN (SELECT project_id FROM project_members WHERE user_id = $1)
-ORDER BY p.created_at DESC
-`
-
-type ListProjectStatsRow struct {
-	ID          pgtype.UUID        `json:"id"`
-	Name        string             `json:"name"`
-	Key         string             `json:"key"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-	OpenTasks   int32              `json:"open_tasks"`
-	ActiveTasks int32              `json:"active_tasks"`
-	Repos       int32              `json:"repos"`
-}
-
-// Dashboard overview: one row per accessible project; archived tasks excluded,
-// open = category <> done, in progress = category active, repos = allocations.
-func (q *Queries) ListProjectStats(ctx context.Context, userID pgtype.UUID) ([]ListProjectStatsRow, error) {
-	rows, err := q.db.Query(ctx, listProjectStats, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListProjectStatsRow
-	for rows.Next() {
-		var i ListProjectStatsRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.Key, &i.CreatedAt, &i.UpdatedAt, &i.OpenTasks, &i.ActiveTasks, &i.Repos); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
