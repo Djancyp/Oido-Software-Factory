@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -582,7 +583,7 @@ func TestBoardBulk(t *testing.T) {
 	bulk(400, "move", "", t1)
 	bulk(400, "priority", `,"priority":"meh"`, t1)
 	bulk(400, "tag", "", t1)
-	bulk(400, "delete", "", t1)
+	bulk(400, "delete", "", t1) // not archived
 	bulk(400, "archive", "")
 	over := make([]string, maxBulkTasks+1)
 	for i := range over {
@@ -623,6 +624,45 @@ func TestBoardBulk(t *testing.T) {
 	}
 	if !strings.Contains(detail, `"count": 2`) || !strings.Contains(detail, `-2", "`) || strings.Contains(detail, "secret") {
 		t.Fatalf("detail: %s", detail)
+	}
+
+	// delete: archived only (t1, t2 are; t3 isn't), all or nothing; linked tasks leave a tombstone
+	inst := time.Now().UnixNano()
+	repo := inst + 1
+	defer pool.Exec(ctx, "DELETE FROM github_installations WHERE id = $1", inst)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(sql, err)
+		}
+	}
+	exec("INSERT INTO github_installations (id, account_login, account_type) VALUES ($1, 'acme', 'User')", inst)
+	exec("INSERT INTO installation_repos (installation_id, repo_id, full_name, private) VALUES ($1, $2, 'acme/bulk', false)", inst, repo)
+	exec("INSERT INTO project_repos (project_id, installation_id, github_repo_id) VALUES ($1, $2, $3)", proj.ID, inst, repo)
+	exec(`INSERT INTO task_github (task_id, project_id, github_repo_id, issue_number, issue_node_id, snapshot, remote_updated_at)
+		VALUES ($1, $2, $3, 7, 'N7', '{"title":"x","body":"","closed":false,"labels":[]}', now())`, t2, proj.ID, repo)
+	tombstones := func() (n int) {
+		pool.QueryRow(ctx, "SELECT count(*) FROM github_ignored_issues WHERE github_repo_id = $1", repo).Scan(&n)
+		return
+	}
+	before = state()
+	bulk(400, "delete", "", t1, t2, t3) // t3 not archived
+	bulk(404, "delete", "", t1, t2, foreign)
+	bulk(404, "delete", "", t1, t2, unknown)
+	asJSON := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	if after := state(); asJSON(after) != asJSON(before) || tombstones() != 0 || events() != 5 {
+		t.Fatalf("failed deletes wrote: %d events, %d tombstones, %+v", events(), tombstones(), after)
+	}
+	bulk(204, "delete", "", t1, t2)
+	s = state()
+	if _, ok := s[t1]; ok || len(s) != 1 || tombstones() != 1 {
+		t.Fatalf("after delete: %d tombstones, %+v", tombstones(), s)
+	}
+	if err := pool.QueryRow(ctx, "SELECT detail::text FROM audit_events WHERE project_id = $1 AND action = 'task.bulk_delete'", proj.ID).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, `"count": 2`) {
+		t.Fatalf("delete detail: %s", detail)
 	}
 	must("DELETE", P, "", 204)
 	must("DELETE", OP, "", 204)

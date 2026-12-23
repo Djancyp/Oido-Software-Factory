@@ -18,7 +18,7 @@ import (
 const maxBulkTasks = 500
 
 type bulkBody struct {
-	Action   string             `json:"action"` // move | priority | tag | archive
+	Action   string             `json:"action"` // move | priority | tag | archive | delete
 	TaskIDs  []pgtype.UUID      `json:"task_ids"`
 	StatusID pgtype.UUID        `json:"status_id"` // move
 	Priority store.TaskPriority `json:"priority"`  // priority
@@ -41,8 +41,8 @@ func (b bulkBody) validate() string {
 		if !b.TagID.Valid {
 			return "tag_id required"
 		}
-	case b.Action != "archive":
-		return "action must be move, priority, tag or archive"
+	case b.Action != "archive" && b.Action != "delete":
+		return "action must be move, priority, tag, archive or delete"
 	}
 	return ""
 }
@@ -108,6 +108,19 @@ func (s *Server) bulkTasks(w http.ResponseWriter, r *http.Request) {
 				}
 				if _, err = q.MoveTask(ctx, store.MoveTaskParams{Position: last, ID: id, ProjectID: pid, StatusID: b.StatusID}); err != nil {
 					return err
+				}
+			case "delete": // archived only; linked tasks leave a tombstone, as single delete (ADR-I07)
+				if !t.ArchivedAt.Valid {
+					invalid = "only archived tasks can be deleted"
+					return errRollback
+				}
+				if _, err = q.IgnoreTaskIssue(ctx, store.IgnoreTaskIssueParams{TaskID: id, ProjectID: pid}); err != nil {
+					return err
+				}
+				if n, err := q.DeleteTask(ctx, store.DeleteTaskParams{ID: id, ID_2: pid, UserID: userID(ctx)}); err != nil {
+					return err
+				} else if n == 0 {
+					return pgx.ErrNoRows
 				}
 			case "priority", "archive":
 				patch := taskBody{}
