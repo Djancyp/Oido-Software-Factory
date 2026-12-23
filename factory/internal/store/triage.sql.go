@@ -91,7 +91,7 @@ func (q *Queries) DeleteTriageKey(ctx context.Context, arg DeleteTriageKeyParams
 const duplicateCandidates = `-- name: DuplicateCandidates :many
 WITH q AS (
     SELECT to_tsquery('english', string_agg(quote_literal(w), ' | ')) AS query
-    FROM unnest(tsvector_to_array(to_tsvector('english', $3::text))) AS w
+    FROM unnest(tsvector_to_array(to_tsvector('english', $4::text))) AS w
 )
 SELECT t.id, t.number, t.title, t.description
 FROM tasks t
@@ -100,11 +100,11 @@ WHERE t.project_id = $1 AND t.number < $2
   AND t.archived_at IS NULL AND s.category <> 'done'
   AND q.query IS NOT NULL
   AND to_tsvector('english', t.title || ' ' || t.description) @@ q.query
-  AND t.id IS DISTINCT FROM (SELECT x.parent_id FROM tasks x WHERE x.id = $4)
-  AND t.parent_id IS DISTINCT FROM $4
+  AND t.id IS DISTINCT FROM (SELECT x.parent_id FROM tasks x WHERE x.id = $3)
+  AND t.parent_id IS DISTINCT FROM $3
   AND NOT EXISTS (SELECT 1 FROM task_dependencies d
-                  WHERE (d.task_id = $4 AND d.blocker_id = t.id)
-                     OR (d.blocker_id = $4 AND d.task_id = t.id))
+                  WHERE (d.task_id = $3 AND d.blocker_id = t.id)
+                     OR (d.blocker_id = $3 AND d.task_id = t.id))
 ORDER BY ts_rank(to_tsvector('english', t.title || ' ' || t.description), q.query) DESC, t.number DESC
 LIMIT 10
 `
@@ -112,8 +112,8 @@ LIMIT 10
 type DuplicateCandidatesParams struct {
 	ProjectID pgtype.UUID `json:"project_id"`
 	Number    int32       `json:"number"`
-	Title     string      `json:"title"`
 	TaskID    pgtype.UUID `json:"task_id"`
+	Title     string      `json:"title"`
 }
 
 type DuplicateCandidatesRow struct {
@@ -132,8 +132,8 @@ func (q *Queries) DuplicateCandidates(ctx context.Context, arg DuplicateCandidat
 	rows, err := q.db.Query(ctx, duplicateCandidates,
 		arg.ProjectID,
 		arg.Number,
-		arg.Title,
 		arg.TaskID,
+		arg.Title,
 	)
 	if err != nil {
 		return nil, err

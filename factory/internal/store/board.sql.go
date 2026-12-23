@@ -143,6 +143,43 @@ func (q *Queries) AttachTagToTasks(ctx context.Context, arg AttachTagToTasksPara
 	return err
 }
 
+const countBoardTasks = `-- name: CountBoardTasks :many
+SELECT status_id, count(*)::int AS total FROM tasks
+WHERE project_id = $1 AND ($2::bool OR archived_at IS NULL)
+GROUP BY status_id
+`
+
+type CountBoardTasksParams struct {
+	ProjectID       pgtype.UUID `json:"project_id"`
+	IncludeArchived bool        `json:"include_archived"`
+}
+
+type CountBoardTasksRow struct {
+	StatusID pgtype.UUID `json:"status_id"`
+	Total    int32       `json:"total"`
+}
+
+// Tasks per status for the board's task_counts; the caller has checked membership.
+func (q *Queries) CountBoardTasks(ctx context.Context, arg CountBoardTasksParams) ([]CountBoardTasksRow, error) {
+	rows, err := q.db.Query(ctx, countBoardTasks, arg.ProjectID, arg.IncludeArchived)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountBoardTasksRow
+	for rows.Next() {
+		var i CountBoardTasksRow
+		if err := rows.Scan(&i.StatusID, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countStatuses = `-- name: CountStatuses :one
 SELECT count(*) FROM board_statuses WHERE project_id = $1
 `
@@ -371,6 +408,18 @@ func (q *Queries) DetachTag(ctx context.Context, arg DetachTagParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const firstTaskPosition = `-- name: FirstTaskPosition :one
+SELECT COALESCE(min(position), '')::text FROM tasks WHERE status_id = $1
+`
+
+// Top of a column, archived included (” = empty); new tasks go before it.
+func (q *Queries) FirstTaskPosition(ctx context.Context, statusID pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, firstTaskPosition, statusID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getAgentTokenOwner = `-- name: GetAgentTokenOwner :one
 SELECT user_id FROM agent_tokens WHERE id = $1 AND project_id = $2
 `
@@ -518,45 +567,110 @@ func (q *Queries) LastTaskPosition(ctx context.Context, statusID pgtype.UUID) (s
 	return column_1, err
 }
 
-const firstTaskPosition = `-- name: FirstTaskPosition :one
-SELECT COALESCE(min(position), '')::text FROM tasks WHERE status_id = $1
+const listBoardTasks = `-- name: ListBoardTasks :many
+
+
+SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
+       t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
+       t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
+       t.created_at, t.updated_at, t.parent_id,
+       st.total::int AS subtask_total, st.done::int AS subtask_done,
+       COALESCE((SELECT array_agg(tt.tag_id ORDER BY tt.tag_id) FROM task_tags tt WHERE tt.task_id = t.id), '{}')::uuid[] AS tag_ids,
+       COALESCE((SELECT array_agg(ta.user_id ORDER BY ta.user_id) FROM task_assignees ta WHERE ta.task_id = t.id), '{}')::uuid[] AS assignee_ids
+FROM board_statuses s
+JOIN projects p ON p.id = s.project_id
+CROSS JOIN LATERAL (
+    SELECT x.id, x.project_id, x.number, x.status_id, x.position, x.title, x.description, x.priority, x.start_at, x.due_at, x.estimate_min, x.archived_at, x.completed_at, x.created_at, x.updated_at, x.actionable, x.blast_radius, x.touches, x.refined_at, x.approval_required, x.approved_at, x.approved_by, x.parent_id FROM tasks x
+    WHERE x.project_id = $1 AND x.status_id = s.id
+      AND ($2::bool OR x.archived_at IS NULL)
+    ORDER BY x.position
+    LIMIT $3
+) t
+CROSS JOIN LATERAL (
+    SELECT count(*) AS total, count(c.completed_at) AS done FROM tasks c
+    WHERE c.project_id = t.project_id AND c.parent_id = t.id AND c.archived_at IS NULL
+) st
+WHERE s.project_id = $1
+  AND p.id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = $4)
+ORDER BY t.status_id, t.position
 `
 
-// Top of a column, archived included (” = empty); new tasks go before it.
-func (q *Queries) FirstTaskPosition(ctx context.Context, statusID pgtype.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, firstTaskPosition, statusID)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const countBoardTasks = `-- name: CountBoardTasks :many
-SELECT status_id, count(*)::int AS total FROM tasks
-WHERE project_id = $1 AND ($2::bool OR archived_at IS NULL)
-GROUP BY status_id
-`
-
-type CountBoardTasksParams struct {
+type ListBoardTasksParams struct {
 	ProjectID       pgtype.UUID `json:"project_id"`
 	IncludeArchived bool        `json:"include_archived"`
+	PerStatus       int32       `json:"per_status"`
+	UserID          pgtype.UUID `json:"user_id"`
 }
 
-type CountBoardTasksRow struct {
-	StatusID pgtype.UUID `json:"status_id"`
-	Total    int32       `json:"total"`
+type ListBoardTasksRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	Number           int32              `json:"number"`
+	StatusID         pgtype.UUID        `json:"status_id"`
+	Position         string             `json:"position"`
+	Title            string             `json:"title"`
+	Priority         TaskPriority       `json:"priority"`
+	Actionable       pgtype.Bool        `json:"actionable"`
+	BlastRadius      NullBlastRadius    `json:"blast_radius"`
+	AwaitingApproval bool               `json:"awaiting_approval"`
+	StartAt          pgtype.Date        `json:"start_at"`
+	DueAt            pgtype.Date        `json:"due_at"`
+	EstimateMin      pgtype.Int4        `json:"estimate_min"`
+	ArchivedAt       pgtype.Timestamptz `json:"archived_at"`
+	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ParentID         pgtype.UUID        `json:"parent_id"`
+	SubtaskTotal     int32              `json:"subtask_total"`
+	SubtaskDone      int32              `json:"subtask_done"`
+	TagIds           []pgtype.UUID      `json:"tag_ids"`
+	AssigneeIds      []pgtype.UUID      `json:"assignee_ids"`
 }
 
-// Tasks per status for the board's task_counts; the caller has checked membership.
-func (q *Queries) CountBoardTasks(ctx context.Context, arg CountBoardTasksParams) ([]CountBoardTasksRow, error) {
-	rows, err := q.db.Query(ctx, countBoardTasks, arg.ProjectID, arg.IncludeArchived)
+// ---------- tasks ----------
+// Board payload: no description (loaded with the detail sheet, ADR-B06).
+// ListBoardTasks and ListStatusTaskPage share this projection; keep them in
+// step. The page rows are picked first (keyset on status + position), then
+// tags, assignees and subtask totals are looked up per row, so neither the
+// order nor the LIMIT depends on those joins.
+// Bootstrap: the first per_status tasks of every status (the handler asks for
+// one more than it returns, to tell has_more), ordered by status, position.
+func (q *Queries) ListBoardTasks(ctx context.Context, arg ListBoardTasksParams) ([]ListBoardTasksRow, error) {
+	rows, err := q.db.Query(ctx, listBoardTasks,
+		arg.ProjectID,
+		arg.IncludeArchived,
+		arg.PerStatus,
+		arg.UserID,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []CountBoardTasksRow
+	var items []ListBoardTasksRow
 	for rows.Next() {
-		var i CountBoardTasksRow
-		if err := rows.Scan(&i.StatusID, &i.Total); err != nil {
+		var i ListBoardTasksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.StatusID,
+			&i.Position,
+			&i.Title,
+			&i.Priority,
+			&i.Actionable,
+			&i.BlastRadius,
+			&i.AwaitingApproval,
+			&i.StartAt,
+			&i.DueAt,
+			&i.EstimateMin,
+			&i.ArchivedAt,
+			&i.CompletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ParentID,
+			&i.SubtaskTotal,
+			&i.SubtaskDone,
+			&i.TagIds,
+			&i.AssigneeIds,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -642,130 +756,6 @@ func (q *Queries) ListStatusTaskPage(ctx context.Context, arg ListStatusTaskPage
 	var items []ListStatusTaskPageRow
 	for rows.Next() {
 		var i ListStatusTaskPageRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Number,
-			&i.StatusID,
-			&i.Position,
-			&i.Title,
-			&i.Priority,
-			&i.Actionable,
-			&i.BlastRadius,
-			&i.AwaitingApproval,
-			&i.StartAt,
-			&i.DueAt,
-			&i.EstimateMin,
-			&i.ArchivedAt,
-			&i.CompletedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.ParentID,
-			&i.SubtaskTotal,
-			&i.SubtaskDone,
-			&i.TagIds,
-			&i.AssigneeIds,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const rewriteTaskPositions = `-- name: RewriteTaskPositions :exec
-SELECT rewrite_task_positions($1::uuid, $2::bool)
-`
-
-type RewriteTaskPositionsParams struct {
-	StatusID    pgtype.UUID `json:"status_id"`
-	NewestFirst bool        `json:"newest_first"`
-}
-
-// Fresh short keys for one column (migration 000033); the caller holds the
-// project lock. newest_first = false keeps the current order (rebalance).
-func (q *Queries) RewriteTaskPositions(ctx context.Context, arg RewriteTaskPositionsParams) error {
-	_, err := q.db.Exec(ctx, rewriteTaskPositions, arg.StatusID, arg.NewestFirst)
-	return err
-}
-
-const listBoardTasks = `-- name: ListBoardTasks :many
-
-SELECT t.id, t.number, t.status_id, t.position, t.title, t.priority, t.actionable,
-       t.blast_radius, (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting_approval,
-       t.start_at, t.due_at, t.estimate_min, t.archived_at, t.completed_at,
-       t.created_at, t.updated_at, t.parent_id,
-       st.total::int AS subtask_total, st.done::int AS subtask_done,
-       COALESCE((SELECT array_agg(tt.tag_id ORDER BY tt.tag_id) FROM task_tags tt WHERE tt.task_id = t.id), '{}')::uuid[] AS tag_ids,
-       COALESCE((SELECT array_agg(ta.user_id ORDER BY ta.user_id) FROM task_assignees ta WHERE ta.task_id = t.id), '{}')::uuid[] AS assignee_ids
-FROM board_statuses s
-JOIN projects p ON p.id = s.project_id
-CROSS JOIN LATERAL (
-    SELECT x.id, x.project_id, x.number, x.status_id, x.position, x.title, x.description, x.priority, x.start_at, x.due_at, x.estimate_min, x.archived_at, x.completed_at, x.created_at, x.updated_at, x.actionable, x.blast_radius, x.touches, x.refined_at, x.approval_required, x.approved_at, x.approved_by, x.parent_id FROM tasks x
-    WHERE x.project_id = $1 AND x.status_id = s.id
-      AND ($2::bool OR x.archived_at IS NULL)
-    ORDER BY x.position
-    LIMIT $3
-) t
-CROSS JOIN LATERAL (
-    SELECT count(*) AS total, count(c.completed_at) AS done FROM tasks c
-    WHERE c.project_id = t.project_id AND c.parent_id = t.id AND c.archived_at IS NULL
-) st
-WHERE s.project_id = $1
-  AND p.id IN (SELECT pm.project_id FROM project_members pm WHERE pm.user_id = $4)
-ORDER BY t.status_id, t.position
-`
-
-type ListBoardTasksParams struct {
-	ProjectID       pgtype.UUID `json:"project_id"`
-	IncludeArchived bool        `json:"include_archived"`
-	PerStatus       int32       `json:"per_status"`
-	UserID          pgtype.UUID `json:"user_id"`
-}
-
-type ListBoardTasksRow struct {
-	ID               pgtype.UUID        `json:"id"`
-	Number           int32              `json:"number"`
-	StatusID         pgtype.UUID        `json:"status_id"`
-	Position         string             `json:"position"`
-	Title            string             `json:"title"`
-	Priority         TaskPriority       `json:"priority"`
-	Actionable       pgtype.Bool        `json:"actionable"`
-	BlastRadius      NullBlastRadius    `json:"blast_radius"`
-	AwaitingApproval bool               `json:"awaiting_approval"`
-	StartAt          pgtype.Date        `json:"start_at"`
-	DueAt            pgtype.Date        `json:"due_at"`
-	EstimateMin      pgtype.Int4        `json:"estimate_min"`
-	ArchivedAt       pgtype.Timestamptz `json:"archived_at"`
-	CompletedAt      pgtype.Timestamptz `json:"completed_at"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-	ParentID         pgtype.UUID        `json:"parent_id"`
-	SubtaskTotal     int32              `json:"subtask_total"`
-	SubtaskDone      int32              `json:"subtask_done"`
-	TagIds           []pgtype.UUID      `json:"tag_ids"`
-	AssigneeIds      []pgtype.UUID      `json:"assignee_ids"`
-}
-
-// ---------- tasks ----------
-// Bootstrap: the first per_status tasks of every status (the handler asks for
-// one more than it returns, to tell has_more), ordered by status, position.
-func (q *Queries) ListBoardTasks(ctx context.Context, arg ListBoardTasksParams) ([]ListBoardTasksRow, error) {
-	rows, err := q.db.Query(ctx, listBoardTasks,
-		arg.ProjectID,
-		arg.IncludeArchived,
-		arg.PerStatus,
-		arg.UserID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListBoardTasksRow
-	for rows.Next() {
-		var i ListBoardTasksRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Number,
@@ -1192,6 +1182,22 @@ type RemoveWatcherParams struct {
 
 func (q *Queries) RemoveWatcher(ctx context.Context, arg RemoveWatcherParams) error {
 	_, err := q.db.Exec(ctx, removeWatcher, arg.ProjectID, arg.TaskID, arg.UserID)
+	return err
+}
+
+const rewriteTaskPositions = `-- name: RewriteTaskPositions :exec
+SELECT rewrite_task_positions($1::uuid, $2::bool)
+`
+
+type RewriteTaskPositionsParams struct {
+	StatusID    pgtype.UUID `json:"status_id"`
+	NewestFirst bool        `json:"newest_first"`
+}
+
+// Fresh short keys for one column (migration 000033); the caller holds the
+// project lock. newest_first = false keeps the current order (rebalance).
+func (q *Queries) RewriteTaskPositions(ctx context.Context, arg RewriteTaskPositionsParams) error {
+	_, err := q.db.Exec(ctx, rewriteTaskPositions, arg.StatusID, arg.NewestFirst)
 	return err
 }
 
