@@ -6,36 +6,10 @@ import { useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Item, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
+import { ATTENTION, type ProjectStats } from "@/components/factory/project-stats";
 import { cn } from "@/lib/utils";
 
-// GET /projects/stats, one row per project the user is a member of.
-export type ProjectStats = {
-  id: string;
-  name: string;
-  key: string;
-  updated_at: string;
-  open_tasks: number;
-  active_tasks: number;
-  todo_tasks: number;
-  done_tasks: number;
-  blocked_tasks: number;
-  not_actionable: number;
-  awaiting_approval: number;
-  overdue_tasks: number;
-  agents_working: number;
-  repos: number;
-  last_activity_at: string;
-};
-
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
-// What waits on a person, in the order a person should look at it.
-export const ATTENTION = [
-  { field: "awaiting_approval", label: (n: number) => `${n} awaiting approval` },
-  { field: "not_actionable", label: (n: number) => `${n} needs info` },
-  { field: "blocked_tasks", label: (n: number) => `${n} blocked` },
-  { field: "overdue_tasks", label: (n: number) => `${n} overdue` },
-] as const;
 
 // "3 h ago", in the browser only: the server's clock and locale would
 // render a different string and break hydration. The full time is the title.
