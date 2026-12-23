@@ -5,7 +5,14 @@ RUN npm ci
 
 # ── Dev ──────────────────────────────────────────────────────────
 FROM base AS dev
-COPY . .
+# Run as the image's `node` user (uid 1000, the usual host uid, so the
+# ./storefront:/app bind mount stays writable). /app is chowned so the
+# anonymous volumes /app/node_modules and /app/.next are created node-owned;
+# volumes created by an older root image keep root ownership: recreate them
+# with `docker compose -f docker-compose.dev.yml rm -sfv storefront`.
+RUN mkdir -p /app/.next && chown -R node:node /app
+COPY --chown=node:node . .
+USER node
 CMD ["npm", "run", "dev"]
 
 # ── Build ────────────────────────────────────────────────────────
