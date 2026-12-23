@@ -324,7 +324,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 	logf, err := os.OpenFile(filepath.Join(".osf/logs", key+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		log.Printf("%s %s: %v", key, cl.Role, err)
-		release(c, o, cl, "failed", "osf run: "+err.Error(), nil)
+		release(c, o, cl, "failed", "osf run: "+err.Error(), nil, nil)
 		return
 	}
 	defer logf.Close()
@@ -350,7 +350,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 	wt, base, err := worktree(ctx, root, cl)
 	if err != nil {
 		say("worktree: %v", err)
-		release(c, o, cl, "failed", "osf run couldn't make a worktree: "+err.Error(), nil)
+		release(c, o, cl, "failed", "osf run couldn't make a worktree: "+err.Error(), nil, nil)
 		return
 	}
 	fetch := "not downloaded"
@@ -372,11 +372,11 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 			return
 		case ctx.Err() != nil:
 			say("stopped; worktree kept: %s", wt)
-			release(c, o, cl, "failed", "osf run was stopped", used)
+			release(c, o, cl, "failed", "osf run was stopped", nil, used)
 			return
 		case errors.Is(agentCtx.Err(), context.DeadlineExceeded): // no retry: it would spend another timeout
 			say("timed out after %s; worktree kept: %s", o.timeout, wt)
-			release(c, o, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout), used)
+			release(c, o, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout), nil, used)
 			return
 		}
 		stage := "agent: "
@@ -384,7 +384,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 			if reason, _ := res["release"].(string); reason != "" {
 				note, _ := res["note"].(string)
 				say("agent gives it back (%s): %s; worktree kept: %s", reason, note, wt)
-				release(c, o, cl, reason, note, used)
+				release(c, o, cl, reason, note, strs(res["blockers"]), used)
 				return
 			}
 			res, stage, err = handBack(ctx, c, wt, base, cl, res, used)
@@ -412,7 +412,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 		}
 		if attempt > o.retries || ctx.Err() != nil {
 			say("%s%v; worktree kept: %s", stage, err, wt)
-			release(c, o, cl, "failed", stage+oneLine(err.Error()), used)
+			release(c, o, cl, "failed", stage+oneLine(err.Error()), nil, used)
 			return
 		}
 		say("retrying, attempt %d of %d; previous error: %s%v", attempt+1, o.retries+1, stage, err)
@@ -545,10 +545,19 @@ func rebaseOnDefault(ctx context.Context, wt, branch string) (base, lease string
 // release gives the ticket back with what its agent runs used, and tells
 // the person why. ponytail: a lost lease (410) sends nothing, so that usage
 // is only in .osf/logs/{KEY}.log; add a usage-only call if lost leases are common.
-func release(c *client, o runOpts, cl claim, reason, note string, used []runUsage) {
+// A blocked release the factory refuses (no or bad blockers) is retried once
+// as needs_info with its answer in the note: else the claim stays held until
+// the lease runs out.
+func release(c *client, o runOpts, cl claim, reason, note string, blockers []string, used []runUsage) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := c.release(ctx, cl, reason, note, used); err != nil && !isStatus(err, 410) {
+	err := c.release(ctx, cl, reason, note, blockers, used)
+	var refused *apiError
+	if reason == "blocked" && errors.As(err, &refused) && refused.Status == 400 {
+		reason, note = "needs_info", strings.TrimSpace(note+"\n\nosf run: released as needs_info, the factory refused blocked: "+refused.Msg)
+		err = c.release(ctx, cl, reason, note, nil, used)
+	}
+	if err != nil && !isStatus(err, 410) {
 		log.Printf("%s: release: %v", cl.Task.Key, err)
 	}
 	notify(o, cl.Task.Key, reason, note)
@@ -688,7 +697,8 @@ func runPrompt(cl claim, fetch string) string {
 			"Your final answer is ONLY this JSON object:\n"+
 			"{\"summary\": what changed and why, at most 4000 characters (it becomes the PR description), \"checks\": [\"<command>: pass|fail\"]}\n", cl.Branch, cl.Task.Key)
 	}
-	b.WriteString("If you can't finish, answer instead {\"release\": \"needs_info|blocked|failed\", \"note\": why, or the question for a person}.\n\n")
+	b.WriteString("If you can't finish, answer instead {\"release\": \"needs_info|blocked|failed\", \"note\": why, or the question for a person, " +
+		"\"blockers\": [keys of the tickets it waits on, e.g. \"OSF-9\"; required with blocked]}. Waiting on something that isn't a ticket: needs_info.\n\n")
 	b.WriteString(ticketData(cl, fetch))
 	return b.String()
 }

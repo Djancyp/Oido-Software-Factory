@@ -56,8 +56,11 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   `--retries` times (default 1), keeping the claim and heartbeat. Each retry logs the attempt and
   previous error and appends that failure to the prompt. After the last attempt, the ticket is
   released as failed with that attempt's note. The agent's `{"release": "needs_info|blocked|failed",
-  "note"}`, a lost lease (410), Ctrl-C and an agent timeout are not retried: the explicit release
-  hands back with that reason and note, 410 stops the agent with nothing released, Ctrl-C releases
+  "note", "blockers"?}`, a lost lease (410), Ctrl-C and an agent timeout are not retried: the explicit
+  release hands back with that reason, note and blockers (`blocked` needs the keys of the tickets it
+  waits on; the factory then hands it out again once they are done; a `blocked` the factory refuses,
+  400, is sent once more as `needs_info` with the factory's answer in the note, so the claim isn't
+  held until its lease runs out), 410 stops the agent with nothing released, Ctrl-C releases
   every held ticket ("osf run was stopped"), and a timeout releases at once (a retry would spend
   another `--timeout`).
 - **Environment.** Agents read untrusted ticket and repo text (prompt injection), and the `git
@@ -124,7 +127,8 @@ Final answer, one JSON object:
   (committing is optional: the daemon commits the rest);
 - refine: the refinement body (`summary`, `blast_radius`, `acceptance`, `touches`, `blockers`,
   `priority`, `split`), validated by the factory as for `osf done --refine`;
-- either: `{"release": "needs_info", "note": "the question"}`.
+- either: `{"release": "needs_info", "note": "the question"}`, or `{"release": "blocked", "note":
+  "why", "blockers": ["OSF-9"]}` when it waits on other tickets.
 
 ## Not built
 
