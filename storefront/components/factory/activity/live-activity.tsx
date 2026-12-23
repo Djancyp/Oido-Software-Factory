@@ -2,12 +2,21 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { ActivityRow, When } from "@/components/factory/activity/activity-row";
+import { ActivityRow, TIME } from "@/components/factory/activity/activity-row";
 import { activityQuery, merge, type ActivityFilters, type ActivityPage } from "@/components/factory/activity/model";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
-const FULL: Intl.DateTimeFormatOptions = { dateStyle: "full" };
+// "Today", "Yesterday", "Monday, December 21" (year only when not this one).
+function dayLabel(iso: string) {
+  const d = new Date(iso);
+  const now = new Date();
+  const days = Math.round((new Date(now.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  const year = d.getFullYear() === now.getFullYear() ? undefined : "numeric";
+  return d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year });
+}
 
 // Live project activity (audit.md step 5). The project's event stream says
 // `activity` when the audit trail grows: fetch what's after the newest event
@@ -128,17 +137,19 @@ export function LiveActivity({
       <CardContent className="flex flex-col gap-3">
         {error && <p className="text-sm text-destructive">Couldn&apos;t load the latest activity; it will retry on the next update.</p>}
         {events.length === 0 ? (
-          <p className="text-muted-foreground">Nothing here yet.</p>
+          <p className="text-muted-foreground">
+            {fq.replace(/(^|&)order=\w+/, "") ? "Nothing matches these filters. Try clearing them." : "Nothing here yet. Activity shows up once someone works on a ticket."}
+          </p>
         ) : (
-          <ol aria-label={`Project activity, ${asc ? "oldest" : "newest"} first`} aria-live="polite" className="flex flex-col gap-3">
+          <ol aria-label={`Project activity, ${asc ? "oldest" : "newest"} first`} aria-live="polite" className="flex flex-col">
             {events.map((e, i) => (
               <Fragment key={e.id}>
                 {mounted && (i === 0 || day(e.created_at) !== day(events[i - 1].created_at)) && (
-                  <li role="presentation" className="mt-2 border-b pb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground first:mt-0">
-                    <When iso={e.created_at} options={FULL} />
+                  <li role="presentation" className="sticky top-0 z-10 -mx-1 mt-4 mb-3 bg-card px-1 py-1.5 text-sm font-semibold first:mt-0">
+                    <h3>{dayLabel(e.created_at)}</h3>
                   </li>
                 )}
-                <ActivityRow e={e} projectId={projectId} />
+                <ActivityRow e={e} projectId={projectId} time={TIME} />
               </Fragment>
             ))}
           </ol>

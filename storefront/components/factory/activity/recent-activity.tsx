@@ -22,7 +22,7 @@ export function RecentActivity({ projectId, page }: { projectId: string; page: A
         {page.events.length === 0 ? (
           <p className="text-muted-foreground">Nothing here yet.</p>
         ) : (
-          <ol aria-label="Recent project activity" className="flex flex-col gap-3">
+          <ol aria-label="Recent project activity" className="flex flex-col">
             {page.events.map((e) => (
               <ActivityRow key={e.id} e={e} projectId={projectId} />
             ))}

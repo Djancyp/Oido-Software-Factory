@@ -34,7 +34,7 @@ export function ActivityFilterBar({ filters, members }: { filters: ActivityFilte
         </NativeSelect>
       </Field>
       <Field className="w-auto">
-        <FieldLabel htmlFor="activity-actor">Who</FieldLabel>
+        <FieldLabel htmlFor="activity-actor">Done by</FieldLabel>
         <NativeSelect id="activity-actor" value={filters.actor ?? ""} onChange={(e) => set({ actor: e.target.value })}>
           {options(ACTORS)}
         </NativeSelect>

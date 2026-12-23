@@ -6,8 +6,10 @@ import {
   CheckIcon,
   CircleDotIcon,
   ExternalLinkIcon,
+  GitPullRequestIcon,
   EyeIcon,
   EyeOffIcon,
+  PencilIcon,
   PlusIcon,
   SparklesIcon,
   Trash2Icon,
@@ -16,7 +18,7 @@ import {
   XIcon,
 } from "lucide-react";
 import Link from "next/link";
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 
 import {
   answerSuggestion,
@@ -33,6 +35,7 @@ import {
   undoTriage,
   updateTask,
 } from "@/app/factory/projects/[id]/board/actions";
+import { Said, When } from "@/components/factory/activity/activity-row";
 import { sumUsage, usageLine, usageTotal } from "@/components/factory/activity/model";
 import { TaskAttachments } from "@/components/factory/files/task-attachments";
 import { Badge } from "@/components/ui/badge";
@@ -107,9 +110,11 @@ export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6"
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
 export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
+  // focus the panel, not the title: opening a task is for reading first
+  const panel = useRef<HTMLDivElement>(null);
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent side="right" className="w-full gap-0 overflow-y-auto data-[side=right]:sm:max-w-xl">
+      <SheetContent ref={panel} initialFocus={panel} side="right" className="w-full gap-0 overflow-y-auto outline-none data-[side=right]:sm:max-w-xl">
         {task && "notFound" in task ? (
           <SheetHeader>
             <SheetTitle>Task not found</SheetTitle>
@@ -197,8 +202,8 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
       <FieldGroup className="gap-5 p-4">
         {error && <FieldError role="alert">{error}</FieldError>}
 
-        <div className="grid grid-cols-2 gap-4">
-          <Field>
+        <div className="grid grid-cols-6 gap-4">
+          <Field className="col-span-3">
             <FieldLabel htmlFor="task-status">Status</FieldLabel>
             <NativeSelect
               id="task-status"
@@ -213,7 +218,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
               ))}
             </NativeSelect>
           </Field>
-          <Field>
+          <Field className="col-span-3">
             <FieldLabel htmlFor="task-priority">Priority</FieldLabel>
             <NativeSelect
               id="task-priority"
@@ -229,7 +234,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
               <NativeSelectOption value="none">No priority</NativeSelectOption>
             </NativeSelect>
           </Field>
-          <Field>
+          <Field className="col-span-2">
             <FieldLabel htmlFor="task-start">Start date</FieldLabel>
             <Input
               id="task-start"
@@ -239,7 +244,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
               onBlur={(e) => save("start_at", e.currentTarget.value || null)}
             />
           </Field>
-          <Field>
+          <Field className="col-span-2">
             <FieldLabel htmlFor="task-due">Due date</FieldLabel>
             <Input
               id="task-due"
@@ -249,8 +254,8 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
               onBlur={(e) => save("due_at", e.currentTarget.value || null)}
             />
           </Field>
-          <Field>
-            <FieldLabel htmlFor="task-estimate">Estimate (minutes)</FieldLabel>
+          <Field className="col-span-2">
+            <FieldLabel htmlFor="task-estimate">Estimate (min)</FieldLabel>
             <Input
               id="task-estimate"
               type="number"
@@ -294,18 +299,6 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
             />
           </div>
         </Field>
-
-        <SubtasksSection
-          task={task}
-          projectKey={projectKey}
-          subtasks={subtasks}
-          progress={progress}
-          statusName={statusName}
-          taskHref={taskHref}
-          disabled={pending}
-          onAdd={(title) => run(() => createTask(projectId, task.status_id, title, task.id))}
-          onClearParent={() => run(() => updateTask(projectId, task.id, { parent_id: null }))}
-        />
 
         <Field>
           <FieldLabel id="task-assignees-label">Assignees</FieldLabel>
@@ -364,144 +357,21 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
           </div>
         </Field>
 
-        <TaskChecklist projectId={projectId} taskId={task.id} items={task.checklist ?? []} disabled={pending} run={run} />
+        <DescriptionField description={task.description} maxLength={gh ? 65536 : 100000} onSave={(v) => save("description", v)} />
 
-        <Field>
-          <FieldLabel htmlFor="task-actionable">Ready for an agent</FieldLabel>
-          <NativeSelect
-            id="task-actionable"
-            className="w-full"
-            value={task.actionable == null ? "" : String(task.actionable)}
-            onChange={(e) => save("actionable", e.currentTarget.value === "" ? null : e.currentTarget.value === "true")}
-            aria-describedby="task-actionable-desc"
-          >
-            <NativeSelectOption value="">Not judged yet</NativeSelectOption>
-            <NativeSelectOption value="true">Actionable: clear scope and done criteria</NativeSelectOption>
-            <NativeSelectOption value="false">Not actionable: needs more detail</NativeSelectOption>
-          </NativeSelect>
-          <FieldDescription id="task-actionable-desc">
-            {!queue
-              ? "Agents only take tasks from a column marked for agents."
-              : queue.rank
-                ? `${queue.role === "refine" ? "Refine" : "Agent"} queue position #${queue.rank}.`
-                : `Agents skip it: ${holdText(queue.reasons)}.`}
-          </FieldDescription>
-        </Field>
-
-        {task.blast_radius && (
-          <Field>
-            <FieldLabel id="task-refined-label">Refinement</FieldLabel>
-            <p className="text-sm" aria-labelledby="task-refined-label">
-              Blast radius: <span className="font-medium">{task.blast_radius}</span>
-              {task.refined_at && (
-                <span className="text-muted-foreground">
-                  {" "}
-                  · refined {new Date(task.refined_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
-                </span>
-              )}
-            </p>
-            {!!task.touches?.length && (
-              <ul className="flex flex-wrap gap-1 text-xs" aria-label="Paths it changes">
-                {task.touches.map((p) => (
-                  <li key={p} className="rounded bg-muted px-1.5 py-0.5 font-mono">
-                    {p}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {(() => {
-              const cmp = unpredicted(task.touches, task.agent_events);
-              if (!cmp) return null;
-              return cmp.extra.length === 0 ? (
-                <FieldDescription>The coding agent changed {cmp.touched.length} file(s), all within these paths.</FieldDescription>
-              ) : (
-                <div className="flex flex-col gap-1">
-                  <FieldDescription>
-                    The coding agent also changed {cmp.extra.length} file(s) the refinement didn&apos;t predict:
-                  </FieldDescription>
-                  <ul className="flex flex-wrap gap-1 text-xs" aria-label="Changed outside the predicted paths">
-                    {cmp.extra.map((p) => (
-                      <li key={p} className="rounded bg-orange-100 px-1.5 py-0.5 font-mono text-orange-800 dark:bg-orange-950 dark:text-orange-300">
-                        {p}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              );
-            })()}
-            {task.approval_required &&
-              (task.approved_at ? (
-                <FieldDescription>Approved for coding agents.</FieldDescription>
-              ) : (
-                <div className="flex flex-wrap items-center gap-2">
-                  <FieldDescription className="flex-1">
-                    Held for approval: high blast radius or a protected path. Coding agents skip it until a member
-                    approves.
-                  </FieldDescription>
-                  <Button size="sm" disabled={pending} onClick={() => run(() => approveTask(projectId, task.id))}>
-                    <CheckIcon data-icon="inline-start" />
-                    Approve
-                  </Button>
-                </div>
-              ))}
-          </Field>
-        )}
-
-        {!!prs?.length && (
-          <Field>
-            <FieldLabel id="task-prs-label">Pull requests</FieldLabel>
-            <ul className="flex flex-col gap-1 text-sm" aria-labelledby="task-prs-label">
-              {prs.map((p) => (
-                <li key={p.url}>
-                  <a href={p.url} target="_blank" rel="noreferrer noopener" className="text-primary underline-offset-4 hover:underline">
-                    #{p.number} {p.title}
-                  </a>{" "}
-                  <span className="text-muted-foreground">
-                    ({[p.state, p.checks ? `checks ${p.checks}` : p.state === "open" && "no CI", p.review_state && p.review_state.replace("_", " ")].filter(Boolean).join(", ")})
-                    {p.checks && (
-                      <>
-                        {" "}
-                        <CheckCategory kind="static" state={p.static_checks} url={p.static_url} />,{" "}
-                        <CheckCategory kind="dynamic" state={p.dynamic_checks} url={p.dynamic_url} />
-                      </>
-                    )}
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <FieldDescription>Linked because the title or branch names {projectKey}-{task.number}. Merging moves the task to Done.</FieldDescription>
-          </Field>
-        )}
-
-        {!!task.agent_events?.length && <AgentActivity events={task.agent_events} />}
-
-        <DependencySection
+        <SubtasksSection
           task={task}
           projectKey={projectKey}
-          // the sheet's own GET carries blocker_ids even when a blocker is off the board (archived)
-          blockers={task.blocker_ids ?? deps?.blockers ?? []}
-          blocks={deps?.blocks ?? []}
-          allTasks={allTasks ?? []}
+          subtasks={subtasks}
+          progress={progress}
+          statusName={statusName}
+          taskHref={taskHref}
           disabled={pending}
-          onSet={(blockerId, on) => run(() => setBlocker(projectId, task.id, blockerId, on))}
+          onAdd={(title) => run(() => createTask(projectId, task.status_id, title, task.id))}
+          onClearParent={() => run(() => updateTask(projectId, task.id, { parent_id: null }))}
         />
 
-        {triageEnabled && (
-          <TriageSection
-            triage={task.triage}
-            disabled={pending}
-            onRun={() => run(() => triageTask(projectId, task.id))}
-            onAnswer={(i, accept) => run(() => answerSuggestion(projectId, task.triage!.run!.id, i, accept))}
-            onUndo={() => run(() => undoTriage(projectId, task.triage!.run!.id))}
-          />
-        )}
-
-        <GitHubSection
-          github={gh}
-          repos={syncedRepos}
-          disabled={pending || archived}
-          onCreate={(repoId) => run(() => createIssue(projectId, task.id, repoId))}
-        />
+        <TaskChecklist projectId={projectId} taskId={task.id} items={task.checklist ?? []} disabled={pending} run={run} />
 
         {task.attachments && (
           <TaskAttachments
@@ -514,31 +384,150 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
           />
         )}
 
-        <Field>
-          <FieldLabel htmlFor="task-description">Description</FieldLabel>
-          <div
-            role="region"
-            aria-label="Description preview"
-            className="rounded-md border bg-muted/30 px-3 py-2 text-sm [&_a]:font-medium [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 hover:[&_a]:no-underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&_h1]:mt-3 [&_h1]:mb-1 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mt-3 [&_h2]:mb-1 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mt-2 [&_h3]:mb-1 [&_h3]:text-sm [&_h3]:font-semibold [&_hr]:my-3 [&_li]:my-0.5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_p]:leading-relaxed [&_p]:first:mt-0 [&_p]:last:mb-0 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-xs [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:my-2 [&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_td]:border [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:bg-muted [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-medium [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul.contains-task-list]:list-none [&_ul.contains-task-list]:pl-0 [&_li.task-list-item_input]:mr-1 [&_li.task-list-item_input]:align-middle"
-          >
-            {task.description.trim() ? (
-              markdown(task.description)
-            ) : (
-              <p className="text-muted-foreground">Nothing to preview yet.</p>
-            )}
-          </div>
-          <Textarea
-            id="task-description"
-            defaultValue={task.description}
-            maxLength={gh ? 65536 : 100000}
-            rows={10}
-            placeholder="Add details, acceptance criteria, links… (Markdown)"
-            className="min-h-40 font-mono text-sm"
-            onBlur={(e) => save("description", e.currentTarget.value)}
-          />
-        </Field>
+        <Section title="Agents">
+          <Field>
+            <FieldLabel htmlFor="task-actionable">Ready for an agent</FieldLabel>
+            <NativeSelect
+              id="task-actionable"
+              className="w-full"
+              value={task.actionable == null ? "" : String(task.actionable)}
+              onChange={(e) => save("actionable", e.currentTarget.value === "" ? null : e.currentTarget.value === "true")}
+              aria-describedby="task-actionable-desc"
+            >
+              <NativeSelectOption value="">Not judged yet</NativeSelectOption>
+              <NativeSelectOption value="true">Actionable: clear scope and done criteria</NativeSelectOption>
+              <NativeSelectOption value="false">Not actionable: needs more detail</NativeSelectOption>
+            </NativeSelect>
+            <FieldDescription id="task-actionable-desc">
+              {!queue
+                ? "Agents only take tasks from a column marked for agents."
+                : queue.rank
+                  ? `${queue.role === "refine" ? "Refine" : "Agent"} queue position #${queue.rank}.`
+                  : `Agents skip it: ${holdText(queue.reasons)}.`}
+            </FieldDescription>
+          </Field>
 
-        <Comments projectId={projectId} taskId={task.id} comments={task.comments ?? []} />
+          {task.blast_radius && (
+            <Field>
+              <FieldLabel id="task-refined-label">Refinement</FieldLabel>
+              <p className="text-sm" aria-labelledby="task-refined-label">
+                Blast radius: <span className="font-medium">{task.blast_radius}</span>
+                {task.refined_at && (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    · refined {new Date(task.refined_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+                  </span>
+                )}
+              </p>
+              {!!task.touches?.length && (
+                <ul className="flex flex-wrap gap-1 text-xs" aria-label="Paths it changes">
+                  {task.touches.map((p) => (
+                    <li key={p} className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                      {p}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {(() => {
+                const cmp = unpredicted(task.touches, task.agent_events);
+                if (!cmp) return null;
+                return cmp.extra.length === 0 ? (
+                  <FieldDescription>The coding agent changed {cmp.touched.length} file(s), all within these paths.</FieldDescription>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    <FieldDescription>
+                      The coding agent also changed {cmp.extra.length} file(s) the refinement didn&apos;t predict:
+                    </FieldDescription>
+                    <ul className="flex flex-wrap gap-1 text-xs" aria-label="Changed outside the predicted paths">
+                      {cmp.extra.map((p) => (
+                        <li key={p} className="rounded bg-orange-100 px-1.5 py-0.5 font-mono text-orange-800 dark:bg-orange-950 dark:text-orange-300">
+                          {p}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
+              {task.approval_required &&
+                (task.approved_at ? (
+                  <FieldDescription>Approved for coding agents.</FieldDescription>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FieldDescription className="flex-1">
+                      Held for approval: high blast radius or a protected path. Coding agents skip it until a member
+                      approves.
+                    </FieldDescription>
+                    <Button size="sm" disabled={pending} onClick={() => run(() => approveTask(projectId, task.id))}>
+                      <CheckIcon data-icon="inline-start" />
+                      Approve
+                    </Button>
+                  </div>
+                ))}
+            </Field>
+          )}
+
+          {!!prs?.length && (
+            <Field>
+              <FieldLabel id="task-prs-label">Pull requests</FieldLabel>
+              <ul className="flex flex-col gap-1 text-sm" aria-labelledby="task-prs-label">
+                {prs.map((p) => (
+                  <li key={p.url}>
+                    <a href={p.url} target="_blank" rel="noreferrer noopener" className="text-primary underline-offset-4 hover:underline">
+                      #{p.number} {p.title}
+                    </a>{" "}
+                    <span className="text-muted-foreground">
+                      ({[p.state, p.checks ? `checks ${p.checks}` : p.state === "open" && "no CI", p.review_state && p.review_state.replace("_", " ")].filter(Boolean).join(", ")})
+                      {p.checks && (
+                        <>
+                          {" "}
+                          <CheckCategory kind="static" state={p.static_checks} url={p.static_url} />,{" "}
+                          <CheckCategory kind="dynamic" state={p.dynamic_checks} url={p.dynamic_url} />
+                        </>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <FieldDescription>Linked because the title or branch names {projectKey}-{task.number}. Merging moves the task to Done.</FieldDescription>
+            </Field>
+          )}
+
+          {!!task.agent_events?.length && <AgentActivity events={task.agent_events} />}
+
+          {triageEnabled && (
+            <TriageSection
+              triage={task.triage}
+              disabled={pending}
+              onRun={() => run(() => triageTask(projectId, task.id))}
+              onAnswer={(i, accept) => run(() => answerSuggestion(projectId, task.triage!.run!.id, i, accept))}
+              onUndo={() => run(() => undoTriage(projectId, task.triage!.run!.id))}
+            />
+          )}
+        </Section>
+
+        <Section title="Links">
+          <DependencySection
+            task={task}
+            projectKey={projectKey}
+            // the sheet's own GET carries blocker_ids even when a blocker is off the board (archived)
+            blockers={task.blocker_ids ?? deps?.blockers ?? []}
+            blocks={deps?.blocks ?? []}
+            allTasks={allTasks ?? []}
+            disabled={pending}
+            onSet={(blockerId, on) => run(() => setBlocker(projectId, task.id, blockerId, on))}
+          />
+
+          <GitHubSection
+            github={gh}
+            repos={syncedRepos}
+            disabled={pending || archived}
+            onCreate={(repoId) => run(() => createIssue(projectId, task.id, repoId))}
+          />
+        </Section>
+
+        <Section>
+          <Comments projectId={projectId} taskId={task.id} comments={task.comments ?? []} />
+        </Section>
       </FieldGroup>
 
       <SheetFooter className="mt-auto flex-row justify-between border-t">
@@ -564,6 +553,60 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
         />
       </SheetFooter>
     </>
+  );
+}
+
+// A divider and heading between groups of fields.
+function Section({ title, children }: { title?: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-5 border-t pt-5" aria-label={title}>
+      {title && <h3 className="text-base font-semibold">{title}</h3>}
+      {children}
+    </section>
+  );
+}
+
+const PROSE = "text-sm [&_a]:font-medium [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 hover:[&_a]:no-underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&_h1]:mt-3 [&_h1]:mb-1 [&_h1]:text-base [&_h1]:font-semibold [&_h2]:mt-3 [&_h2]:mb-1 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mt-2 [&_h3]:mb-1 [&_h3]:text-sm [&_h3]:font-semibold [&_hr]:my-3 [&_li]:my-0.5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_p]:leading-relaxed [&_p]:first:mt-0 [&_p]:last:mb-0 [&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:font-mono [&_pre]:text-xs [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_table]:my-2 [&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_td]:border [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:bg-muted [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_th]:font-medium [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul.contains-task-list]:list-none [&_ul.contains-task-list]:pl-0 [&_li.task-list-item_input]:mr-1 [&_li.task-list-item_input]:align-middle";
+
+// Rendered Markdown; "Edit" swaps in the textarea, leaving it saves.
+function DescriptionField({ description, maxLength, onSave }: { description: string; maxLength: number; onSave: (v: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const empty = !description.trim();
+  return (
+    <Field>
+      <div className="flex items-center justify-between">
+        <FieldLabel htmlFor="task-description">Description</FieldLabel>
+        {!editing && !empty && (
+          <Button variant="ghost" size="xs" onClick={() => setEditing(true)}>
+            <PencilIcon data-icon="inline-start" />
+            Edit
+          </Button>
+        )}
+      </div>
+      {editing ? (
+        <Textarea
+          id="task-description"
+          autoFocus
+          defaultValue={description}
+          maxLength={maxLength}
+          rows={10}
+          placeholder="Add details, acceptance criteria, links… (Markdown)"
+          className="min-h-40 font-mono text-sm"
+          onBlur={(e) => {
+            onSave(e.currentTarget.value);
+            setEditing(false);
+          }}
+        />
+      ) : empty ? (
+        <Button id="task-description" variant="outline" className="h-16 justify-start border-dashed text-muted-foreground" onClick={() => setEditing(true)}>
+          Add a description: what to change and how to tell it&apos;s done
+        </Button>
+      ) : (
+        <div role="region" aria-label="Description" className={PROSE}>
+          {markdown(description)}
+        </div>
+      )}
+    </Field>
   );
 }
 
@@ -826,27 +869,27 @@ function AgentActivity({ events }: { events: AgentEvent[] }) {
     <Field>
       <FieldLabel id="agent-activity-label">Agent activity</FieldLabel>
       {usage.length > 0 && <FieldDescription>Agent runs used {usageTotal(sumUsage(usage))}, as reported by the agent</FieldDescription>}
-      <ul className="flex flex-col gap-2 text-sm" aria-labelledby="agent-activity-label">
+      <ul className="ml-1 flex flex-col gap-3 text-sm" aria-labelledby="agent-activity-label">
         {events.map((e, i) => (
-          <li key={i} className="flex flex-col gap-0.5">
-            <span>
-              <span className="font-medium">
-                {e.kind === "feedback" ? (e.detail?.source === "review" ? "Review" : "CI") : e.agent || "A revoked agent"}
-              </span>{" "}
-              {AGENT_EVENT[e.kind] ?? e.kind}
-              {e.kind === "release" && e.detail?.reason && `: ${RELEASE_REASON[e.detail.reason] ?? e.detail.reason}`}
-              <span className="text-muted-foreground">
-                {" "}
-                · {new Date(e.created_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+          <li key={i} className="relative flex flex-col gap-1.5 border-l pb-1 pl-4 before:absolute before:top-1.5 before:-left-[4.5px] before:size-2 before:rounded-full before:bg-muted-foreground/60">
+            <div className="flex items-baseline justify-between gap-3">
+              <span>
+                <span className="font-medium">
+                  {e.kind === "feedback" ? (e.detail?.source === "review" ? "Review" : "CI") : e.agent || "A revoked agent"}
+                </span>{" "}
+                {AGENT_EVENT[e.kind] ?? e.kind}
+                {e.kind === "release" && e.detail?.reason && `: ${RELEASE_REASON[e.detail.reason] ?? e.detail.reason}`}
               </span>
-            </span>
-            {(e.detail?.summary || e.detail?.note) && (
-              <span className="whitespace-pre-wrap text-muted-foreground">{e.detail.summary || e.detail.note}</span>
-            )}
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                <When iso={e.created_at} />
+              </span>
+            </div>
+            {(e.detail?.summary || e.detail?.note) && <Said text={(e.detail.summary || e.detail.note)!} />}
             {e.detail?.pr_url && (
-              <a href={e.detail.pr_url} target="_blank" rel="noreferrer noopener" className="w-fit text-primary underline-offset-4 hover:underline">
-                {e.detail.pr_url}
-              </a>
+              <Button variant="outline" size="xs" className="w-fit" render={<a href={e.detail.pr_url} target="_blank" rel="noreferrer noopener" />} nativeButton={false}>
+                <GitPullRequestIcon aria-hidden />
+                View pull request {e.detail.pr_url.match(/\/pull\/(\d+)/)?.[1]?.replace(/^/, "#")}
+              </Button>
             )}
             {e.detail?.branch && <span className="font-mono text-xs text-muted-foreground">{e.detail.branch}</span>}
             {e.kind === "claim" && clientText(e.detail?.client) && (
