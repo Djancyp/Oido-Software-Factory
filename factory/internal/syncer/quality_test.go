@@ -252,6 +252,8 @@ func TestClassify(t *testing.T) {
 		{"Typecheck (web)", "github-actions", "static"},
 		{"CodeQL", "github-advanced-security", "static"},
 		{"Go vet and tests", "github-actions", "static"}, // first word that matches
+		{"static / gitleaks", "github-actions", "static"}, // reusable workflow: "<caller job> / <job>"
+		{"SonarCloud Code Analysis", "github-actions", "static"},
 		{"unit tests", "github-actions", "dynamic"},
 		{"e2e / playwright", "github-actions", "dynamic"},
 		{"codecov/patch", "codecov", "dynamic"},

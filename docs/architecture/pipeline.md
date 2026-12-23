@@ -226,15 +226,17 @@ person. A team needs:
 
 ### ADR-P08: Static analysis as a shared CI workflow, not a factory sandbox
 
-Status: **Draft** (2026-12-23).
+Status: **Accepted** (2026-12-23).
 
 - **Context:** the user wants static code quality on every project, configured in one place. Options
   weighed: SonarQube, a check job in each repo, and a factory sandbox that runs scanners itself.
 - **Decision:** keep ADR-P04, where CI runs the checks and the factory reads them. Ship one versioned,
-  reusable static workflow (Semgrep, gitleaks, plus the repo's own lint), point
-  `templates/ci/osf-ci.yml` at it, and add `sonar sonarcloud sonarqube gitleaks` to the static words
-  in `syncer/quality.go`. PR scans are diff-aware (`--baseline-commit`), so only new findings fail.
-  This repo runs a `semgrep` job in `.github/workflows/ci.yml` as the first case.
+  reusable static workflow, `.github/workflows/osf-static.yml` (Semgrep, gitleaks), point
+  `templates/ci/osf-ci.yml` at it by SHA, and add `sonar sonarcloud sonarqube gitleaks` to the static
+  words in `factory/internal/syncer/quality.go`. PR scans are diff-aware (Semgrep's
+  `--baseline-commit`, gitleaks on the PR's commit range), so only new findings fail. Each repo's own
+  lint jobs stay where they are; the classifier already counts them as static. This repo's
+  `.github/workflows/ci.yml` is the first caller.
 - **Alternatives:**
   - _SonarQube:_ Community Build analyses only main, and PR analysis needs the paid Developer
     Edition. Self-hosting adds Postgres and Elasticsearch (about 2–4 GB RAM). SonarCloud is free only
