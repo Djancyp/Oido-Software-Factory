@@ -209,6 +209,13 @@ CREATE TABLE task_tags (
   every status with `created_at DESC, id DESC`, the API reuses it (order kept) to rebalance. Index
   `tasks_status_page_idx (project_id, status_id, position)` serves archived-inclusive pages and counts;
   live pages use `tasks_board_idx`. The down migration drops both but keeps the rewritten keys.
+- Newest first everywhere (OSF-101, migration 000041): every path that adds a task to a column
+  without an explicit `after_id` puts it on top (`store.Queries.TopTaskPosition` / `MoveTaskToTop`):
+  create, bulk move (in selection order), agent hand-offs and releases, syncer imports and
+  open/close moves, triage status moves and their undo, and the card menu / task sheet status
+  picker. Migration 000041 re-keys every column once more with `rewrite_task_positions(id, true)`,
+  since columns filled by moves (Done) had been appended to and read oldest first. Drag and drop
+  still places a card where it is dropped.
 - Phase 2 still to add: `task_events` (activity, append-only JSONB `change`).
 
 ## Security

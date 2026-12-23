@@ -210,7 +210,7 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
               id="task-status"
               className="w-full"
               value={task.status_id}
-              onChange={(e) => onMove(e.currentTarget.value)} // board appends it to that column
+              onChange={(e) => onMove(e.currentTarget.value)} // board puts it on top of that column
             >
               {statuses.map((s) => (
                 <NativeSelectOption key={s.id} value={s.id}>

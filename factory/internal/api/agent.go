@@ -30,7 +30,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
-	"github.com/Djancyp/Oido-Software-Factory/factory/internal/board"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/notify"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/queue"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
@@ -293,7 +292,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			} else if err != nil {
 				return err
 			}
-			if err := moveToColumnEnd(ctx, q, ag.ProjectID, t.ID, to); err != nil {
+			if err := moveToColumnTop(ctx, q, ag.ProjectID, t.ID, to); err != nil {
 				return err
 			}
 		}
@@ -570,7 +569,7 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 		}
 		next, err := q.NextActiveStatus(ctx, c.StatusID)
 		if err == nil {
-			err = moveToColumnEnd(ctx, q, c.ProjectID, tid, next)
+			err = moveToColumnTop(ctx, q, c.ProjectID, tid, next)
 		} else if errors.Is(err, pgx.ErrNoRows) {
 			err = nil // no later active column: it stays
 		}
@@ -797,7 +796,7 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 		}
 	}
 	if next, err := q.FirstRoleStatus(ctx, store.FirstRoleStatusParams{ProjectID: c.ProjectID, AgentRole: store.NullAgentRole{AgentRole: store.AgentRoleCode, Valid: true}}); err == nil {
-		if err := moveToColumnEnd(ctx, q, c.ProjectID, c.TaskID, next); err != nil {
+		if err := moveToColumnTop(ctx, q, c.ProjectID, c.TaskID, next); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) { // no code column: it stays
@@ -1144,7 +1143,7 @@ func handBack(ctx context.Context, q *store.Queries, c store.TaskClaim) error {
 	} else if err != nil {
 		return err
 	}
-	return moveToColumnEnd(ctx, q, c.ProjectID, c.TaskID, c.FromStatus)
+	return moveToColumnTop(ctx, q, c.ProjectID, c.TaskID, c.FromStatus)
 }
 
 // ---------- helpers ----------
@@ -1175,17 +1174,10 @@ func fileAgentTask(ctx context.Context, q *store.Queries, pid, tok pgtype.UUID, 
 	return t, event(ctx, q, pid, t.ID, tok, "file", detail)
 }
 
-func moveToColumnEnd(ctx context.Context, q *store.Queries, pid, tid, sid pgtype.UUID) error {
-	last, err := q.LastTaskPosition(ctx, sid)
-	if err != nil {
-		return err
-	}
-	pos, err := board.KeyBetween(last, "")
-	if err != nil {
-		return err
-	}
-	_, err = q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: tid, ProjectID: pid, StatusID: sid})
-	return err
+// moveToColumnTop: columns read newest first (OSF-101), so a task an agent
+// moves lands on top of the target column.
+func moveToColumnTop(ctx context.Context, q *store.Queries, pid, tid, sid pgtype.UUID) error {
+	return q.MoveTaskToTop(ctx, pid, tid, sid)
 }
 
 // event records an agent's action on a task in the audit trail.
