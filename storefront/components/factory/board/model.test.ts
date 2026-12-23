@@ -2,7 +2,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { afterIdOf, extendSelection, isOverdue, pruneSelection, reduce, subtaskProgress, toggleSelection, toView, unpredicted, type Board, type Status, type Task } from "./model.ts";
+import { afterIdOf, canBulkDelete, extendSelection, isOverdue, pruneSelection, reduce, subtaskProgress, toggleSelection, toView, unpredicted, type Board, type Status, type Task } from "./model.ts";
+
+test("bulk delete: only when every selected task is archived", () => {
+  const tasks = [
+    { id: "a", archived_at: "2026-01-01" },
+    { id: "b", archived_at: "2026-01-02" },
+    { id: "c", archived_at: null },
+  ];
+  assert.equal(canBulkDelete(["a", "b"], tasks), true);
+  assert.equal(canBulkDelete(["a", "c"], tasks), false);
+  assert.equal(canBulkDelete([], tasks), false);
+  assert.equal(canBulkDelete(["a", "zz"], tasks), false);
+});
 
 test("selection: ids that left the screen are pruned, order kept", () => {
   const sel = ["c", "a", "b"];

@@ -540,8 +540,8 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
           {archived ? "Restore" : "Archive"}
         </Button>
         <DeleteButton
-          disabled={pending || Boolean(gh)}
-          disabledReason={gh && "Linked to a GitHub issue: archive it, or close the issue."}
+          disabled={pending}
+          note={gh ? "The GitHub issue stays open and is no longer synced." : undefined}
           label={key}
           onConfirm={() =>
             run(async () => {
@@ -614,29 +614,28 @@ function DescriptionField({ description, maxLength, onSave }: { description: str
 function DeleteButton({
   label,
   disabled,
-  disabledReason,
+  note,
   onConfirm,
 }: {
   label: string;
   disabled: boolean;
-  disabledReason?: string | null;
+  note?: string; // shown with the confirm
   onConfirm: () => void;
 }) {
   const [armed, setArmed] = useState(false);
   if (!armed) {
     return (
-      <div className="flex items-center gap-2">
-        {disabledReason && <span className="text-xs text-muted-foreground">{disabledReason}</span>}
-        <Button variant="ghost" className="text-destructive" disabled={disabled} onClick={() => setArmed(true)}>
-          <Trash2Icon data-icon="inline-start" />
-          Delete
-        </Button>
-      </div>
+      <Button variant="ghost" className="text-destructive" disabled={disabled} onClick={() => setArmed(true)}>
+        <Trash2Icon data-icon="inline-start" />
+        Delete
+      </Button>
     );
   }
   return (
     <div className="flex items-center gap-2" role="group" aria-label={`Confirm deleting ${label}`}>
-      <span className="text-sm text-muted-foreground">Delete permanently?</span>
+      <span className="text-sm text-muted-foreground">
+        Delete permanently?{note && <span className="block text-xs">{note}</span>}
+      </span>
       <Button variant="ghost" onClick={() => setArmed(false)}>
         Cancel
       </Button>

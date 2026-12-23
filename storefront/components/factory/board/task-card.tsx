@@ -2,8 +2,18 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArchiveIcon, BanIcon, BotIcon, CalendarIcon, CheckIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, ListChecksIcon, SparklesIcon, TriangleAlertIcon } from "lucide-react";
+import { ArchiveIcon, ArchiveRestoreIcon, BanIcon, BotIcon, CalendarIcon, CheckIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, ListChecksIcon, SparklesIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,7 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "cn";
 
-import type { ComponentProps } from "react";
+import { useState, type ComponentProps } from "react";
 import type { Member } from "@/lib/types";
 
 import { shouldOpenTaskCard } from "./task-card-events";
@@ -134,6 +144,8 @@ export type CardProps = {
   statuses: Status[];
   onMove: (statusId: string) => void;
   onArchive: () => void;
+  onRestore: () => void; // archived cards
+  onDelete: () => void; // archived cards, permanent
   onOpen: () => void;
   // multi-select for bulk actions
   selected?: boolean;
@@ -143,12 +155,13 @@ export type CardProps = {
 
 type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & Omit<ComponentProps<"div">, keyof CardProps>;
 
-export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, checklist, projectKey, tags, members, statuses, onMove, onArchive, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, checklist, projectKey, tags, members, statuses, onMove, onArchive, onRestore, onDelete, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
   const taskTags = (task.tag_ids ?? []).map((id) => tags[id]).filter(Boolean);
   const subtasks = subtaskProgress(task);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   return (
     <div
@@ -225,12 +238,50 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={onArchive}>
-                <ArchiveIcon />
-                Archive
-              </DropdownMenuItem>
+              {task.archived_at ? (
+                <>
+                  <DropdownMenuItem onClick={onRestore}>
+                    <ArchiveRestoreIcon />
+                    Restore
+                  </DropdownMenuItem>
+                  <DropdownMenuItem variant="destructive" onClick={() => setConfirmDelete(true)}>
+                    <Trash2Icon />
+                    Delete permanently
+                  </DropdownMenuItem>
+                </>
+              ) : (
+                <DropdownMenuItem onClick={onArchive}>
+                  <ArchiveIcon />
+                  Archive
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
+        )}
+        {confirmDelete && (
+          <AlertDialog open onOpenChange={setConfirmDelete}>
+            {/* portalled, but React events still bubble to the card: keep clicks, drags and keys off it */}
+            <AlertDialogContent
+              data-task-card-actions=""
+              onPointerDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  Delete {projectKey}-{task.number} permanently?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  This can&apos;t be undone.{github && " The GitHub issue stays open and is no longer synced."}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction variant="destructive" onClick={() => { setConfirmDelete(false); onDelete(); }}>
+                  Delete
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         )}
       </div>
 

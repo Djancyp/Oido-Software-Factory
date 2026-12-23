@@ -1,6 +1,6 @@
 "use client";
 
-import { ArchiveIcon, ArrowRightIcon, FlagIcon, TagIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightIcon, FlagIcon, TagIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import {
@@ -30,6 +30,8 @@ export function BulkBar({
   onPriority,
   onTag,
   onArchive,
+  canDelete,
+  onDelete,
   onClear,
 }: {
   count: number;
@@ -40,9 +42,12 @@ export function BulkBar({
   onPriority: (priority: Priority) => void;
   onTag: (tagId: string) => void;
   onArchive: () => void;
+  canDelete: boolean; // every selected task is archived
+  onDelete: () => void;
   onClear: () => void;
 }) {
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<"archive" | "delete" | null>(null);
+  const del = confirming === "delete";
   const noun = count === 1 ? "task" : "tasks";
   return (
     <div
@@ -79,33 +84,43 @@ export function BulkBar({
           </DropdownMenuItem>
         ))}
       </Menu>
-      <Button variant="outline" size="sm" disabled={pending} onClick={() => setConfirming(true)}>
+      <Button variant="outline" size="sm" disabled={pending} onClick={() => setConfirming("archive")}>
         <ArchiveIcon data-icon="inline-start" />
         Archive
       </Button>
+      {canDelete && (
+        <Button variant="destructive" size="sm" disabled={pending} onClick={() => setConfirming("delete")}>
+          <Trash2Icon data-icon="inline-start" />
+          Delete
+        </Button>
+      )}
       <Button variant="ghost" size="icon-sm" aria-label="Clear selection" onClick={onClear}>
         <XIcon />
       </Button>
 
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+      <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Archive {count} {noun}?
+              {del ? "Delete" : "Archive"} {count} {noun}{del && " permanently"}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              They leave the board but are kept. “Show archived” in the filter bar brings them back into view.
+              {del
+                ? "This can't be undone. Linked GitHub issues stay open and are no longer synced."
+                : "They leave the board but are kept. “Show archived” in the filter bar brings them back into view."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
+              variant={del ? "destructive" : "default"}
               onClick={() => {
-                setConfirming(false);
-                onArchive();
+                setConfirming(null);
+                if (del) onDelete();
+                else onArchive();
               }}
             >
-              Archive
+              {del ? "Delete" : "Archive"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
