@@ -68,14 +68,16 @@ const createProject = `-- name: CreateProject :one
 WITH p AS (
     INSERT INTO projects (owner_id, name, key) VALUES ($1, $2, $3) RETURNING id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project
 ), s AS (
-    INSERT INTO board_statuses (project_id, name, color, category, position)
-    SELECT p.id, d.name, d.color, d.category::status_category, d.position
+    INSERT INTO board_statuses (project_id, name, color, category, position, agent_role, triage_hint)
+    SELECT p.id, d.name, d.color, d.category::status_category, d.position, d.agent_role::agent_role, d.triage_hint
     FROM p CROSS JOIN (VALUES
-        ('To do',       '#87909e', 'todo',   'a1'),
-        ('In progress', '#5b8def', 'active', 'a2'),
-        ('Review',      '#f59e0b', 'active', 'a3'),
-        ('Done',        '#22c55e', 'done',   'a4')
-    ) AS d(name, color, category, position)
+        ('To do',            '#87909e', 'todo',   'a1', NULL,     NULL),
+        ('Refine',           '#a855f7', 'todo',   'a2', 'refine', 'Work items that are not refined yet'),
+        ('Ready for agents', '#06b6d4', 'todo',   'a3', 'code',   NULL),
+        ('In progress',      '#5b8def', 'active', 'a4', NULL,     NULL),
+        ('Review',           '#f59e0b', 'active', 'a5', NULL,     NULL),
+        ('Done',             '#22c55e', 'done',   'a6', NULL,     NULL)
+    ) AS d(name, color, category, position, agent_role, triage_hint)
 )
 SELECT id, owner_id, name, created_at, updated_at, key, next_task_number, protected_paths, check_categories, auto_merge_enabled, auto_merge_max_blast, auto_merge_require_approval, auto_merge_method, filing_per_token, filing_per_project FROM p
 `

@@ -14,7 +14,8 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 **Phase 1 — Board MVP**
 - Statuses per project: create, rename, recolor, reorder, delete (tasks must move first), each with a
   category `todo | active | done` (ClickUp's "Not started / Active / Done"). New project → seeded
-  `To do`, `In progress`, `Review`, `Done`.
+  `To do`, `Refine` (agent role refine), `Ready for agents` (agent role code), `In progress`, `Review`, `Done`
+  (OSF-92; existing projects keep their columns).
 - Optional WIP limit per status (shown as `3/5`, column turns warning colour when over; not enforced).
 - Collapse a column (per-user UI state, localStorage).
 - Tasks: title, markdown description, priority (`urgent | high | normal | low | none`), start date,

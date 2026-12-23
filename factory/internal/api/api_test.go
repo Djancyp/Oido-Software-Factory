@@ -93,11 +93,11 @@ func TestProjectsFlow(t *testing.T) {
 
 	// Board schema (migration 000002): seeded workflow, key, cross-project FKs.
 	var key, statuses string
-	if err := pool.QueryRow(ctx, `SELECT p.key, string_agg(s.name, ',' ORDER BY s.position)
+	if err := pool.QueryRow(ctx, `SELECT p.key, string_agg(s.name || ':' || s.category || ':' || coalesce(s.agent_role::text, '-'), ',' ORDER BY s.position)
 		FROM projects p JOIN board_statuses s ON s.project_id = p.id WHERE p.id = $1 GROUP BY p.key`, p.ID).Scan(&key, &statuses); err != nil {
 		t.Fatal(err)
 	}
-	if key != "SHO" || statuses != "To do,In progress,Review,Done" {
+	if key != "SHO" || statuses != "To do:todo:-,Refine:todo:refine,Ready for agents:todo:code,In progress:active:-,Review:active:-,Done:done:-" {
 		t.Fatalf("board seed: key %q statuses %q", key, statuses)
 	}
 	var other string

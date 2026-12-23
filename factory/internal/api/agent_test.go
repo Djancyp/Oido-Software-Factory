@@ -81,10 +81,11 @@ func TestAgentFlow(t *testing.T) {
 		Statuses []struct{ ID, Name string }
 	}
 	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
-	inProgress, review := b.Statuses[1].ID, b.Statuses[2].ID
-	var ready struct{ ID string }
-	must(do(alice, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`), 201, "ready col", &ready)
-	must(do(alice, "PATCH", P+"/statuses/"+ready.ID, `{"agent_role":"code"}`), 200, "flag ready")
+	inProgress, review := b.Statuses[3].ID, b.Statuses[4].ID
+	ready := b.Statuses[2] // seeded Ready for agents, agent_role code
+	var backlog struct{ ID string } // status.create and status.update for the audit checks below
+	must(do(alice, "POST", P+"/statuses", `{"name":"Backlog","category":"todo"}`), 201, "backlog col", &backlog)
+	must(do(alice, "PATCH", P+"/statuses/"+backlog.ID, `{"name":"Later"}`), 200, "rename backlog")
 
 	// --- tokens: owner-only, shown once, hash never listed
 	var tok, tok2 struct{ ID, Token string }
@@ -424,10 +425,8 @@ func TestAgentFlow(t *testing.T) {
 
 	// --- refine role: vague ticket → refiner → code column, actionable, spec in the code claim
 	must(ag(tok2.Token, "POST", "/agent/claim?role=review", ""), 400, "bad role")
-	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 204, "no refine column yet")
-	var refineCol struct{ ID string }
-	must(do(alice, "POST", P+"/statuses", `{"name":"Refine","category":"todo"}`), 201, "refine col", &refineCol)
-	must(do(alice, "PATCH", P+"/statuses/"+refineCol.ID, `{"agent_role":"refine"}`), 200, "flag refine")
+	must(ag(tok2.Token, "POST", "/agent/claim?role=refine", ""), 204, "seeded Refine column empty")
+	refineCol := b.Statuses[1] // seeded Refine, agent_role refine
 	var vague, vague2 task
 	// new tasks go on top: Slow, created last, is first in the column
 	must(do(alice, "POST", P+"/tasks", `{"title":"Ugly","status_id":"`+refineCol.ID+`"}`), 201, "vague2", &vague2)
@@ -823,8 +822,9 @@ func TestClaimByKey(t *testing.T) {
 	call(owner, user, "POST", "/projects", `{"name":"Elsewhere"}`, &other)
 	defer pool.Exec(ctx, "DELETE FROM projects WHERE id = ANY($1)", []string{proj.ID, other.ID})
 	P := "/projects/" + proj.ID
-	call(owner, user, "POST", P+"/statuses", `{"name":"Refine","category":"todo"}`, &refineCol)
-	call(owner, user, "PATCH", P+"/statuses/"+refineCol.ID, `{"agent_role":"refine"}`)
+	var seeded struct{ Statuses []struct{ ID, Name string } }
+	call(owner, user, "GET", P+"/board", "", &seeded)
+	refineCol.ID = seeded.Statuses[1].ID // seeded Refine, agent_role refine
 	call(owner, user, "POST", P+"/statuses", `{"name":"Ready","category":"todo"}`, &codeCol)
 	call(owner, user, "PATCH", P+"/statuses/"+codeCol.ID, `{"agent_role":"code"}`)
 	call(owner, user, "POST", P+"/statuses", `{"name":"Backlog","category":"todo"}`, &plainCol)
