@@ -308,9 +308,13 @@ func (c *client) complete(ctx context.Context, cl claim, body map[string]any) er
 	return c.do(ctx, cl.path("/complete"), body, nil)
 }
 
-// release gives the claim back; u: what osf run's agent runs used (nil: none).
-func (c *client) release(ctx context.Context, cl claim, reason, note string, u []runUsage) error {
+// release gives the claim back; blockers: task keys it waits on (reason
+// blocked needs them); u: what osf run's agent runs used (nil: none).
+func (c *client) release(ctx context.Context, cl claim, reason, note string, blockers []string, u []runUsage) error {
 	body := map[string]any{"reason": reason, "note": note}
+	if len(blockers) > 0 {
+		body["blockers"] = blockers
+	}
 	if len(u) > 0 {
 		body["usage"] = u
 	}
@@ -454,4 +458,16 @@ func ticketData(cl claim, fetch string) string {
 		fmt.Fprintf(&b, "%s\n", fence)
 	}
 	return b.String()
+}
+
+// strs keeps the strings of a decoded JSON array (nil for anything else).
+func strs(v any) []string {
+	a, _ := v.([]any)
+	var out []string
+	for _, x := range a {
+		if s, ok := x.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }

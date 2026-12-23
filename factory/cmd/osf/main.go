@@ -212,6 +212,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 	case "release":
 		reason := fs.String("reason", "", "needs_info, blocked or failed")
 		note := fs.String("note", "", "why, or the question to ask")
+		blockers := fs.String("blockers", "", "with blocked: keys of the tickets it waits on, e.g. OSF-9,OSF-10")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
@@ -219,7 +220,13 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := c.release(ctx, cl, *reason, *note, nil); err != nil {
+		var keys []string
+		for _, k := range strings.Split(*blockers, ",") {
+			if k = strings.TrimSpace(k); k != "" {
+				keys = append(keys, k)
+			}
+		}
+		if err := c.release(ctx, cl, *reason, *note, keys, nil); err != nil {
 			return err
 		}
 		clearTask()
