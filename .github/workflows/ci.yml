@@ -28,8 +28,8 @@ jobs:
     env:
       DATABASE_URL: postgres://ci:ci@localhost:5432/oido?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: factory/go.mod
           cache-dependency-path: factory/go.sum
@@ -52,8 +52,8 @@ jobs:
       run:
         working-directory: storefront
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
