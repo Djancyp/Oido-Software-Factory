@@ -3,8 +3,10 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
+import { NeedsYou } from "@/components/factory/needs-you";
 import { NewProjectDialog } from "@/components/factory/new-project-dialog";
-import { ATTENTION, ProjectRow, type ProjectStats } from "@/components/factory/projects-overview";
+import { ATTENTION, type ProjectStats } from "@/components/factory/project-stats";
+import { ProjectRow } from "@/components/factory/projects-overview";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -123,6 +125,8 @@ async function Overview({ sort, q }: { sort: Sort; q: string }) {
         <Stat label="Agents working now" value={sum((p) => p.agents_working)} />
         <Stat label="Waiting on a person" value={waiting} />
       </section>
+
+      <NeedsYou projects={projects} />
 
       <section aria-label="Projects" className="flex flex-col gap-3">
         {projects.length > 1 && (
