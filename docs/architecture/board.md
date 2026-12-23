@@ -108,7 +108,7 @@ sequenceDiagram
 | PATCH | `/projects/{id}/tasks/{tid}` | partial update: absent = keep, `null` clears; `archived: bool`, `parent_id` (one level); status only via move |
 | POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` (null = top of column); server finds the next neighbour |
 | DELETE | `/projects/{id}/tasks/{tid}` | 204 |
-| POST | `/projects/{id}/tasks/bulk` | `{action: move\|priority\|tag\|archive, task_ids[1–500], status_id?, priority?, tag_id?}` → 204. One tx, all or nothing: an unknown or foreign task or tag → 404, a foreign status → 400. `move` appends to the column in the order listed; `tag` is idempotent; `archive` includes GitHub-linked tasks. One audit event (`task.bulk_<action>`) |
+| POST | `/projects/{id}/tasks/bulk` | `{action: move\|priority\|tag\|archive\|delete, task_ids[1–500], status_id?, priority?, tag_id?}` → 204. One tx, all or nothing: an unknown or foreign task or tag → 404, a foreign status → 400. `move` appends to the column in the order listed; `tag` is idempotent; `archive` includes GitHub-linked tasks; `delete` takes archived tasks only (else 400), and linked ones get an ignored-issue tombstone like single delete (github-issues.md ADR-I07). One audit event (`task.bulk_<action>`) |
 | POST/PATCH/DELETE | `/projects/{id}/tags[/{tag_id}]` | tag CRUD |
 | PUT/DELETE | `/projects/{id}/tasks/{tid}/tags/{tag_id}` | attach / detach, idempotent |
 | PUT/DELETE | `/projects/{id}/tasks/{tid}/assignees/{uid}` | assign (also watches) / unassign → 204, idempotent; uid not a member → 422, foreign task → 404 |
