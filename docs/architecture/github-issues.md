@@ -132,6 +132,16 @@ CREATE TABLE github_outbox (
     next_attempt  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- ADR-I07: issues whose task was deleted on the board (migration 000039)
+CREATE TABLE github_ignored_issues (
+    project_id     UUID   NOT NULL,
+    github_repo_id BIGINT NOT NULL,
+    issue_number   INT    NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (github_repo_id, issue_number),
+    FOREIGN KEY (project_id, github_repo_id) REFERENCES project_repos(project_id, github_repo_id) ON DELETE CASCADE
+);
+
 -- GitHub limits: label names ≤ 50, titles ≤ 256, bodies ≤ 65 536 chars.
 ALTER TABLE tags DROP CONSTRAINT tags_name_check, ADD CHECK (length(name) BETWEEN 1 AND 50);
 ```
