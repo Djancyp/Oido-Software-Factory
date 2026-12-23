@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
@@ -62,7 +63,15 @@ func TestBlocker(t *testing.T) {
 		{"empty touches", "a task has no predicted touches", func(c *mergeCase) { c.tasks[0].Touches = nil }},
 		{"closed", "not open", func(c *mergeCase) { c.pull.State = "closed" }},
 		{"draft", "draft", func(c *mergeCase) { c.pull.Draft = true }},
-		{"base not default", "base isn't the default branch", func(c *mergeCase) { c.pull.Base.Ref = "release" }},
+		{"base not default (no configured base)", "base isn't the configured base branch", func(c *mergeCase) { c.pull.Base.Ref = "release" }},
+		{"empty base ref", "base isn't the configured base branch", func(c *mergeCase) { c.pull.Base.Ref, c.pull.Base.Repo.DefaultBranch = "", "" }},
+		{"configured base matches", "", func(c *mergeCase) {
+			c.project.BaseBranch = pgtype.Text{String: "release/1.2", Valid: true}
+			c.pull.Base.Ref = "release/1.2"
+		}},
+		{"default branch while another base is configured", "base isn't the configured base branch", func(c *mergeCase) {
+			c.project.BaseBranch = pgtype.Text{String: "release/1.2", Valid: true}
+		}},
 		{"file outside touches", "changes files outside the predicted touches", func(c *mergeCase) { c.files = append(c.files, "webhooks/x.go") }},
 		{"protected path", "changes a protected path", func(c *mergeCase) {
 			c.tasks[0].Touches = []string{"web/", "db/"}

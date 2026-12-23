@@ -130,9 +130,10 @@ SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'pr.feedback';
 -- ---------- auto-merge (OSF-30, ADR-P05) ----------
 
 -- Projects with auto-merge on that have the repo, with their criteria.
+-- base_branch NULL → the PR must target the repo's default branch.
 -- name: AutoMergeProjects :many
 SELECT p.id, p.key, p.protected_paths, p.auto_merge_max_blast, p.auto_merge_require_approval, p.auto_merge_method,
-       pr.installation_id
+       pr.installation_id, pr.base_branch
 FROM project_repos pr JOIN projects p ON p.id = pr.project_id
 WHERE pr.github_repo_id = $1 AND p.auto_merge_enabled;
 

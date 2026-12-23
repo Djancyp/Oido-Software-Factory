@@ -55,13 +55,17 @@ func blocker(c mergeCase) string {
 		}
 		touches = append(touches, t.Touches...)
 	}
+	base := c.pull.Base.Repo.DefaultBranch // NULL base_branch: the repo's default
+	if c.project.BaseBranch.Valid {
+		base = c.project.BaseBranch.String
+	}
 	switch {
 	case c.pull.State != "open":
 		return "not open"
 	case c.pull.Draft:
 		return "draft"
-	case c.pull.Base.Ref == "" || c.pull.Base.Ref != c.pull.Base.Repo.DefaultBranch:
-		return "base isn't the default branch"
+	case c.pull.Base.Ref == "" || c.pull.Base.Ref != base:
+		return "base isn't the configured base branch"
 	case len(c.files) == 0:
 		return "no changed files"
 	case len(queue.Outside(c.files, touches)) > 0:
