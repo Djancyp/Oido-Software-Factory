@@ -224,6 +224,30 @@ person. A team needs:
   starter template's `Node (…)` / `Go (…)`) is `other` until its owner overrides it or splits it;
   the dedup uses the default category, not the override.
 
+### ADR-P08: Static analysis as a shared CI workflow, not a factory sandbox
+
+Status: **Draft** (2026-12-23).
+
+- **Context:** the user wants static code quality on every project, configured in one place. Options
+  weighed: SonarQube, a check job in each repo, and a factory sandbox that runs scanners itself.
+- **Decision:** keep ADR-P04, where CI runs the checks and the factory reads them. Ship one versioned,
+  reusable static workflow (Semgrep, gitleaks, plus the repo's own lint), point
+  `templates/ci/osf-ci.yml` at it, and add `sonar sonarcloud sonarqube gitleaks` to the static words
+  in `syncer/quality.go`. PR scans are diff-aware (`--baseline-commit`), so only new findings fail.
+  This repo runs a `semgrep` job in `.github/workflows/ci.yml` as the first case.
+- **Alternatives:**
+  - _SonarQube:_ Community Build analyses only main, and PR analysis needs the paid Developer
+    Edition. Self-hosting adds Postgres and Elasticsearch (about 2–4 GB RAM). SonarCloud is free only
+    for public repos. Any of them still works through ADR-P07 once `sonar` is a static word.
+  - _Factory sandbox:_ the factory clones each PR, runs the scanners and posts check runs. It would
+    cover repos without CI and enforcement a repo can't remove. But it breaks ADR-P02/P04: it needs
+    compute, a build image per stack, repo read credentials and `checks:write`.
+  - _A job in each repo, written by hand:_ no central config, and the copies drift.
+- **Consequences:** + no factory code or credentials, and every repo gets the same versioned rules.
+  − a repo can drop the `uses:` line. If that matters, add an auto-merge option that requires at
+  least one green static check. − repos without CI still have no static stage. Revisit the sandbox
+  if either of these becomes the problem.
+
 ### ADR-P06: Members in one table, the owner included
 
 - **Context:** ~40 queries checked `projects.owner_id`. Teams need shared boards; settings (repos,

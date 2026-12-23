@@ -62,3 +62,18 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # Static (SAST) check, named so syncer/quality.go files it as "static" (ADR-P08). PRs only, and only
+  # findings the PR adds fail it: the baseline on main is not this job's to block.
+  semgrep:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    container: semgrep/semgrep:1.189.0
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0 # the baseline commit must be present
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: semgrep scan --config p/default --metrics=off --error --baseline-commit "origin/$BASE_REF"
+        env:
+          BASE_REF: ${{ github.base_ref }}
