@@ -377,9 +377,12 @@ func TestFeedbackDedup(t *testing.T) {
 	// a failing transaction leaves no mark, and the retry applies the feedback
 	toReview()
 	exec(`CREATE OR REPLACE FUNCTION osf79_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced'; END $$`)
-	exec("CREATE TRIGGER osf79_fail BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.action = 'pr.feedback') EXECUTE FUNCTION osf79_fail()")
+	// Trigger DDL on partitioned audit_events runs while other packages' tests read it
+	// (go test ./... shares the DB): lock the parent first, the order readers take, or
+	// DROP TRIGGER deadlocks with them (OSF-100). The trigger fires for this task only.
+	exec("BEGIN; LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE; CREATE TRIGGER osf79_fail BEFORE INSERT ON audit_events FOR EACH ROW WHEN (NEW.action = 'pr.feedback' AND NEW.task_id = '" + task + "') EXECUTE FUNCTION osf79_fail(); COMMIT")
 	failed := ev("pull_request_review.submitted", "d4", review)
-	exec("DROP TRIGGER osf79_fail ON audit_events")
+	exec("BEGIN; LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE; DROP TRIGGER osf79_fail ON audit_events; COMMIT")
 	exec("DROP FUNCTION osf79_fail()")
 	if failed == nil || marks() != 3 || feedbacks() != 3 {
 		t.Fatalf("forced failure: err %v, %d marks, %d feedbacks", failed, marks(), feedbacks())

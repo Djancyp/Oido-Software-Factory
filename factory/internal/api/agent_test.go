@@ -26,6 +26,7 @@ func TestAgentFlow(t *testing.T) {
 	if dbURL == "" {
 		t.Skip("DATABASE_URL not set")
 	}
+	logToTest(t) // a 500's real error lands next to the failure (OSF-100)
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
