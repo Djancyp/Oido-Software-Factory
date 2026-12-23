@@ -849,6 +849,9 @@ func agentCmd(ctx context.Context, lim limits, unit, name string, args ...string
 		args = append(append(pre, "--", name), args...)
 		name = "systemd-run"
 	}
+	// The CLI runs the developer's own agent command on purpose: name is the
+	// validated --agent choice (or systemd-run wrapping it), never board data.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	cmd := exec.CommandContext(ctx, name, args...)
 	killGroup(cmd, unit, scoped)
 	return cmd
