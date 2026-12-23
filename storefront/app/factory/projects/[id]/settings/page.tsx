@@ -56,7 +56,7 @@ export default async function SettingsPage({ params }: PageProps<"/factory/proje
           <AccordionItem value="repos" className="px-4">
             <AccordionTrigger className="text-lg font-semibold">Repositories</AccordionTrigger>
             <AccordionContent className="pt-2 pb-6">
-              <ProjectRepos project={project} repos={repos} installations={installations} />
+              <ProjectRepos project={project} repos={repos} installations={installations} isOwner={isOwner} />
             </AccordionContent>
           </AccordionItem>
         )}

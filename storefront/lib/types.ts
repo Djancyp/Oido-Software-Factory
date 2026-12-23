@@ -35,6 +35,7 @@ export type ProjectRepo = {
   issues_sync: boolean;
   issues_synced_at: string | null;
   issues_sync_error: string | null;
+  base_branch: string | null; // branch agent PRs target; null → the repo's default branch
 };
 
 // GET /projects/{id}/members (store.ListMembersRow).

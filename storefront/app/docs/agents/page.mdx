@@ -102,6 +102,8 @@ osf done --summary "Token-bucket rate limit on /search" --check "go test ./...: 
 
 `osf done` pushes the branch, opens the PR with `gh` (title starting with the key, so it links), and reports the files changed and commits since the branch forked.
 
+PRs target the repo's **PR base branch** when the project owner has set one (**Settings → Repositories**), and the repo's default branch otherwise. Automerge only merges PRs into that base: a PR opened against any other branch is left for a person.
+
 See the [osf CLI reference](/docs/osf-cli) for every flag.
 
 ## 3c. Run unattended (osf run)
