@@ -515,6 +515,7 @@ type ProjectRepo struct {
 	IssuesSync      bool               `json:"issues_sync"`
 	IssuesSyncedAt  pgtype.Timestamptz `json:"issues_synced_at"`
 	IssuesSyncError pgtype.Text        `json:"issues_sync_error"`
+	BaseBranch      pgtype.Text        `json:"base_branch"`
 }
 
 type ProjectTriage struct {

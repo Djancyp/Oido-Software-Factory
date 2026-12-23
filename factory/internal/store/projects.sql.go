@@ -237,7 +237,7 @@ func (q *Queries) ListMembers(ctx context.Context, arg ListMembersParams) ([]Lis
 const listProjectRepos = `-- name: ListProjectRepos :many
 SELECT ir.repo_id, ir.full_name, ir.private, ir.installation_id,
        ir.description, ir.stargazers_count, ir.forks_count, ir.language, ir.languages,
-       pr.issues_sync, pr.issues_synced_at, pr.issues_sync_error
+       pr.issues_sync, pr.issues_synced_at, pr.issues_sync_error, pr.base_branch
 FROM project_repos pr
 JOIN projects p ON p.id = pr.project_id
 JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
@@ -263,6 +263,7 @@ type ListProjectReposRow struct {
 	IssuesSync      bool               `json:"issues_sync"`
 	IssuesSyncedAt  pgtype.Timestamptz `json:"issues_synced_at"`
 	IssuesSyncError pgtype.Text        `json:"issues_sync_error"`
+	BaseBranch      pgtype.Text        `json:"base_branch"`
 }
 
 func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposParams) ([]ListProjectReposRow, error) {
@@ -287,6 +288,7 @@ func (q *Queries) ListProjectRepos(ctx context.Context, arg ListProjectReposPara
 			&i.IssuesSync,
 			&i.IssuesSyncedAt,
 			&i.IssuesSyncError,
+			&i.BaseBranch,
 		); err != nil {
 			return nil, err
 		}
@@ -622,6 +624,35 @@ func (q *Queries) SetFilingCaps(ctx context.Context, arg SetFilingCapsParams) (P
 		&i.FilingPerProject,
 	)
 	return i, err
+}
+
+const setProjectRepoBaseBranch = `-- name: SetProjectRepoBaseBranch :execrows
+UPDATE project_repos pr SET base_branch = $1
+FROM projects p
+WHERE pr.project_id = p.id AND p.id = $2 AND p.owner_id = $3
+  AND pr.github_repo_id = $4
+`
+
+type SetProjectRepoBaseBranchParams struct {
+	BaseBranch pgtype.Text `json:"base_branch"`
+	ProjectID  pgtype.UUID `json:"project_id"`
+	OwnerID    pgtype.UUID `json:"owner_id"`
+	RepoID     int64       `json:"repo_id"`
+}
+
+// NULL base_branch → PRs target the repo's default branch. 0 rows → not the
+// owner, or the repo isn't allocated to the project.
+func (q *Queries) SetProjectRepoBaseBranch(ctx context.Context, arg SetProjectRepoBaseBranchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setProjectRepoBaseBranch,
+		arg.BaseBranch,
+		arg.ProjectID,
+		arg.OwnerID,
+		arg.RepoID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setProtectedPaths = `-- name: SetProtectedPaths :one

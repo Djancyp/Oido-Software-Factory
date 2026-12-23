@@ -125,6 +125,61 @@ func TestProjectsFlow(t *testing.T) {
 		!strings.Contains(rec.Body.String(), `"languages":{"Go":`) || !strings.Contains(rec.Body.String(), `"stargazers_count":7`) {
 		t.Fatalf("project repos: %s", rec.Body)
 	}
+	if !strings.Contains(rec.Body.String(), `"base_branch":null`) {
+		t.Fatalf("new repo should have no base branch: %s", rec.Body)
+	}
+
+	// Per-repo PR base branch (OSF-103).
+	baseBranch := func() (b *string) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, "SELECT base_branch FROM project_repos WHERE project_id = $1 AND github_repo_id = $2", p.ID, myRepo).Scan(&b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	expect(do(alice, "PATCH", repo(myRepo), `{"base_branch":"release/1.2"}`), 200, "set base branch")
+	if b := baseBranch(); b == nil || *b != "release/1.2" {
+		t.Fatalf("base branch after set: %v", b)
+	}
+	if rec := do(alice, "GET", proj, ""); !strings.Contains(rec.Body.String(), `"base_branch":"release/1.2"`) {
+		t.Fatalf("base branch not in project repos: %s", rec.Body)
+	}
+	var audits int
+	pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE project_id = $1 AND action = 'repo.base_branch'", p.ID).Scan(&audits)
+	if audits != 1 {
+		t.Fatalf("repo.base_branch audit events: %d", audits)
+	}
+	for _, bad := range []string{
+		`{"base_branch":"has space"}`, `{"base_branch":"a..b"}`, `{"base_branch":"a~b"}`, `{"base_branch":"a^b"}`,
+		`{"base_branch":"a:b"}`, `{"base_branch":"a?b"}`, `{"base_branch":"a*b"}`, `{"base_branch":"a[b"}`,
+		`{"base_branch":"a\\b"}`, `{"base_branch":"-x"}`, `{"base_branch":"/x"}`, `{"base_branch":"x/"}`,
+		`{"base_branch":"x.lock"}`, `{"base_branch":"a/.b"}`, `{"base_branch":"x."}`, `{"base_branch":"a@{b"}`,
+		`{"base_branch":"@"}`, `{"base_branch":"a//b"}`, `{"base_branch":"a\u0001b"}`,
+		`{"base_branch":"` + strings.Repeat("x", 256) + `"}`, `{"base_branch":7}`,
+		`{"base_branch":"main","extra":1}`, `{"bogus":"main"}`, `{}`, `not json`,
+	} {
+		expect(do(alice, "PATCH", repo(myRepo), bad), 400, "invalid base branch "+bad)
+	}
+	if b := baseBranch(); b == nil || *b != "release/1.2" {
+		t.Fatalf("rejected update changed the base branch: %v", b)
+	}
+	expect(do(alice, "PATCH", repo(myRepo), `{"base_branch":"`+strings.Repeat("x", 255)+`"}`), 200, "255-char base branch")
+	mustExec("INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)", p.ID, bob)
+	expect(do(bob, "PATCH", repo(myRepo), `{"base_branch":"dev"}`), 404, "member (not owner) sets base branch")
+	if b := baseBranch(); b == nil || *b != strings.Repeat("x", 255) {
+		t.Fatalf("non-owner changed the base branch: %v", b)
+	}
+	mustExec("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", p.ID, bob)
+	expect(do(alice, "PATCH", repo(otherRepo), `{"base_branch":"dev"}`), 404, "base branch on unallocated repo")
+	expect(do(alice, "PATCH", repo(myRepo), `{"base_branch":null}`), 200, "clear base branch (null)")
+	if b := baseBranch(); b != nil {
+		t.Fatalf("base branch after null: %q", *b)
+	}
+	expect(do(alice, "PATCH", repo(myRepo), `{"base_branch":"main"}`), 200, "set base branch again")
+	expect(do(alice, "PATCH", repo(myRepo), `{"base_branch":"  "}`), 200, "clear base branch (empty)")
+	if b := baseBranch(); b != nil {
+		t.Fatalf("base branch after empty: %q", *b)
+	}
 
 	// Suspended installation → no new allocations.
 	mustExec("UPDATE github_installations SET suspended_at = now() WHERE id = $1", myInst)
