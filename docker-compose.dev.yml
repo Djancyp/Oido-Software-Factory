@@ -131,6 +131,13 @@ services:
     build:
       context: ./auth-gateway
       target: dev
+      # The dev container runs as a non-root user with this uid/gid (default
+      # 1000). It must be able to write the ./auth-gateway bind mount and read
+      # ./secrets: set DEV_UID/DEV_GID to `id -u`/`id -g` if yours differ, or
+      # make the secret files group/world readable (e.g. chmod 644).
+      args:
+        UID: ${DEV_UID:-1000}
+        GID: ${DEV_GID:-1000}
     environment:
       PORT: 8080
       AGENT_PORT: 8082 # token-only agent API (agent-queue.md)
@@ -175,6 +182,9 @@ services:
     build:
       context: ./factory
       target: dev
+      args: # non-root dev user, see auth-gateway above
+        UID: ${DEV_UID:-1000}
+        GID: ${DEV_GID:-1000}
     environment:
       PORT: 8080
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
@@ -229,6 +239,8 @@ services:
       DOMAIN: ${DOMAIN}
     volumes:
       - ./storefront:/app
+      # runs as `node` (uid 1000); volumes left from a root image stay
+      # root-owned: `docker compose -f docker-compose.dev.yml rm -sfv storefront`
       - /app/node_modules
       - /app/.next
     labels:
