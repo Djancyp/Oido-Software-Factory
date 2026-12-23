@@ -1,0 +1,64 @@
+# Check runs for every PR: auto-merge needs at least one, all green
+# (factory/internal/syncer/automerge.go), and the quality loop reads them.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  factory:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: oido
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci -d oido"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://ci:ci@localhost:5432/oido?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: factory/go.mod
+          cache-dependency-path: factory/go.sum
+      # Same order as docker-compose.dev.yml: factory tables reference the gateway's users.
+      - name: Migrate
+        run: |
+          migrate() { docker run --rm --network host -v "$PWD/$1:/m" migrate/migrate:v4.19.1 -path /m -database "$DATABASE_URL$2" up; }
+          migrate auth-gateway/db/migrations ""
+          migrate factory/db/migrations "&x-migrations-table=factory_schema_migrations"
+      - run: go -C factory vet ./...
+      - run: go -C factory test ./...
+      - name: sqlc generated code is up to date
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src/factory sqlc/sqlc:1.30.0 generate
+          git status --porcelain -- factory/internal/store | tee /dev/stderr | (! grep -q .)
+
+  storefront:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: storefront
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: storefront/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

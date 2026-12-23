@@ -47,10 +47,13 @@ func TestListNotificationsPlan(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			// The dev table may be tiny; take seq scans off the table so the
-			// planner shows the index path it would use at real sizes.
-			if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
-				t.Fatal(err)
+			// The table may be tiny or never analyzed (fresh CI database); take
+			// seq and bitmap scans off so the planner shows the ordered index
+			// path it would use at real sizes.
+			for _, set := range []string{"SET LOCAL enable_seqscan = off", "SET LOCAL enable_bitmapscan = off"} {
+				if _, err := tx.Exec(ctx, set); err != nil {
+					t.Fatal(err)
+				}
 			}
 			var raw []byte
 			err = tx.QueryRow(ctx, "EXPLAIN (FORMAT JSON) "+listNotifications,
