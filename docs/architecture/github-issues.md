@@ -320,4 +320,4 @@ Gateway (internal port only, ADR-I02):
    "Create issue in…" in the panel.
    Built: switch + Resync + stored error per repo on the project overview (`issue-sync.tsx`);
    `repo#n` badge on cards (warning icon on push error); panel: issue link, push error, "Create
-   issue in…" (repos syncing into the project), delete disabled with reason for linked tasks.
+   issue in…" (repos syncing into the project), delete enabled for linked tasks too (OSF-84: the issue stays open, ADR-I07).

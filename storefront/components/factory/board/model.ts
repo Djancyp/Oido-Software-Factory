@@ -347,6 +347,10 @@ export function pruneSelection(selected: string[], visible: string[]) {
   return kept.length === selected.length ? selected : kept;
 }
 
+// Bulk delete takes archived tasks only; an id not loaded counts as not archived.
+export const canBulkDelete = (ids: string[], tasks: Pick<Task, "id" | "archived_at">[]) =>
+  ids.length > 0 && ids.every((id) => Boolean(tasks.find((t) => t.id === id)?.archived_at));
+
 export const toggleSelection = (selected: string[], id: string) =>
   selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
 

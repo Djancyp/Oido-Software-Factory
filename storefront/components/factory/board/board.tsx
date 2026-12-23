@@ -34,12 +34,14 @@ import { startTransition, useEffect, useMemo, useOptimistic, useRef, useState, u
 import {
   archiveTask,
   bulkArchiveTasks,
+  bulkDeleteTasks,
   bulkMoveTasks,
   bulkSetPriority,
   bulkTagTasks,
   createStatus,
   createTask,
   deleteStatus,
+  deleteTask,
   loadTaskPage,
   moveStatus,
   moveTask,
@@ -47,6 +49,7 @@ import {
   triageStatus,
   triageUntriaged,
   updateStatus,
+  updateTask,
 } from "@/app/factory/projects/[id]/board/actions";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -87,6 +90,7 @@ import {
   parseFilters,
   parseGroup,
   pruneSelection,
+  canBulkDelete,
   reduce,
   remainingCount,
   statusTotals,
@@ -494,6 +498,10 @@ export function Board({
       if (!t.id.startsWith("tmp-")) openTaskKey(t);
     },
     onArchive: () => mutate({ type: "archive", taskId: t.id }, () => archiveTask(pid, t.id), [t.status_id]),
+    // "archive" just drops the card from its column
+    onDelete: () => mutate({ type: "archive", taskId: t.id }, () => deleteTask(pid, t.id), [t.status_id]),
+    // stays on screen (Show archived): a refresh, nothing optimistic
+    onRestore: () => runBulk(() => updateTask(pid, t.id, { archived: false })),
     selected: selection.includes(t.id),
     selecting,
     onSelect: (e) => select(t.id, e),
@@ -694,6 +702,8 @@ export function Board({
           onPriority={(priority) => runBulk(() => bulkSetPriority(pid, selection, priority))}
           onTag={(tagId) => runBulk(() => bulkTagTasks(pid, selection, tagId))}
           onArchive={() => runBulk(() => bulkArchiveTasks(pid, selection), true)}
+          canDelete={canBulkDelete(selection, Object.values(view.columns).flat())}
+          onDelete={() => runBulk(() => bulkDeleteTasks(pid, selection), true)}
           onClear={() => setSelected([])}
         />
       )}

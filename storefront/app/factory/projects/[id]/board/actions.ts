@@ -88,7 +88,7 @@ export async function archiveTask(projectId: Id, taskId: Id) {
 
 // ---- bulk actions: one request for the whole selection, all or nothing.
 
-async function bulk(projectId: Id, action: "move" | "priority" | "tag" | "archive", taskIds: Id[], field: Record<string, string> = {}) {
+async function bulk(projectId: Id, action: "move" | "priority" | "tag" | "archive" | "delete", taskIds: Id[], field: Record<string, string> = {}) {
   return call(`${p(projectId)}/tasks/bulk`, "POST", { action, task_ids: taskIds.map(String), ...field });
 }
 
@@ -106,6 +106,11 @@ export async function bulkTagTasks(projectId: Id, taskIds: Id[], tagId: Id) {
 
 export async function bulkArchiveTasks(projectId: Id, taskIds: Id[]) {
   return bulk(projectId, "archive", taskIds);
+}
+
+// Archived tasks only (the API answers 400 otherwise); linked issues stay open on GitHub.
+export async function bulkDeleteTasks(projectId: Id, taskIds: Id[]) {
+  return bulk(projectId, "delete", taskIds);
 }
 
 export async function createStatus(projectId: Id, name: string) {
