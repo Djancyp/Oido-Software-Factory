@@ -28,9 +28,9 @@ func TestMCPGetAttachment(t *testing.T) {
 		"blob.bin":   {0, 1, 2, 3},
 		"latin1.txt": {'c', 'a', 'f', 0xe9},
 	}
-	attached := []string{}
-	for p := range files {
-		attached = append(attached, p)
+	attached := []map[string]any{}
+	for p, b := range files {
+		attached = append(attached, map[string]any{"path": p, "size": len(b)})
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {

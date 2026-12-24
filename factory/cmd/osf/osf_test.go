@@ -324,7 +324,7 @@ func TestSaveAttachment(t *testing.T) {
 	c := newClient(config{URL: srv.URL, Token: "osf_x"})
 	var cl claim
 	cl.Task.ID, cl.Task.Key = "T1", "OSF-1"
-	cl.Attachments = []string{"specs/a b.md", "../evil", "gone.txt"}
+	cl.Attachments = []attachment{{Path: "specs/a b.md", Size: 1536}, {Path: "../evil"}, {Path: "gone.txt"}, {Path: "removed.mp4", Missing: true}}
 
 	dst, err := c.saveAttachment(context.Background(), cl, "specs/a b.md")
 	if err != nil {
@@ -339,9 +339,26 @@ func TestSaveAttachment(t *testing.T) {
 	if _, err := c.saveAttachment(context.Background(), cl, "../evil"); err == nil || !strings.Contains(err.Error(), "unsafe") {
 		t.Fatalf("escape: %v", err)
 	}
+	if _, err := c.saveAttachment(context.Background(), cl, "removed.mp4"); err == nil || !strings.Contains(err.Error(), "removed from project storage") {
+		t.Fatalf("missing: %v", err)
+	}
+	if b := ticketData(cl, "x"); !strings.Contains(b, "specs/a b.md (1.5 KiB), ../evil, gone.txt, removed.mp4 (MISSING)") {
+		t.Fatalf("brief attachments: %s", b)
+	}
+	if got := downloadAttachments(context.Background(), c, cl, func(string, ...any) {}); len(got) != 2 {
+		t.Fatalf("downloaded %v: want the two safe, present files", got) // ../evil is refused, removed.mp4 skipped
+	}
 	cl.Task.ID = "T2" // server 404s
 	if _, err := c.saveAttachment(context.Background(), cl, "gone.txt"); !isStatus(err, 404) {
 		t.Fatalf("404: %v", err)
+	}
+}
+
+func TestHumanSize(t *testing.T) {
+	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KiB", 1258291: "1.2 MiB", 100 << 20: "100.0 MiB", 3 << 30: "3.0 GiB"} {
+		if got := humanSize(n); got != want {
+			t.Errorf("humanSize(%d) = %q, want %q", n, got, want)
+		}
 	}
 }
 

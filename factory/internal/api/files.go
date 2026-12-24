@@ -219,15 +219,20 @@ func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.serveFile(w, r, pid.String(), p, r.URL.Query().Get("inline") == "1")
+	s.serveFile(w, r, pid.String(), p, r.URL.Query().Get("inline") == "1", "")
 }
 
 // serveFile streams a stored file, with Range support (video seeking,
-// resumed downloads).
-func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, project, p string, inline bool) {
+// resumed downloads). missing is the 404 body when storage lacks it ("" for
+// the default).
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, project, p string, inline bool, missing string) {
 	obj, _, mod, err := s.Files.Open(r.Context(), project, p)
 	if errors.Is(err, files.ErrNotFound) {
-		http.NotFound(w, r)
+		if missing == "" {
+			http.NotFound(w, r)
+		} else {
+			http.Error(w, missing, http.StatusNotFound)
+		}
 		return
 	}
 	if err != nil {
@@ -408,6 +413,36 @@ func (s *Server) attachments(ctx context.Context, project string, tid pgtype.UUI
 		out[i].Size = size
 	}
 	return out, nil
+}
+
+// claimAttachment is one entry of a claim's attachments.
+type claimAttachment struct {
+	Path    string `json:"path"`
+	Size    int64  `json:"size"`              // 0 when unknown (no storage, stat failed)
+	Missing bool   `json:"missing,omitempty"` // attached, but gone from storage
+}
+
+// claimAttachments sizes a claim's attachments. Never fails: without storage,
+// or when a stat errors, the path is listed with size 0 so the claim stands.
+// ponytail: one stat per attachment; parallelise if claims get slow.
+func (s *Server) claimAttachments(ctx context.Context, project string, paths []string) []claimAttachment {
+	out := make([]claimAttachment, len(paths))
+	for i, p := range paths {
+		out[i].Path = p
+		if s.Files == nil {
+			continue
+		}
+		size, err := s.Files.Stat(ctx, project, p)
+		switch {
+		case errors.Is(err, files.ErrNotFound):
+			out[i].Missing = true
+		case err != nil:
+			slog.WarnContext(ctx, "claim: stat attachment", "path", p, "err", err)
+		default:
+			out[i].Size = size
+		}
+	}
+	return out
 }
 
 // attachFile: {"path"} attaches an existing project file. 409 if attached.

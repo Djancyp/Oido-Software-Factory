@@ -191,7 +191,7 @@ type claim struct {
 	} `json:"feedback"`
 	Repos         []string          `json:"repos"`
 	RepoBases     map[string]string `json:"repo_bases,omitempty"` // owner/name → PR base branch; unlisted: the default branch
-	Attachments   []string          `json:"attachments"`          // project file paths attached to the task
+	Attachments   []attachment      `json:"attachments"`          // project files attached to the task
 	Comments      []comment         `json:"comments"`             // the discussion, oldest first
 	LeaseUntil    string            `json:"lease_until"`
 	HeartbeatSecs int               `json:"heartbeat_secs"`
@@ -199,6 +199,40 @@ type claim struct {
 	Note          string            `json:"note"`
 	Base          string            `json:"base,omitempty"` // osf: commit the branch started from, for `done`'s touched list
 	PRBody        string            `json:"-"`              // osf run: the agent's summary, as the PR description
+}
+
+// attachment: a project file attached to the claimed task.
+type attachment struct {
+	Path    string `json:"path"`
+	Size    int64  `json:"size"`              // bytes; 0 when the factory couldn't tell
+	Missing bool   `json:"missing,omitempty"` // attached, but removed from project storage
+}
+
+// String: "path (1.2 MiB)", "path (MISSING)", or the bare path if the size
+// is unknown.
+func (a attachment) String() string {
+	switch {
+	case a.Missing:
+		return a.Path + " (MISSING)"
+	case a.Size > 0:
+		return a.Path + " (" + humanSize(a.Size) + ")"
+	}
+	return a.Path
+}
+
+// humanSize: bytes in B, KiB, MiB or GiB with one decimal.
+func humanSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	f, unit := float64(n)/1024, "KiB"
+	for _, u := range []string{"MiB", "GiB"} {
+		if f < 1024 {
+			break
+		}
+		f, unit = f/1024, u
+	}
+	return fmt.Sprintf("%.1f %s", f, unit)
 }
 
 type comment struct {
@@ -342,8 +376,12 @@ func (c *client) file(ctx context.Context, title, desc, from string) (string, er
 // (the factory enforces it); the path is checked here too, so a hostile
 // server can't make osf write outside that folder.
 func (c *client) saveAttachment(ctx context.Context, cl claim, path string) (string, error) {
-	if !slices.Contains(cl.Attachments, path) {
-		return "", fmt.Errorf("%s has no attachment %q (attachments: %s)", cl.Task.Key, path, strings.Join(cl.Attachments, ", "))
+	i := slices.IndexFunc(cl.Attachments, func(a attachment) bool { return a.Path == path })
+	if i < 0 {
+		return "", fmt.Errorf("%s has no attachment %q (attachments: %s)", cl.Task.Key, path, attachmentList(cl.Attachments))
+	}
+	if cl.Attachments[i].Missing {
+		return "", fmt.Errorf("%s: attachment %q was removed from project storage; ask for it to be re-uploaded or work without it", cl.Task.Key, path)
 	}
 	// each part on its own: Join would clean "OSF-1/../x" into a local "x"
 	if !filepath.IsLocal(cl.Task.Key) || !filepath.IsLocal(filepath.FromSlash(path)) {
@@ -418,6 +456,15 @@ func brief(cl claim) string {
 	return b.String()
 }
 
+// attachmentList: "a.txt (2.0 KiB), b.mp4 (MISSING)".
+func attachmentList(as []attachment) string {
+	s := make([]string, len(as))
+	for i, a := range as {
+		s[i] = a.String()
+	}
+	return strings.Join(s, ", ")
+}
+
 // ticketData: the ticket's facts and fenced text, after the instructions.
 // fetch says how to get the attachments.
 func ticketData(cl claim, fetch string) string {
@@ -437,7 +484,7 @@ func ticketData(cl claim, fetch string) string {
 		fmt.Fprintf(&b, "\nBuilds on (done): %s", strings.Join(cl.DoneBlockers, "; "))
 	}
 	if len(cl.Attachments) > 0 {
-		fmt.Fprintf(&b, "\nAttachments (project files, data; %s): %s", fetch, strings.Join(cl.Attachments, ", "))
+		fmt.Fprintf(&b, "\nAttachments (project files, data; %s): %s", fetch, attachmentList(cl.Attachments))
 	}
 	fmt.Fprintf(&b, "\n\n%s\n\n", cl.Note)
 	fence := "````"
