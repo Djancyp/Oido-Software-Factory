@@ -50,14 +50,17 @@ func (s *Server) agentOwnerRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /projects/{id}/agent-tokens/{tok}", requireUser(s.revokeAgentToken))
 }
 
-// createAgentToken: {"name"} → 201 with the token, the only time it's shown.
+// createAgentToken: {"name", "tasks_write"?} → 201 with the token, the only
+// time it's shown. tasks_write (default false) lets the token change tasks by
+// key (PATCH /agent/tasks/{key}).
 func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	pid, ok := pathUUID(w, r)
 	if !ok {
 		return
 	}
 	var b struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		TasksWrite bool   `json:"tasks_write"`
 	}
 	if !decode(w, r, &b) {
 		return
@@ -69,29 +72,29 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	var row store.CreateAgentTokenRow
 	var token string
 	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
-		row, token, err = mintToken(r.Context(), q, pid, userID(r.Context()), name, "settings")
+		row, token, err = mintToken(r.Context(), q, pid, userID(r.Context()), name, "settings", b.TasksWrite)
 		return err
 	})
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": row.ID, "name": row.Name, "created_at": row.CreatedAt, "token": token})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": row.ID, "name": row.Name, "created_at": row.CreatedAt, "tasks_write": row.TasksWrite, "token": token})
 }
 
 // mintToken creates a member's token in q's tx and records token.create as
 // that member (via: settings | browser). Only the sha256 is stored; the raw
 // token is returned once, to the caller. Not a member → pgx.ErrNoRows.
-func mintToken(ctx context.Context, q *store.Queries, pid, uid pgtype.UUID, name, via string) (store.CreateAgentTokenRow, string, error) {
+func mintToken(ctx context.Context, q *store.Queries, pid, uid pgtype.UUID, name, via string, tasksWrite bool) (store.CreateAgentTokenRow, string, error) {
 	raw := make([]byte, 32)
 	rand.Read(raw) // never fails (crypto/rand, Go ≥ 1.24)
 	token := tokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	sum := sha256.Sum256([]byte(token))
-	row, err := q.CreateAgentToken(ctx, store.CreateAgentTokenParams{Name: name, Hash: sum[:], ProjectID: pid, UserID: uid})
+	row, err := q.CreateAgentToken(ctx, store.CreateAgentTokenParams{Name: name, Hash: sum[:], TasksWrite: tasksWrite, ProjectID: pid, UserID: uid})
 	if err != nil {
 		return row, "", err
 	}
 	// never the secret
-	err = audit.Record(ctx, q, pid, noTask, audit.User(uid), "token.create", map[string]any{"token_id": row.ID, "name": name, "via": via})
+	err = audit.Record(ctx, q, pid, noTask, audit.User(uid), "token.create", map[string]any{"token_id": row.ID, "name": name, "via": via, "tasks_write": tasksWrite})
 	return row, token, err
 }
 
@@ -143,6 +146,7 @@ func (s *Server) AgentRoutes() http.Handler {
 	mux.Handle("POST /agent/claims/{tid}/release", s.requireAgent(s.release))
 	mux.Handle("POST /agent/claims/{tid}/comments", s.requireAgent(s.claimComment))
 	mux.Handle("POST /agent/tasks", s.requireAgent(s.fileTask))
+	mux.Handle("PATCH /agent/tasks/{key}", s.requireAgent(s.updateAgentTask))
 	mux.Handle("GET /agent/claims/{tid}/attachments/content", s.requireAgent(s.claimedAttachment))
 	// no token yet: how one is obtained (login.go)
 	mux.HandleFunc("POST /agent/login", s.startLogin)
@@ -402,11 +406,11 @@ func keyedEntry(ctx context.Context, q *store.Queries, pid pgtype.UUID, key stri
 	if err != nil {
 		return -1, err
 	}
-	n, err := strconv.ParseInt(strings.TrimPrefix(key, p+"-"), 10, 32)
-	if !strings.HasPrefix(key, p+"-") || err != nil || n <= 0 {
+	n, ok := keyNumber(p, key)
+	if !ok {
 		return -1, &keyClaimErr{http.StatusNotFound, fmt.Sprintf("%q is not a ticket of this project", key)}
 	}
-	st, err := q.TaskClaimState(ctx, store.TaskClaimStateParams{ProjectID: pid, Number: int32(n)})
+	st, err := q.TaskClaimState(ctx, store.TaskClaimStateParams{ProjectID: pid, Number: n})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return -1, &keyClaimErr{http.StatusNotFound, fmt.Sprintf("%s is not a ticket of this project", key)}
 	} else if err != nil {
@@ -428,6 +432,92 @@ func keyedEntry(ctx context.Context, q *store.Queries, pid pgtype.UUID, key stri
 		return -1, &keyClaimErr{http.StatusUnprocessableEntity, key + " is held back from refining: " + strings.Join(ranked[i].Reasons, ", ")}
 	}
 	return i, nil
+}
+
+// keyNumber: "OSF-9" → 9 when key (already upper-cased) is a ticket key of
+// the project whose key is projectKey.
+func keyNumber(projectKey, key string) (int32, bool) {
+	n, err := strconv.ParseInt(strings.TrimPrefix(key, projectKey+"-"), 10, 32)
+	return int32(n), strings.HasPrefix(key, projectKey+"-") && err == nil && n > 0
+}
+
+// updateAgentTask: PATCH /agent/tasks/{key} with the board PATCH's fields
+// (title, description, priority, start_at, due_at, estimate_min, archived,
+// parent_id) and its validation, plus status_id, which moves the task to the
+// top of that column the way POST …/move does. Only for a token minted with
+// tasks_write (403, checked before the body is read); 409 while another token
+// holds a live claim on the task. actionable is triage's ready-gate judgment
+// and stays out of an agent's reach (400). Recorded as the agent.
+func (s *Server) updateAgentTask(w http.ResponseWriter, r *http.Request) {
+	ctx, ag := r.Context(), agentOf(r.Context())
+	if !ag.TasksWrite {
+		http.Error(w, "this token cannot change tasks: its holder must mint one with tasks_write", http.StatusForbidden)
+		return
+	}
+	var b taskBody
+	if !decode(w, r, &b) {
+		return
+	}
+	switch {
+	case b.Actionable.set:
+		badRequest(w, "actionable is set by triage or a person, not by an agent")
+		return
+	case b.StatusID.set && b.StatusID.v == nil:
+		badRequest(w, "status_id must be a status of this project")
+		return
+	}
+	edits := b
+	edits.StatusID = opt[pgtype.UUID]{}
+	key := strings.ToUpper(strings.TrimSpace(r.PathValue("key")))
+	var t store.Task
+	var p string
+	var missing, held bool
+	err := s.tx(ctx, func(q *store.Queries) (err error) {
+		if _, err = q.LockProjectByID(ctx, ag.ProjectID); err != nil {
+			return err
+		}
+		if p, err = q.ProjectKeyByID(ctx, ag.ProjectID); err != nil {
+			return err
+		}
+		n, ok := keyNumber(p, key)
+		if !ok {
+			missing = true
+			return errRollback
+		}
+		tid, err := q.TaskIDByNumber(ctx, store.TaskIDByNumberParams{ProjectID: ag.ProjectID, Number: n})
+		if errors.Is(err, pgx.ErrNoRows) {
+			missing = true
+			return errRollback
+		} else if err != nil {
+			return err
+		}
+		if held, err = q.OtherTokenHoldsTask(ctx, store.OtherTokenHoldsTaskParams{TaskID: tid, TokenID: ag.ID}); err != nil {
+			return err
+		} else if held {
+			return errRollback
+		}
+		actor := audit.Agent(ag.ID)
+		if len(setFields(edits)) > 0 || !b.StatusID.set {
+			if t, err = updateTaskTx(ctx, q, ag.ProjectID, tid, edits, actor); err != nil {
+				return err
+			}
+		}
+		if b.StatusID.set {
+			t, err = moveTaskTx(ctx, q, ag.ProjectID, tid, *b.StatusID.v, pgtype.UUID{}, actor)
+		}
+		return err
+	})
+	switch {
+	case missing:
+		http.Error(w, fmt.Sprintf("%q is not a ticket of this project", key), http.StatusNotFound)
+	case held:
+		http.Error(w, key+" is claimed by another agent: wait for it to hand the ticket back", http.StatusConflict)
+	case invalidResp(w, err):
+	case s.boardErr(w, r, err, ""):
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"key": fmt.Sprintf("%s-%d", p, t.Number), "title": t.Title,
+			"status_id": t.StatusID, "priority": t.Priority, "due_at": t.DueAt})
+	}
 }
 
 // claimedAttachment: ?path=… downloads a file attached to a task this token

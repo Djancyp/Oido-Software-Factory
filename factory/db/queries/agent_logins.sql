@@ -13,7 +13,8 @@ WHERE user_code = $1 AND expires_at > now() AND approved_by IS NULL AND denied_a
 -- Approve for a project the approver is a member of; 0 rows = unknown,
 -- expired, already decided, or not their project.
 -- name: ApproveAgentLogin :execrows
-UPDATE agent_logins l SET approved_by = sqlc.arg(user_id), project_id = sqlc.arg(project_id), token_name = sqlc.arg(token_name)
+UPDATE agent_logins l SET approved_by = sqlc.arg(user_id), project_id = sqlc.arg(project_id), token_name = sqlc.arg(token_name),
+  tasks_write = sqlc.arg(tasks_write)
 WHERE l.user_code = sqlc.arg(user_code) AND l.expires_at > now() AND l.approved_by IS NULL AND l.denied_at IS NULL
   AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = sqlc.arg(project_id) AND m.user_id = sqlc.arg(user_id));
 
@@ -24,7 +25,7 @@ WHERE user_code = $1 AND expires_at > now() AND approved_by IS NULL AND denied_a
 -- Poll: lock the row so two polls can't both mint. polled_at is the
 -- previous poll (slow_down); the caller updates it.
 -- name: AgentLoginForPoll :one
-SELECT id, expires_at, polled_at, approved_by, project_id, token_name, denied_at, client
+SELECT id, expires_at, polled_at, approved_by, project_id, token_name, denied_at, client, tasks_write
 FROM agent_logins WHERE device_hash = $1 FOR UPDATE;
 
 -- name: TouchAgentLogin :exec

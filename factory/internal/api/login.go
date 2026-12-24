@@ -146,7 +146,7 @@ func (s *Server) pollLogin(w http.ResponseWriter, r *http.Request) {
 			return q.TouchAgentLogin(ctx, l.ID)
 		}
 		// approved: mint now, as the approver, and use the login up
-		_, token, err = mintToken(ctx, q, l.ProjectID, l.ApprovedBy, l.TokenName.String, "browser")
+		_, token, err = mintToken(ctx, q, l.ProjectID, l.ApprovedBy, l.TokenName.String, "browser", l.TasksWrite)
 		if errors.Is(err, pgx.ErrNoRows) { // no longer a member of that project
 			status, msg = http.StatusForbidden, "access_denied"
 			return q.DeleteAgentLogin(ctx, l.ID)
@@ -193,13 +193,14 @@ func (s *Server) getLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"client": l.Client, "created_at": l.CreatedAt, "expires_at": l.ExpiresAt, "suggested_project_id": suggested})
 }
 
-// approveLogin: {project_id, name}. The token is minted on the next poll, as
-// this user, for that project. 404 if the code is gone or the project isn't
-// theirs.
+// approveLogin: {project_id, name, tasks_write?}. The token is minted on the
+// next poll, as this user, for that project, with tasks_write (default false).
+// 404 if the code is gone or the project isn't theirs.
 func (s *Server) approveLogin(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		ProjectID pgtype.UUID `json:"project_id"`
-		Name      string      `json:"name"`
+		ProjectID  pgtype.UUID `json:"project_id"`
+		Name       string      `json:"name"`
+		TasksWrite bool        `json:"tasks_write"`
 	}
 	if !decode(w, r, &b) {
 		return
@@ -209,8 +210,8 @@ func (s *Server) approveLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := normCode(r.PathValue("code"))
-	n, err := s.recordedRows(r, b.ProjectID, noTask, "token.approve_login", map[string]any{"name": name}, func(q *store.Queries) (int64, error) {
-		return q.ApproveAgentLogin(r.Context(), store.ApproveAgentLoginParams{UserID: userID(r.Context()), ProjectID: b.ProjectID, TokenName: pgtype.Text{String: name, Valid: true}, UserCode: code})
+	n, err := s.recordedRows(r, b.ProjectID, noTask, "token.approve_login", map[string]any{"name": name, "tasks_write": b.TasksWrite}, func(q *store.Queries) (int64, error) {
+		return q.ApproveAgentLogin(r.Context(), store.ApproveAgentLoginParams{UserID: userID(r.Context()), ProjectID: b.ProjectID, TokenName: pgtype.Text{String: name, Valid: true}, TasksWrite: b.TasksWrite, UserCode: code})
 	})
 	s.writeRows(w, r, n, err)
 }

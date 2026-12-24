@@ -13,7 +13,7 @@ import (
 )
 
 const agentLoginForPoll = `-- name: AgentLoginForPoll :one
-SELECT id, expires_at, polled_at, approved_by, project_id, token_name, denied_at, client
+SELECT id, expires_at, polled_at, approved_by, project_id, token_name, denied_at, client, tasks_write
 FROM agent_logins WHERE device_hash = $1 FOR UPDATE
 `
 
@@ -26,6 +26,7 @@ type AgentLoginForPollRow struct {
 	TokenName  pgtype.Text        `json:"token_name"`
 	DeniedAt   pgtype.Timestamptz `json:"denied_at"`
 	Client     json.RawMessage    `json:"client"`
+	TasksWrite bool               `json:"tasks_write"`
 }
 
 // Poll: lock the row so two polls can't both mint. polled_at is the
@@ -42,21 +43,24 @@ func (q *Queries) AgentLoginForPoll(ctx context.Context, deviceHash []byte) (Age
 		&i.TokenName,
 		&i.DeniedAt,
 		&i.Client,
+		&i.TasksWrite,
 	)
 	return i, err
 }
 
 const approveAgentLogin = `-- name: ApproveAgentLogin :execrows
-UPDATE agent_logins l SET approved_by = $1, project_id = $2, token_name = $3
-WHERE l.user_code = $4 AND l.expires_at > now() AND l.approved_by IS NULL AND l.denied_at IS NULL
+UPDATE agent_logins l SET approved_by = $1, project_id = $2, token_name = $3,
+  tasks_write = $4
+WHERE l.user_code = $5 AND l.expires_at > now() AND l.approved_by IS NULL AND l.denied_at IS NULL
   AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = $2 AND m.user_id = $1)
 `
 
 type ApproveAgentLoginParams struct {
-	UserID    pgtype.UUID `json:"user_id"`
-	ProjectID pgtype.UUID `json:"project_id"`
-	TokenName pgtype.Text `json:"token_name"`
-	UserCode  string      `json:"user_code"`
+	UserID     pgtype.UUID `json:"user_id"`
+	ProjectID  pgtype.UUID `json:"project_id"`
+	TokenName  pgtype.Text `json:"token_name"`
+	TasksWrite bool        `json:"tasks_write"`
+	UserCode   string      `json:"user_code"`
 }
 
 // Approve for a project the approver is a member of; 0 rows = unknown,
@@ -66,6 +70,7 @@ func (q *Queries) ApproveAgentLogin(ctx context.Context, arg ApproveAgentLoginPa
 		arg.UserID,
 		arg.ProjectID,
 		arg.TokenName,
+		arg.TasksWrite,
 		arg.UserCode,
 	)
 	if err != nil {

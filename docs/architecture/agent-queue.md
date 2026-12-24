@@ -182,7 +182,7 @@ Owner (session) endpoints:
 | PATCH | `/projects/{id}/tasks/{tid}` | `actionable: bool \| null` (person overrides Jev) |
 | PUT | `/projects/{id}/filing-caps` | owner: `{per_token, per_project}`, 1 ≤ per_token ≤ per_project ≤ 2000 → 200 project; audited `project.filing_caps` old → new (ADR-Q06) |
 | GET | `/projects/{id}/ready` | ranked ready list with the reason for each place, and a "why not ready" for the rest |
-| POST/GET/DELETE | `/projects/{id}/agent-tokens[/{tok}]` | create (token shown once), list, revoke |
+| POST/GET/DELETE | `/projects/{id}/agent-tokens[/{tok}]` | create `{name, tasks_write?}` (token shown once), list (with `tasks_write`), revoke (ADR-Q08) |
 
 Agent (Bearer token) endpoints, the token fixes the project:
 
@@ -193,6 +193,7 @@ Agent (Bearer token) endpoints, the token fixes the project:
 | POST | `/agent/claims/{tid}/complete` | `{branch?, pr_url?, summary}` → review column |
 | POST | `/agent/claims/{tid}/release` | `{reason: "needs_info"\|"blocked"\|"failed", note, blockers?}`. `blockers` (1-20 task keys) required with `blocked`, refused with any other reason; an unknown key → 400, claim kept |
 | POST | `/agent/tasks` | `{title, description?, from?}` → 201 `{id, key}`: a follow-up, filed at the top of the first `todo` column (newest first, board.md ADR-B08) with no priority and actionability unjudged, so it reaches the queue only via triage or a person; `from` = task it came from (same project); at most `filing_per_token` (default 20) per token and `filing_per_project` (default 100) across the project per 24 h, split parts included; past either, 429 with `Retry-After` and the reset time in the body (ADR-Q06) |
+| PATCH | `/agent/tasks/{key}` | tokens with `tasks_write` only (403 otherwise, before the body is read): the board PATCH's fields and validation, plus `status_id` (moves it to the top of that column like `…/move`); `actionable` → 400; 404 not a ticket of this project; 409 while another token holds a live claim → 200 `{key, title, status_id, priority, due_at}`; audited `task.update` / `task.move` as the agent (ADR-Q08). MCP `update_task` |
 
 ## Triage additions (questions.go / decide.go)
 
@@ -302,6 +303,20 @@ tasks not claimed).
   (a project with five repos takes five approvals, or one default login); a repo in two
   projects gets no suggestion and the person picks; a fork with a different origin needs its own
   login.
+
+### ADR-Q08: Editing tasks is a per-token grant
+- **Context:** agents could only touch the ticket they hold (complete, release, comments) or file
+  follow-ups. Some work (grooming the backlog, fixing a due date) needs edits to other tickets.
+- **Decision:** `agent_tokens.tasks_write` (migration 000043, default false: existing tokens can't)
+  is chosen when the token is minted: `tasks_write` on `POST /projects/{id}/agent-tokens` or on the
+  login approval (`agent_logins.tasks_write` carries that choice to the poll that mints). `PATCH /agent/tasks/{key}` shares
+  `updateTaskTx` / `moveTaskTx` with the board, so validation and ordering can't drift, and records
+  as the agent. A ticket another token holds a live claim on is refused (409); `actionable` stays
+  triage's and people's.
+- **Alternatives:** a claim per edit (an edit isn't work to lease); every token may edit (one leaked
+  token rewrites the board).
+- **Consequences:** + least privilege kept; edits are audited per token. − the storefront has no
+  checkbox for it yet: until then the flag is set through the API only.
 
 ## Security
 - Token routes accept only tokens; session routes accept only sessions. A token for project A gets

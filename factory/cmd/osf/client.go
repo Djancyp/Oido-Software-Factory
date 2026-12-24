@@ -127,6 +127,11 @@ func isStatus(err error, code int) bool {
 // do POSTs body (nil = empty) and decodes a JSON answer into out. A 204 with
 // out != nil returns errNothing.
 func (c *client) do(ctx context.Context, path string, body, out any) error {
+	return c.send(ctx, "POST", path, body, out)
+}
+
+// send is do with another method (PATCH /agent/tasks/{key}).
+func (c *client) send(ctx context.Context, method, path string, body, out any) error {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -135,7 +140,7 @@ func (c *client) do(ctx context.Context, path string, body, out any) error {
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(c.cfg.URL, "/")+path, rd)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.cfg.URL, "/")+path, rd)
 	if err != nil {
 		return err
 	}
@@ -369,6 +374,25 @@ func (c *client) file(ctx context.Context, title, desc, from string) (string, er
 	var out struct{ Key string }
 	err := c.do(ctx, "/agent/tasks", body, &out)
 	return out.Key, err
+}
+
+// updatedTask is the factory's answer to PATCH /agent/tasks/{key}.
+type updatedTask struct {
+	Key      string  `json:"key"`
+	Title    string  `json:"title"`
+	StatusID string  `json:"status_id"`
+	Priority string  `json:"priority"`
+	DueAt    *string `json:"due_at"`
+}
+
+// updateTask changes ticket key's fields (absent = kept, null = cleared). It
+// needs a token minted with tasks_write, not a claim; the factory answers 403
+// without it, 404 for a key of another project and 409 while another agent
+// holds the ticket.
+func (c *client) updateTask(ctx context.Context, key string, fields map[string]any) (updatedTask, error) {
+	var out updatedTask
+	err := c.send(ctx, "PATCH", "/agent/tasks/"+url.PathEscape(key), fields, &out)
+	return out, err
 }
 
 // saveAttachment downloads an attached file to .osf/attachments/{key}/{path}
