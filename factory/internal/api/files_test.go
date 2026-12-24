@@ -202,7 +202,7 @@ func TestAgentFiledAttachments(t *testing.T) {
 	pool.QueryRow(ctx, "SELECT key FROM projects WHERE id = $1", p.ID).Scan(&key)
 
 	var refineCol struct{ ID string } // seeded Refine, agent_role refine
-	if err := pool.QueryRow(ctx, "SELECT id FROM statuses WHERE project_id = $1 AND agent_role = 'refine'", p.ID).Scan(&refineCol.ID); err != nil {
+	if err := pool.QueryRow(ctx, "SELECT id FROM board_statuses WHERE project_id = $1 AND agent_role = 'refine'", p.ID).Scan(&refineCol.ID); err != nil {
 		t.Fatal(err)
 	}
 	var parent, other struct {
@@ -212,7 +212,7 @@ func TestAgentFiledAttachments(t *testing.T) {
 	r = do("POST", base+"/tasks", `{"title":"parent","status_id":"`+refineCol.ID+`","priority":"normal"}`)
 	expect(r, 201, "parent")
 	decodeInto(r, &parent)
-	r = do("POST", base+"/tasks", `{"title":"other"}`)
+	r = do("POST", base+"/tasks", `{"title":"other","status_id":"`+refineCol.ID+`"}`)
 	expect(r, 201, "other")
 	decodeInto(r, &other)
 	for _, a := range [][2]string{{parent.ID, "specs/a.md"}, {parent.ID, "shots/b.png"}, {other.ID, "other.md"}} {
