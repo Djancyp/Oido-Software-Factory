@@ -201,11 +201,10 @@ func TestAgentFiledAttachments(t *testing.T) {
 	var key string
 	pool.QueryRow(ctx, "SELECT key FROM projects WHERE id = $1", p.ID).Scan(&key)
 
-	var refineCol struct{ ID string }
-	r = do("POST", base+"/statuses", `{"name":"Refine","category":"todo"}`)
-	expect(r, 201, "refine col")
-	decodeInto(r, &refineCol)
-	expect(do("PATCH", base+"/statuses/"+refineCol.ID, `{"agent_role":"refine"}`), 200, "flag refine")
+	var refineCol struct{ ID string } // seeded Refine, agent_role refine
+	if err := pool.QueryRow(ctx, "SELECT id FROM statuses WHERE project_id = $1 AND agent_role = 'refine'", p.ID).Scan(&refineCol.ID); err != nil {
+		t.Fatal(err)
+	}
 	var parent, other struct {
 		ID     string
 		Number int
