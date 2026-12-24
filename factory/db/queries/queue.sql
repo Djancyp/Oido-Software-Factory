@@ -238,7 +238,7 @@ LEFT JOIN audit_events e ON e.project_id = p.id AND e.action = 'agent.file' AND 
 WHERE p.id = sqlc.arg(project_id)
 GROUP BY p.id;
 
--- Archives by one agent token in the last hour (agent-queue.md ADR-Q08), and
+-- Archives by one agent token in the last hour (agent-queue.md ADR-Q09), and
 -- the oldest of them: its slot frees an hour after it. Counts the PATCH and
 -- the POST …/archive alike, both record task.update {archived: true}.
 -- name: ArchiveWindow :one

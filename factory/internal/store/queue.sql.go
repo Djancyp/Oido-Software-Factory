@@ -52,7 +52,7 @@ type ArchiveWindowRow struct {
 	Oldest   pgtype.Timestamptz `json:"oldest"`
 }
 
-// Archives by one agent token in the last hour (agent-queue.md ADR-Q08), and
+// Archives by one agent token in the last hour (agent-queue.md ADR-Q09), and
 // the oldest of them: its slot frees an hour after it. Counts the PATCH and
 // the POST …/archive alike, both record task.update {archived: true}.
 func (q *Queries) ArchiveWindow(ctx context.Context, tokenID pgtype.UUID) (ArchiveWindowRow, error) {

@@ -538,7 +538,7 @@ func agentTaskOut(projectKey string, t store.Task) map[string]any {
 }
 
 // maxArchivesPerHour: archives one agent token may make in a rolling hour
-// (agent-queue.md ADR-Q08), PATCH archived:true and POST …/archive together.
+// (agent-queue.md ADR-Q09), PATCH archived:true and POST …/archive together.
 const maxArchivesPerHour = 60
 
 // checkArchiveCap: filingCapErr when token tok already archived
@@ -562,7 +562,7 @@ func checkArchiveCap(ctx context.Context, q *store.Queries, tok pgtype.UUID) err
 // 200, nothing recorded, no cap charge. 409 while any claim (this token's or
 // another's, live or expired) is on the task: claimed work is handed back
 // first. 429 past maxArchivesPerHour. Hard delete has no agent route
-// (agent-queue.md ADR-Q08).
+// (agent-queue.md ADR-Q09).
 func (s *Server) archiveAgentTask(w http.ResponseWriter, r *http.Request) {
 	ctx, ag := r.Context(), agentOf(r.Context())
 	key := strings.ToUpper(strings.TrimSpace(r.PathValue("key")))

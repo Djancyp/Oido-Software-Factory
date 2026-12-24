@@ -168,14 +168,16 @@ func TestAgentArchiveTask(t *testing.T) {
 	// --- cap: token a has 1 archive; fill its hour to maxArchivesPerHour-1,
 	// then the 60th passes and the 61st is 429. b is unaffected.
 	if _, err := pool.Exec(ctx, `INSERT INTO audit_events (project_id, actor_kind, actor_id, actor_name, action, detail, created_at)
-		SELECT $1, 'agent', $2, 'a', 'task.update', '{"archived": true, "fields": ["archived"]}', now() - interval '30 minutes'
+		SELECT $1::uuid, 'agent'::audit_actor, $2::uuid, 'a', 'task.update', '{"archived": true, "fields": ["archived"]}'::jsonb, now() - interval '30 minutes'
 		FROM generate_series(1, $3::int)`, proj.ID, a.ID, maxArchivesPerHour-2); err != nil {
 		t.Fatal(err)
 	}
 	// an hour-old archive and a non-archive update don't count
-	pool.Exec(ctx, `INSERT INTO audit_events (project_id, actor_kind, actor_id, actor_name, action, detail, created_at) VALUES
+	if _, err := pool.Exec(ctx, `INSERT INTO audit_events (project_id, actor_kind, actor_id, actor_name, action, detail, created_at) VALUES
 		($1, 'agent', $2, 'a', 'task.update', '{"archived": true}', now() - interval '61 minutes'),
-		($1, 'agent', $2, 'a', 'task.update', '{"archived": false}', now())`, proj.ID, a.ID)
+		($1, 'agent', $2, 'a', 'task.update', '{"archived": false}', now())`, proj.ID, a.ID); err != nil {
+		t.Fatal(err)
+	}
 	t60, A60 := newTask("sixtieth")
 	must(ag(a.Token, "POST", A60, ""), 200, "60th archive")
 	t61, A61 := newTask("sixty-first")
@@ -195,7 +197,7 @@ func TestAgentArchiveTask(t *testing.T) {
 	var rw tokResp
 	must(do("POST", P+"/agent-tokens", `{"name":"rw","tasks_write":true}`), 201, "rw token", &rw)
 	if _, err := pool.Exec(ctx, `INSERT INTO audit_events (project_id, actor_kind, actor_id, actor_name, action, detail)
-		SELECT $1, 'agent', $2, 'rw', 'task.update', '{"archived": true}' FROM generate_series(1, $3::int)`, proj.ID, rw.ID, maxArchivesPerHour); err != nil {
+		SELECT $1::uuid, 'agent'::audit_actor, $2::uuid, 'rw', 'task.update', '{"archived": true}'::jsonb FROM generate_series(1, $3::int)`, proj.ID, rw.ID, maxArchivesPerHour); err != nil {
 		t.Fatal(err)
 	}
 	K61 := fmt.Sprintf("/agent/tasks/%s-%d", key, t61.Number)
