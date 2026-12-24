@@ -5,6 +5,7 @@ import { useActionState } from "react";
 
 import { approveLogin, denyLogin } from "@/app/connect/actions";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
@@ -69,6 +70,16 @@ export function ApproveForm({
           />
           <FieldDescription>Shown on the board next to your name. Revoke it any time in Project Settings → Agents.</FieldDescription>
           <FieldError id="connect-error">{state.error}</FieldError>
+        </Field>
+        <Field>
+          <div className="flex items-center gap-2">
+            <Checkbox id="connect-tasks-write" name="tasks_write" aria-describedby="connect-tasks-write-desc" />
+            <FieldLabel htmlFor="connect-tasks-write">Also let it edit tickets</FieldLabel>
+          </div>
+          <FieldDescription id="connect-tasks-write-desc">
+            Off: it reads and files tickets and works the ones it takes. On: it can also change any ticket of the project (title, description, priority,
+            dates, column). Leave off unless you need it.
+          </FieldDescription>
         </Field>
         <div className="flex gap-2">
           <Button type="submit" disabled={pending}>

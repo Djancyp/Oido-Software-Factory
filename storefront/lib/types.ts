@@ -58,6 +58,8 @@ export type AgentToken = {
   user_id: string;
   user_name: string;
   mine: boolean;
+  // May edit tickets of the project over /agent/tasks (agent-queue.md ADR-Q09).
+  tasks_write: boolean;
 };
 
 // GET /projects/{id}/triage.

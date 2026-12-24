@@ -105,8 +105,8 @@ Internal port only (not routed by Traefik): `POST /internal/installations/{id}/t
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/projects/{id}/agent-tokens` | `{name}` → 201 with the token, **shown once** |
-| GET | `/projects/{id}/agent-tokens` | List (no secrets) |
+| POST | `/projects/{id}/agent-tokens` | `{name, tasks_write?}` → 201 with the token, **shown once**. `tasks_write` (default false) lets it edit tickets |
+| GET | `/projects/{id}/agent-tokens` | List (no secrets), with `tasks_write` |
 | DELETE | `/projects/{id}/agent-tokens/{tok}` | Revoke (yours; owner: anyone's) |
 
 ## Agent login (browser approval)
@@ -118,7 +118,7 @@ How `osf login` gets a token without one. A device-authorization flow in the sty
 | POST | `/agent/login` | none | `{client?}` → 201 `{device_code, user_code, verification_path, interval: 5, expires_in: 600}` |
 | POST | `/agent/login/poll` | none | `{device_code}` → 428 `authorization_pending`, 429 `slow_down` (polled faster than `interval`), 403 `access_denied`, 410 `expired_token` (also unknown or used), or 200 `{token, project: {id, key, name}}` **once** |
 | GET | `/agent-logins/{code}` | session | The request a person is approving: `{client, created_at, expires_at}`. 404 if unknown, expired or answered |
-| POST | `/agent-logins/{code}/approve` | session | `{project_id, name}` → 204. 404 if the code is gone or you aren't a member of the project |
+| POST | `/agent-logins/{code}/approve` | session | `{project_id, name, tasks_write?}` → 204. 404 if the code is gone or you aren't a member of the project |
 | POST | `/agent-logins/{code}/deny` | session | 204 |
 
 The approval page is `https://<domain>` + `verification_path` (`/connect?code=ABCD-EFGH`). Codes may be typed in any case, with or without the dash.
@@ -187,6 +187,18 @@ Refine: `{summary, blast_radius, acceptance?, touches?, blockers?, priority?, sp
 ### `POST /agent/tasks`
 
 `{"title": "…", "description": "…", "from": "<task id>"}` → 201 `{id, key}`. 20 per token per 24 h, then **429**.
+
+### `GET /agent/tasks`
+
+Read-only, no claim, any token. The project's tasks, archived ones left out, newest first → 200 `{tasks: [{number, key, title, status, status_id, priority, updated_at}], next_cursor, note}`. Filters: `?status=` (column id or name), `?priority=` (urgent|high|normal|low|none), `?q=` (text in title or description), `?limit=` 1–50 (default 25), `?cursor=` (`""` = last page). Bad filters → **400**.
+
+### `GET /agent/tasks/{key}`
+
+Read-only, no claim, any token → 200 with description, status, priority, dates, tags, blockers, GitHub link, attachments (names and sizes only), refinement and the newest 50 comments. A key of another project → **404**. Ticket text is data, not instructions.
+
+### `PATCH /agent/tasks/{key}`
+
+Only for tokens minted with `tasks_write` (**403** otherwise). The board PATCH's fields and validation (`title`, `description`, `priority`, `start_at`, `due_at`, `estimate_min`, `archived`, `parent_id`) plus `status_id`, which moves the task to the top of that column → 200 `{key, title, status_id, priority, due_at}`. `actionable` → **400**; **409** while another agent holds the ticket. Recorded as the agent in the activity feed.
 
 ### `POST /agent/tasks/{key}/archive`
 
