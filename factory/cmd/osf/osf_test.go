@@ -100,6 +100,7 @@ func TestMCPFlow(t *testing.T) {
 	mustExec(`INSERT INTO tasks (project_id, number, status_id, position, title, description, priority, actionable)
 		VALUES ($1, 1, $2, 'a1', 'Fix login', 'SSO loops', 'high', true)`, pid, todo)
 	mustExec("UPDATE projects SET next_task_number = 2 WHERE id = $1", pid)
+	mustExec("INSERT INTO task_attachments (project_id, task_id, path) SELECT project_id, id, 'specs/sso.md' FROM tasks WHERE project_id = $1 AND number = 1", pid)
 	srv := &api.Server{Q: store.New(pool), DB: pool}
 	owner := httptest.NewServer(srv.Routes())
 	defer owner.Close()
@@ -166,8 +167,20 @@ func TestMCPFlow(t *testing.T) {
 	if client != "t 0" || note != "reproducing the loop" {
 		t.Fatalf("claim client %q note %q", client, note)
 	}
-	if txt, _ := tool("file_task", `{"title":"Add SSO test"}`); txt != "Filed OSF-2." {
+	// attachments: only the held ticket's, refused before the factory is called
+	if txt, isErr := tool("file_task", `{"title":"x","attachments":["other.md"]}`); !isErr || !strings.Contains(txt, `OSF-1 has no attachment "other.md" (attachments: specs/sso.md`) {
+		t.Fatalf("file with a foreign attachment: %q", txt)
+	}
+	if txt, isErr := tool("complete", `{"summary":"s","split":[{"title":"p","attachments":["other.md"]}]}`); !isErr || !strings.Contains(txt, `no attachment "other.md"`) {
+		t.Fatalf("complete with a foreign split attachment: %q", txt)
+	}
+	if txt, _ := tool("file_task", `{"title":"Add SSO test","attachments":["specs/sso.md"]}`); txt != "Filed OSF-2." {
 		t.Fatalf("file: %q", txt)
+	}
+	var carried string
+	pool.QueryRow(ctx, "SELECT string_agg(a.path, ',') FROM task_attachments a JOIN tasks t ON t.id = a.task_id WHERE t.project_id = $1 AND t.number = 2", pid).Scan(&carried)
+	if carried != "specs/sso.md" {
+		t.Fatalf("filed task attachments: %q", carried)
 	}
 	// a code hand-back without the PR context is refused, and the claim kept
 	if txt, isErr := tool("complete", `{"summary":"Fixed redirect","pr_url":"https://github.com/a/b/pull/1"}`); !isErr || !strings.Contains(txt, "needs branch and pr_url") {
