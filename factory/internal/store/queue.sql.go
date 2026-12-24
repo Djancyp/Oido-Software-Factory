@@ -40,6 +40,28 @@ func (q *Queries) AgentTokenByHash(ctx context.Context, hash []byte) (AgentToken
 	return i, err
 }
 
+const archiveWindow = `-- name: ArchiveWindow :one
+SELECT count(*) AS archived, min(created_at)::timestamptz AS oldest
+FROM audit_events
+WHERE actor_id = $1 AND action = 'task.update'
+  AND created_at > now() - interval '1 hour' AND (detail->>'archived')::bool IS TRUE
+`
+
+type ArchiveWindowRow struct {
+	Archived int64              `json:"archived"`
+	Oldest   pgtype.Timestamptz `json:"oldest"`
+}
+
+// Archives by one agent token in the last hour (agent-queue.md ADR-Q09), and
+// the oldest of them: its slot frees an hour after it. Counts the PATCH and
+// the POST …/archive alike, both record task.update {archived: true}.
+func (q *Queries) ArchiveWindow(ctx context.Context, tokenID pgtype.UUID) (ArchiveWindowRow, error) {
+	row := q.db.QueryRow(ctx, archiveWindow, tokenID)
+	var i ArchiveWindowRow
+	err := row.Scan(&i.Archived, &i.Oldest)
+	return i, err
+}
+
 const busyTouches = `-- name: BusyTouches :many
 SELECT DISTINCT unnest(t.touches)::text AS path FROM tasks t
 WHERE t.project_id = $1 AND (
