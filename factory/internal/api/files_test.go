@@ -284,15 +284,33 @@ func TestFilesPhase2(t *testing.T) {
 	var tok, tok2 struct{ Token string }
 	expect(do(owner, "POST", base+"/agent-tokens", `{"name":"a1"}`), 201, "token", &tok)
 	expect(do(owner, "POST", base+"/agent-tokens", `{"name":"a2"}`), 201, "token 2", &tok2)
-	var claim struct{ Attachments []string }
+	// b goes missing behind the API's back: the claim still lists it, flagged
+	if _, err := fs.Delete(ctx, p.ID, "archive/sub/b%_.png"); err != nil {
+		t.Fatal(err)
+	}
+	var claim struct {
+		Attachments []struct {
+			Path    string
+			Size    int64
+			Missing bool
+		}
+	}
 	expect(ag(tok.Token, "/agent/claim"), 200, "claim", &claim)
-	if strings.Join(claim.Attachments, ",") != "archive/renamed.txt,archive/sub/b%_.png" {
-		t.Fatalf("claim attachments: %v", claim.Attachments)
+	var cps []string
+	for _, a := range claim.Attachments {
+		cps = append(cps, fmt.Sprintf("%s:%d:%v", a.Path, a.Size, a.Missing))
+	}
+	if got := strings.Join(cps, ","); got != "archive/renamed.txt:5:false,archive/sub/b%_.png:0:true" {
+		t.Fatalf("claim attachments: %s", got)
 	}
 	ac := "/agent/claims/" + tk.ID + "/attachments/content?path="
 	if b := expect(ag(tok.Token, ac+"archive/renamed.txt"), 200, "agent download").Body.String(); b != "hello" {
 		t.Fatalf("agent download %q", b)
 	}
+	if b := expect(ag(tok.Token, ac+"archive/sub/b%25_.png"), 404, "agent: missing file").Body.String(); !strings.Contains(b, "removed from project storage") {
+		t.Fatalf("missing file body %q", b)
+	}
+	expect(do(owner, "PUT", base+"/files?path=archive/sub/b%25_.png", "png!"), 201, "re-upload b")
 	expect(ag(tok.Token, ac+"img.svg"), 404, "agent: not attached")
 	expect(ag(tok2.Token, ac+"archive/renamed.txt"), 404, "agent: no claim")
 	expect(ag(tok.Token, "/agent/claims/"+tk.ID+"/release", `{"reason":"failed","note":"test"}`), 204, "release")

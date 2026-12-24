@@ -84,8 +84,8 @@ graph TD
 | task GET gains `attachments: [{path, name, size, missing, attached_at}]` | `[]` when there are none, `null` without file storage |
 | `POST /projects/{id}/tasks/{tid}/attachments` `{path}` | Attaches an existing file. 404 if the file doesn't exist, 409 if it is already attached |
 | `DELETE /projects/{id}/tasks/{tid}/attachments?path=…` | Detaches the file. The file itself stays |
-| agent: claim JSON gains `attachments: [path]` | Lists the claimed task's attachments |
-| agent: `GET /agent/claims/{tid}/attachments/content?path=…` | Downloads an attachment. Only while the token holds the claim, and only paths attached to that task |
+| agent: claim JSON gains `attachments: [{path, size, missing}]` | Lists the claimed task's attachments, `[]` when none. Sizes are read after the claim commits; without storage, or if a stat fails, the path is listed with size 0 and the claim still succeeds. `missing`: attached but removed from storage |
+| agent: `GET /agent/claims/{tid}/attachments/content?path=…` | Downloads an attachment. Only while the token holds the claim, and only paths attached to that task. A missing file is a 404 saying it was removed from project storage |
 
 `task_attachments (project_id, task_id, path, created_at, PRIMARY KEY (task_id, path))`, with FK `(project_id, task_id) → tasks ON DELETE CASCADE` and an index on `(project_id, path)`. Prefix matches use `starts_with`, not `LIKE`: paths may hold `%` and `_`.
 

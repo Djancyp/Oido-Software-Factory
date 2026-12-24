@@ -233,6 +233,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	var noActive bool
 	var badRepos string
 	var keyErr *keyClaimErr
+	var atts []string
 	err := s.tx(ctx, func(q *store.Queries) error {
 		if _, err := q.LockProjectByID(ctx, ag.ProjectID); err != nil {
 			return err
@@ -322,7 +323,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		atts := make([]string, len(attached))
+		atts = make([]string, len(attached)) // sized after the tx: storage calls don't hold the project lock
 		for i, a := range attached {
 			atts[i] = a.Path
 		}
@@ -355,7 +356,6 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			"feedback":       orEmpty(feedback), // CI failures / review requests to fix since the last claim
 			"repos":          orEmpty(repos),
 			"repo_bases":     repoBases,  // PRs target this branch; a repo not listed targets its default branch
-			"attachments":    atts,       // paths; GET /agent/claims/{id}/attachments/content?path=
 			"comments":       discussion, // the newest, oldest first; reply with POST /agent/claims/{id}/comments
 			"lease_until":    lease.LeaseUntil,
 			"claim_id":       lease.ClaimID.Int64, // fencing token: send as ?claim= on every call for this claim
@@ -379,6 +379,8 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	case out == nil:
 		w.WriteHeader(http.StatusNoContent)
 	default:
+		// [{path,size,missing}]; GET /agent/claims/{id}/attachments/content?path=
+		out["attachments"] = s.claimAttachments(ctx, ag.ProjectID.String(), atts)
 		writeJSON(w, http.StatusOK, out)
 	}
 }
@@ -458,7 +460,7 @@ func (s *Server) claimedAttachment(w http.ResponseWriter, r *http.Request) {
 	if s.writeErr(w, r, err) {
 		return
 	}
-	s.serveFile(w, r, pid.String(), p, false)
+	s.serveFile(w, r, pid.String(), p, false, p+" is attached to the task but was removed from project storage")
 }
 
 // liveClaims: GET /agent/claims → {claims: [{task_id, key, lease_until}]}, the

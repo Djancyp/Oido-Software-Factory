@@ -664,13 +664,18 @@ func refExists(ctx context.Context, dir, ref string) bool {
 }
 
 // downloadAttachments fetches the claim's files to .osf/attachments/{key}/
-// and returns their absolute paths.
+// and returns their absolute paths. Missing ones are skipped (the brief marks
+// them).
 func downloadAttachments(ctx context.Context, c *client, cl claim, say func(string, ...any)) []string {
 	var out []string
-	for _, p := range cl.Attachments {
-		dst, err := c.saveAttachment(ctx, cl, p)
+	for _, a := range cl.Attachments {
+		if a.Missing {
+			say("attachment %s: removed from project storage, skipped", a.Path)
+			continue
+		}
+		dst, err := c.saveAttachment(ctx, cl, a.Path)
 		if err != nil {
-			say("attachment %s: %v", p, err)
+			say("attachment %s: %v", a.Path, err)
 			continue
 		}
 		out = append(out, dst)
