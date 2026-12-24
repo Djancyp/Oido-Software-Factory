@@ -299,10 +299,14 @@ export async function setBlocker(projectId: Id, taskId: Id, blockerId: Id, on: b
 
 // ---- agent tokens (agent-queue.md). The token comes back once, here only.
 
-export async function createAgentToken(projectId: Id, name: string) {
+// tasksWrite: the token may also edit tickets (off unless asked for).
+export async function createAgentToken(projectId: Id, name: string, tasksWrite = false) {
   let res;
   try {
-    res = await factory<{ token: string } | string>(`${p(projectId)}/agent-tokens`, { method: "POST", body: { name: String(name) } });
+    res = await factory<{ token: string } | string>(`${p(projectId)}/agent-tokens`, {
+      method: "POST",
+      body: { name: String(name), tasks_write: tasksWrite === true },
+    });
   } catch (e) {
     unstable_rethrow(e); // factory() may redirect to login
     return { error: "The server had a problem. Try again." };

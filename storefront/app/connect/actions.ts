@@ -16,9 +16,10 @@ export async function approveLogin(
   const c = code(formData.get("code"));
   const name = String(formData.get("name") ?? "").trim();
   const project_id = String(formData.get("project_id") ?? "");
+  const tasks_write = formData.get("tasks_write") === "on";
   const { status, data } = await factory<string>(`/agent-logins/${c}/approve`, {
     method: "POST",
-    body: { project_id, name },
+    body: { project_id, name, tasks_write },
   });
   if (status === 401) redirect("/");
   if (status === 204) return { done: "approved" };

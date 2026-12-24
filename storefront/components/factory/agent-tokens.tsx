@@ -4,7 +4,9 @@ import { BotIcon, CheckIcon, CopyIcon, Trash2Icon } from "lucide-react";
 import { useState, useTransition } from "react";
 
 import { createAgentToken, revokeAgentToken } from "@/app/factory/projects/[id]/board/actions";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
@@ -32,10 +34,12 @@ export function AgentTokens({ projectId, tokens, isOwner }: { projectId: string;
         onSubmit={(e) => {
           e.preventDefault();
           const form = e.currentTarget;
-          const name = String(new FormData(form).get("name") ?? "").trim();
+          const fd = new FormData(form);
+          const name = String(fd.get("name") ?? "").trim();
+          const tasksWrite = fd.get("tasks_write") === "on";
           if (!name) return;
           run(async () => {
-            const res = await createAgentToken(projectId, name);
+            const res = await createAgentToken(projectId, name, tasksWrite);
             if (!res.error && res.token) {
               setCreated({ name, token: res.token });
               setCopied(false);
@@ -55,10 +59,20 @@ export function AgentTokens({ projectId, tokens, isOwner }: { projectId: string;
             </Button>
           </div>
           <FieldDescription>
-            The token is yours: the board shows your name on the tasks its agent takes. It can take ready tasks from this project only, report them done or hand them back. It
-            can&apos;t edit, delete or close anything.
+            The token is yours: the board shows your name on the tasks its agent takes. It can read and file tickets of this project only, take ready ones, report them done
+            or hand them back. It can&apos;t delete anything.
           </FieldDescription>
           <FieldError>{error}</FieldError>
+        </Field>
+        <Field className="mt-3">
+          <div className="flex items-center gap-2">
+            <Checkbox id="agent-token-write" name="tasks_write" aria-describedby="agent-token-write-desc" />
+            <FieldLabel htmlFor="agent-token-write">Also let it edit tickets</FieldLabel>
+          </div>
+          <FieldDescription id="agent-token-write-desc">
+            Lets the agent change any ticket of this project (title, description, priority, dates, column), except the ones another agent holds. Leave it off unless you need
+            it.
+          </FieldDescription>
         </Field>
       </form>
 
@@ -92,6 +106,7 @@ export function AgentTokens({ projectId, tokens, isOwner }: { projectId: string;
                 <ItemTitle>
                   {t.name}
                   <span className="font-normal text-muted-foreground">{t.mine ? "(yours)" : `· ${t.user_name}`}</span>
+                  {t.tasks_write && <Badge variant="outline">Edits tickets</Badge>}
                 </ItemTitle>
                 <ItemDescription>
                   {t.revoked_at
