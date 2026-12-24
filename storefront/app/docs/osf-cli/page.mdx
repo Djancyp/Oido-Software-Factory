@@ -14,7 +14,7 @@ osf done --refine refinement.json
 osf release --reason needs_info|blocked|failed [--note "…"]
 osf file --title "…" [--description "…"]
 osf mcp
-osf run [--agent claude|opencode] [--slots 3] [--poll 60s] [--timeout 45m] [--retries 1] [--max N]
+osf run [--agent claude|opencode] [--slots 3] [--poll 30s] [--timeout 45m] [--retries 1] [--max N]
         [--model-code M] [--model-refine M] [--repo DIR]… [--env NAME]… [--mem 4G] [--cpu 200%] [--no-notify]
 osf pause
 osf resume
@@ -105,7 +105,7 @@ An unattended daemon. It claims refine and code tickets by rank and works each i
 |---|---|---|
 | `--agent` | `claude` | `claude` or `opencode` |
 | `--slots` | `3` | Tickets worked at once |
-| `--poll` | `60s` | How often to look for work when the board is empty |
+| `--poll` | `30s` | How often to look for work when the board is empty |
 | `--timeout` | `45m` | Per agent run. The agent is stopped and the ticket released as `failed` |
 | `--retries` | `1` | Extra agent runs after a failed one, in the same worktree, before the release |
 | `--max` | `0` | Stop after starting this many tickets (0 = keep going) |

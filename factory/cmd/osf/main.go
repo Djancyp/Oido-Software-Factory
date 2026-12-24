@@ -33,7 +33,7 @@ const usage = `osf: claim and work factory tickets
   osf file --title "…" [--description "…"]   file a follow-up ticket
   osf attachment <path>                      download a file attached to the claimed ticket into .osf/attachments/
   osf mcp                                    MCP server on stdio (claude mcp add osf -- osf mcp)
-  osf run [--agent claude|opencode] [--slots 3] [--poll 60s] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--repo DIR]… [--env NAME]… [--mem 4G] [--cpu 200%] [--no-notify]
+  osf run [--agent claude|opencode] [--slots 3] [--poll 30s] [--timeout 45m] [--retries 1] [--max N] [--model-code M] [--model-refine M] [--repo DIR]… [--env NAME]… [--mem 4G] [--cpu 200%] [--no-notify]
                                              daemon: claim refine + code tickets by rank, one worktree
                                              and headless agent each (claude -p or opencode run), push + PR + hand back itself;
                                              a desktop notification (notify-send) per outcome unless --no-notify
@@ -278,7 +278,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 	case "run":
 		o := runOpts{model: map[string]string{}}
 		fs.IntVar(&o.slots, "slots", 3, "tickets worked at once")
-		fs.DurationVar(&o.poll, "poll", 60*time.Second, "how often to look for work when the board is empty")
+		fs.DurationVar(&o.poll, "poll", 30*time.Second, "how often to look for work when the board is empty")
 		fs.DurationVar(&o.timeout, "timeout", 45*time.Minute, "per agent run; the agent is stopped and the ticket released after it")
 		fs.IntVar(&o.retries, "retries", 1, "extra agent runs after a failed one, before the ticket is released")
 		fs.IntVar(&o.max, "max", 0, "stop after starting this many tickets (0 = keep going)")

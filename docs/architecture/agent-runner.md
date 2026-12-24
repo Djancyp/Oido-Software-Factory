@@ -91,7 +91,7 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   the agent leads its own process group; on timeout or stop the group gets SIGTERM, then SIGKILL after
   10 s, and a scope is killed through `systemctl --user kill`, so tests, builds and dev servers the
   agent started don't outlive it.
-- **Idle.** Polls every `--poll 60s`; a finished slot claims again at once. An idle daemon sends one `/agent/claim` per poll interval (not one per slot): an empty claim is a short transaction under the project lock, so 1/min per daemon is cheap.
+- **Idle.** Polls every `--poll 30s`; a finished slot claims again at once. An idle daemon sends one `/agent/claim` per poll interval (not one per slot): an empty claim is a short transaction under the project lock, so 2/min per daemon is cheap.
 - **Pause.** `osf pause` creates `.osf/paused` in the repo root, `osf resume` removes it. A file, not
   a signal: it survives daemon restarts, people can see it, and no PID is needed. While it exists the
   daemon neither fetches nor claims; held tickets run to their hand-back and no claim is released.
