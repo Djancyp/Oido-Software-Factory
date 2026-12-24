@@ -684,51 +684,64 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	var t store.Task
 	var tags []pgtype.UUID
-	var invalid string
 	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
 		ctx := r.Context()
-		if t, err = q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid}); err != nil {
-			return err
-		}
-		if invalid = b.apply(&t); invalid != "" {
-			return errRollback
-		}
-		if b.ParentID.set && t.ParentID.Valid {
-			if msg, err := checkParent(ctx, q, pid, tid, t.ParentID); err != nil {
-				return err
-			} else if msg != "" {
-				invalid = msg
-				return errRollback
-			}
-		}
-		if linked, err := q.TaskLinked(ctx, tid); err != nil {
-			return err
-		} else if linked && (utf8.RuneCountInString(t.Title) > 256 || utf8.RuneCountInString(t.Description) > 65536) {
-			invalid = "linked to a GitHub issue: title up to 256, description up to 65536 characters"
-			return errRollback
-		}
-		t, err = q.UpdateTask(ctx, store.UpdateTaskParams{
-			ID: tid, ProjectID: pid, Title: t.Title, Description: t.Description, Priority: t.Priority,
-			StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin, ArchivedAt: t.ArchivedAt, Actionable: t.Actionable,
-			ParentID: t.ParentID,
-		})
-		if err != nil {
-			return err
-		}
-		detail := map[string]any{"fields": setFields(b)}
-		if b.Archived.set {
-			detail["archived"] = t.ArchivedAt.Valid
-		}
-		if err = record(r, q, pid, tid, "task.update", detail); err != nil {
+		if t, err = updateTaskTx(ctx, q, pid, tid, b, audit.User(userID(ctx))); err != nil {
 			return err
 		}
 		tags, err = q.ListTaskTagIDs(ctx, tid)
 		return err
 	})
-	if badRequest(w, invalid) || s.boardErr(w, r, err, "") {
+	if invalidResp(w, err) || s.boardErr(w, r, err, "") {
 		return
 	}
 	writeJSON(w, http.StatusOK, taskJSON{Task: t, TagIDs: orEmpty(tags)})
+}
+
+// updateTaskTx applies b (all but status_id) to task tid of pid and records
+// task.update as actor: the board's PATCH and the agent's (PATCH
+// /agent/tasks/{key}) share one validation. The caller holds the project
+// lock. A rejected value is an invalidErr (400); no such task, ErrNoRows.
+func updateTaskTx(ctx context.Context, q *store.Queries, pid, tid pgtype.UUID, b taskBody, actor audit.Actor) (store.Task, error) {
+	t, err := q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid})
+	if err != nil {
+		return t, err
+	}
+	if msg := b.apply(&t); msg != "" {
+		return t, invalidErr(msg)
+	}
+	if b.ParentID.set && t.ParentID.Valid {
+		if msg, err := checkParent(ctx, q, pid, tid, t.ParentID); err != nil {
+			return t, err
+		} else if msg != "" {
+			return t, invalidErr(msg)
+		}
+	}
+	if linked, err := q.TaskLinked(ctx, tid); err != nil {
+		return t, err
+	} else if linked && (utf8.RuneCountInString(t.Title) > 256 || utf8.RuneCountInString(t.Description) > 65536) {
+		return t, invalidErr("linked to a GitHub issue: title up to 256, description up to 65536 characters")
+	}
+	t, err = q.UpdateTask(ctx, store.UpdateTaskParams{
+		ID: tid, ProjectID: pid, Title: t.Title, Description: t.Description, Priority: t.Priority,
+		StartAt: t.StartAt, DueAt: t.DueAt, EstimateMin: t.EstimateMin, ArchivedAt: t.ArchivedAt, Actionable: t.Actionable,
+		ParentID: t.ParentID,
+	})
+	if err != nil {
+		return t, err
+	}
+	b.StatusID = opt[pgtype.UUID]{} // a status change is recorded by its own task.move
+	detail := map[string]any{"fields": setFields(b)}
+	if b.Archived.set {
+		detail["archived"] = t.ArchivedAt.Valid
+	}
+	return t, audit.Record(ctx, q, pid, tid, actor, "task.update", detail)
+}
+
+// invalidResp writes 400 for an invalidErr in err.
+func invalidResp(w http.ResponseWriter, err error) bool {
+	var bad invalidErr
+	return errors.As(err, &bad) && badRequest(w, string(bad))
 }
 
 // moveTask: {"status_id": uuid, "after_id": uuid|null}; null = top of column.
@@ -752,57 +765,63 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 	}
 	var t store.Task
 	var tags []pgtype.UUID
-	var invalid string
 	err := s.inProject(r, pid, func(q *store.Queries) (err error) {
 		ctx := r.Context()
-		old, err := q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid})
-		if err != nil {
-			return err
-		}
-		from, err := q.GetStatus(ctx, store.GetStatusParams{ID: old.StatusID, ProjectID: pid})
-		if err != nil {
-			return err
-		}
-		to, err := q.GetStatus(ctx, store.GetStatusParams{ID: b.StatusID, ProjectID: pid})
-		if errors.Is(err, pgx.ErrNoRows) {
-			invalid = "status_id is not a status of this project"
-			return errRollback
-		} else if err != nil {
-			return err
-		}
-		// Neighbours are re-read if the column gets rebalanced: a repeated
-		// drop between the same two cards would otherwise grow the key
-		// until its page cursor passes decodeCursor's 512-byte cap.
-		pos, err := keyBetweenOrRebalance(ctx, q, b.StatusID, func() (string, string, error) {
-			after := ""
-			if b.AfterID.Valid {
-				after, err = q.TaskPosition(ctx, store.TaskPositionParams{ID: b.AfterID, ProjectID: pid, StatusID: b.StatusID})
-				if errors.Is(err, pgx.ErrNoRows) {
-					invalid = "after_id is not a task in that status"
-					return "", "", errRollback
-				} else if err != nil {
-					return "", "", err
-				}
-			}
-			next, err := q.NextTaskPosition(ctx, store.NextTaskPositionParams{StatusID: b.StatusID, After: after, MovingID: tid})
-			return after, next, err
-		})
-		if err != nil {
-			return err
-		}
-		if t, err = q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: tid, ProjectID: pid, StatusID: b.StatusID}); err != nil {
-			return err
-		}
-		if err = record(r, q, pid, tid, "task.move", map[string]any{"from": from.Name, "to": to.Name}); err != nil {
+		if t, err = moveTaskTx(ctx, q, pid, tid, b.StatusID, b.AfterID, audit.User(userID(ctx))); err != nil {
 			return err
 		}
 		tags, err = q.ListTaskTagIDs(ctx, tid)
 		return err
 	})
-	if badRequest(w, invalid) || s.boardErr(w, r, err, "") {
+	if invalidResp(w, err) || s.boardErr(w, r, err, "") {
 		return
 	}
 	writeJSON(w, http.StatusOK, taskJSON{Task: t, TagIDs: orEmpty(tags)})
+}
+
+// moveTaskTx moves task tid of pid into status sid after afterID (invalid =
+// top of the column) and records task.move as actor: the board's move and an
+// agent's status change share it. The caller holds the project lock. A bad
+// status or neighbour is an invalidErr (400); no such task, ErrNoRows.
+func moveTaskTx(ctx context.Context, q *store.Queries, pid, tid, sid, afterID pgtype.UUID, actor audit.Actor) (store.Task, error) {
+	var t store.Task
+	old, err := q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid})
+	if err != nil {
+		return t, err
+	}
+	from, err := q.GetStatus(ctx, store.GetStatusParams{ID: old.StatusID, ProjectID: pid})
+	if err != nil {
+		return t, err
+	}
+	to, err := q.GetStatus(ctx, store.GetStatusParams{ID: sid, ProjectID: pid})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return t, invalidErr("status_id is not a status of this project")
+	} else if err != nil {
+		return t, err
+	}
+	// Neighbours are re-read if the column gets rebalanced: a repeated
+	// drop between the same two cards would otherwise grow the key
+	// until its page cursor passes decodeCursor's 512-byte cap.
+	pos, err := keyBetweenOrRebalance(ctx, q, sid, func() (string, string, error) {
+		after := ""
+		if afterID.Valid {
+			after, err = q.TaskPosition(ctx, store.TaskPositionParams{ID: afterID, ProjectID: pid, StatusID: sid})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return "", "", invalidErr("after_id is not a task in that status")
+			} else if err != nil {
+				return "", "", err
+			}
+		}
+		next, err := q.NextTaskPosition(ctx, store.NextTaskPositionParams{StatusID: sid, After: after, MovingID: tid})
+		return after, next, err
+	})
+	if err != nil {
+		return t, err
+	}
+	if t, err = q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: tid, ProjectID: pid, StatusID: sid}); err != nil {
+		return t, err
+	}
+	return t, audit.Record(ctx, q, pid, tid, actor, "task.move", map[string]any{"from": from.Name, "to": to.Name})
 }
 
 func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {

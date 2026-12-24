@@ -88,6 +88,47 @@ var tools = []tool{
 	{"file_task", "File a follow-up ticket found while working (it goes through triage before anyone works it). attachments: paths from the held ticket's Attachments to carry onto the new ticket (needs a held ticket).",
 		obj(map[string]any{"title": str, "description": str, "attachments": strList}, "title")},
 	{"refine_bulk", refineBulkDoc, refineBulkSchema},
+	{"update_task", "Change a ticket of this project by key (e.g. OSF-9): title, description, priority, start_at and due_at (YYYY-MM-DD), estimate_min (minutes), archived. Absent fields are kept; null clears a date or the estimate. No claim needed, but the token must have been minted with tasks_write, and a ticket another agent holds can't be changed. Its column (status) is changed on the board, not here.",
+		obj(map[string]any{
+			"key": str, "title": str, "description": str,
+			"priority":     map[string]any{"type": "string", "enum": []string{"urgent", "high", "normal", "low", "none"}},
+			"start_at":     map[string]any{"type": []string{"string", "null"}},
+			"due_at":       map[string]any{"type": []string{"string", "null"}},
+			"estimate_min": map[string]any{"type": []string{"integer", "null"}},
+			"archived":     map[string]any{"type": "boolean"},
+		}, "key")},
+}
+
+// updateTaskFields: the update_task arguments sent on to the factory; key is
+// the path, and anything else (status_id, actionable, …) stays out of reach.
+var updateTaskFields = []string{"title", "description", "priority", "start_at", "due_at", "estimate_min", "archived"}
+
+// updateTask: the update_task tool. It needs no held ticket.
+func (s *mcpServer) updateTask(ctx context.Context, args map[string]any) (string, error) {
+	key, _ := args["key"].(string)
+	key = strings.ToUpper(strings.TrimSpace(key))
+	if key == "" {
+		return "", errors.New("key is required, e.g. OSF-9")
+	}
+	fields := map[string]any{}
+	var changed []string
+	for _, f := range updateTaskFields {
+		if v, ok := args[f]; ok {
+			fields[f] = v
+			changed = append(changed, f)
+		}
+	}
+	if len(fields) == 0 {
+		return "", errors.New("nothing to change: pass at least one of " + strings.Join(updateTaskFields, ", "))
+	}
+	t, err := s.c.updateTask(ctx, key, fields)
+	switch {
+	case isStatus(err, 403):
+		return "", errors.New("this token cannot change tasks: ask the person to mint one with tasks_write (POST /projects/{id}/agent-tokens with \"tasks_write\": true) and log in with it")
+	case err != nil:
+		return "", err
+	}
+	return fmt.Sprintf("Updated %s (%s): %q, priority %s.", t.Key, strings.Join(changed, ", "), t.Title, t.Priority), nil
 }
 
 type mcpServer struct {
@@ -295,6 +336,8 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 			return "", err
 		}
 		return s.refineBulk(ctx, items), nil
+	case "update_task": // by key, no claim needed
+		return s.updateTask(ctx, args)
 	case "complete", "release", "file_task", "report_progress", "get_attachment", "add_comment":
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)

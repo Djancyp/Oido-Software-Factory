@@ -17,20 +17,26 @@ const agentTokenByHash = `-- name: AgentTokenByHash :one
 UPDATE agent_tokens SET last_used_at = now()
 WHERE hash = $1 AND revoked_at IS NULL
   AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = agent_tokens.project_id AND m.user_id = agent_tokens.user_id)
-RETURNING id, project_id, name
+RETURNING id, project_id, name, tasks_write
 `
 
 type AgentTokenByHashRow struct {
-	ID        pgtype.UUID `json:"id"`
-	ProjectID pgtype.UUID `json:"project_id"`
-	Name      string      `json:"name"`
+	ID         pgtype.UUID `json:"id"`
+	ProjectID  pgtype.UUID `json:"project_id"`
+	Name       string      `json:"name"`
+	TasksWrite bool        `json:"tasks_write"`
 }
 
 // ---------- agent side (token) ----------
 func (q *Queries) AgentTokenByHash(ctx context.Context, hash []byte) (AgentTokenByHashRow, error) {
 	row := q.db.QueryRow(ctx, agentTokenByHash, hash)
 	var i AgentTokenByHashRow
-	err := row.Scan(&i.ID, &i.ProjectID, &i.Name)
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.TasksWrite,
+	)
 	return i, err
 }
 
@@ -156,23 +162,25 @@ func (q *Queries) CountOpenBlockers(ctx context.Context, taskID pgtype.UUID) (in
 
 const createAgentToken = `-- name: CreateAgentToken :one
 
-INSERT INTO agent_tokens (project_id, user_id, name, hash)
-SELECT m.project_id, m.user_id, $1, $2 FROM project_members m
-WHERE m.project_id = $3 AND m.user_id = $4
-RETURNING id, name, created_at
+INSERT INTO agent_tokens (project_id, user_id, name, hash, tasks_write)
+SELECT m.project_id, m.user_id, $1, $2, $3 FROM project_members m
+WHERE m.project_id = $4 AND m.user_id = $5
+RETURNING id, name, created_at, tasks_write
 `
 
 type CreateAgentTokenParams struct {
-	Name      string      `json:"name"`
-	Hash      []byte      `json:"hash"`
-	ProjectID pgtype.UUID `json:"project_id"`
-	UserID    pgtype.UUID `json:"user_id"`
+	Name       string      `json:"name"`
+	Hash       []byte      `json:"hash"`
+	TasksWrite bool        `json:"tasks_write"`
+	ProjectID  pgtype.UUID `json:"project_id"`
+	UserID     pgtype.UUID `json:"user_id"`
 }
 
 type CreateAgentTokenRow struct {
-	ID        pgtype.UUID        `json:"id"`
-	Name      string             `json:"name"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID         pgtype.UUID        `json:"id"`
+	Name       string             `json:"name"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	TasksWrite bool               `json:"tasks_write"`
 }
 
 // ---------- tokens (owner, session) ----------
@@ -181,11 +189,17 @@ func (q *Queries) CreateAgentToken(ctx context.Context, arg CreateAgentTokenPara
 	row := q.db.QueryRow(ctx, createAgentToken,
 		arg.Name,
 		arg.Hash,
+		arg.TasksWrite,
 		arg.ProjectID,
 		arg.UserID,
 	)
 	var i CreateAgentTokenRow
-	err := row.Scan(&i.ID, &i.Name, &i.CreatedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.CreatedAt,
+		&i.TasksWrite,
+	)
 	return i, err
 }
 
@@ -465,7 +479,7 @@ func (q *Queries) LatestRefinement(ctx context.Context, taskID pgtype.UUID) (str
 
 const listAgentTokens = `-- name: ListAgentTokens :many
 SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at, k.user_id,
-       u.name AS user_name, (k.user_id = $1) AS mine
+       u.name AS user_name, (k.user_id = $1) AS mine, k.tasks_write
 FROM agent_tokens k
 JOIN users u ON u.id = k.user_id
 WHERE k.project_id = $2
@@ -487,6 +501,7 @@ type ListAgentTokensRow struct {
 	UserID     pgtype.UUID        `json:"user_id"`
 	UserName   string             `json:"user_name"`
 	Mine       bool               `json:"mine"`
+	TasksWrite bool               `json:"tasks_write"`
 }
 
 // Every member sees every token (whose agent holds what); mine = caller's.
@@ -508,6 +523,7 @@ func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams
 			&i.UserID,
 			&i.UserName,
 			&i.Mine,
+			&i.TasksWrite,
 		); err != nil {
 			return nil, err
 		}
@@ -657,6 +673,26 @@ func (q *Queries) NextActiveStatus(ctx context.Context, statusID pgtype.UUID) (p
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const otherTokenHoldsTask = `-- name: OtherTokenHoldsTask :one
+SELECT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = $1
+  AND c.token_id <> $2 AND c.lease_until > now())::bool AS held
+`
+
+type OtherTokenHoldsTaskParams struct {
+	TaskID  pgtype.UUID `json:"task_id"`
+	TokenID pgtype.UUID `json:"token_id"`
+}
+
+// Another token's live claim on the task: an agent's PATCH /agent/tasks/{key}
+// must not change work someone else holds (409). The caller's own claim and
+// expired ones don't count.
+func (q *Queries) OtherTokenHoldsTask(ctx context.Context, arg OtherTokenHoldsTaskParams) (bool, error) {
+	row := q.db.QueryRow(ctx, otherTokenHoldsTask, arg.TaskID, arg.TokenID)
+	var held bool
+	err := row.Scan(&held)
+	return held, err
 }
 
 const pendingFeedback = `-- name: PendingFeedback :many

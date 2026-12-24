@@ -35,15 +35,15 @@ WHERE t.project_id = $1 AND s.agent_role IS NOT NULL AND t.archived_at IS NULL
 
 -- A member mints a token for themselves.
 -- name: CreateAgentToken :one
-INSERT INTO agent_tokens (project_id, user_id, name, hash)
-SELECT m.project_id, m.user_id, sqlc.arg(name), sqlc.arg(hash) FROM project_members m
+INSERT INTO agent_tokens (project_id, user_id, name, hash, tasks_write)
+SELECT m.project_id, m.user_id, sqlc.arg(name), sqlc.arg(hash), sqlc.arg(tasks_write) FROM project_members m
 WHERE m.project_id = sqlc.arg(project_id) AND m.user_id = sqlc.arg(user_id)
-RETURNING id, name, created_at;
+RETURNING id, name, created_at, tasks_write;
 
 -- Every member sees every token (whose agent holds what); mine = caller's.
 -- name: ListAgentTokens :many
 SELECT k.id, k.name, k.created_at, k.last_used_at, k.revoked_at, k.user_id,
-       u.name AS user_name, (k.user_id = sqlc.arg(user_id)) AS mine
+       u.name AS user_name, (k.user_id = sqlc.arg(user_id)) AS mine, k.tasks_write
 FROM agent_tokens k
 JOIN users u ON u.id = k.user_id
 WHERE k.project_id = sqlc.arg(project_id)
@@ -73,7 +73,14 @@ UPDATE task_claims SET lease_until = now() WHERE token_id = $1;
 UPDATE agent_tokens SET last_used_at = now()
 WHERE hash = $1 AND revoked_at IS NULL
   AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = agent_tokens.project_id AND m.user_id = agent_tokens.user_id)
-RETURNING id, project_id, name;
+RETURNING id, project_id, name, tasks_write;
+
+-- Another token's live claim on the task: an agent's PATCH /agent/tasks/{key}
+-- must not change work someone else holds (409). The caller's own claim and
+-- expired ones don't count.
+-- name: OtherTokenHoldsTask :one
+SELECT EXISTS (SELECT 1 FROM task_claims c WHERE c.task_id = sqlc.arg(task_id)
+  AND c.token_id <> sqlc.arg(token_id) AND c.lease_until > now())::bool AS held;
 
 -- First 'active' column: where a claimed task goes.
 -- Paths in flight: claimed for code, or in an active column (In progress,

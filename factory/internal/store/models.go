@@ -348,6 +348,7 @@ type AgentLogin struct {
 	ProjectID  pgtype.UUID        `json:"project_id"`
 	TokenName  pgtype.Text        `json:"token_name"`
 	DeniedAt   pgtype.Timestamptz `json:"denied_at"`
+	TasksWrite bool               `json:"tasks_write"`
 }
 
 type AgentToken struct {
@@ -359,6 +360,7 @@ type AgentToken struct {
 	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
 	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
 	UserID     pgtype.UUID        `json:"user_id"`
+	TasksWrite bool               `json:"tasks_write"`
 }
 
 type AuditEvent struct {
