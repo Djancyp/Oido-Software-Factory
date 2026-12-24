@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -28,11 +29,12 @@ func TestAgentReadTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close) // last: the cleanups below still use it
 	var alice, bob string
 	for _, u := range []*string{&alice, &bob} {
 		pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(u)
-		defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", *u)
+		id := *u
+		t.Cleanup(func() { pool.Exec(ctx, "DELETE FROM users WHERE id = $1", id) }) // after the projects (LIFO)
 	}
 	srv := &Server{Q: store.New(pool), DB: pool}
 	owner, agentAPI := srv.Routes(), srv.AgentRoutes()
@@ -73,6 +75,7 @@ func TestAgentReadTasks(t *testing.T) {
 		var p project
 		var proj struct{ ID, Key string }
 		must(do(user, "POST", "/projects", fmt.Sprintf(`{"name":%q}`, name)), 201, "project", &proj)
+		t.Cleanup(func() { pool.Exec(ctx, "DELETE FROM projects WHERE id = $1", proj.ID) })
 		p.ID, p.Key = proj.ID, proj.Key
 		P := "/projects/" + p.ID
 		must(do(user, "GET", P+"/board", ""), 200, "board", &p)
@@ -144,7 +147,7 @@ func TestAgentReadTasks(t *testing.T) {
 	if keys(l) != k(a, 4) {
 		t.Fatalf("q in description: %+v", l)
 	}
-	must(ag(a.Token, "/agent/tasks?status="+strings.ToUpper(a.Statuses[0].Name)), 200, "status by name", &l)
+	must(ag(a.Token, "/agent/tasks?status="+url.QueryEscape(strings.ToUpper(a.Statuses[0].Name))),200, "status by name", &l)
 	if len(l.Tasks) != 4 || l.Tasks[0].Status != a.Statuses[0].Name {
 		t.Fatalf("status by name: %+v", l)
 	}
