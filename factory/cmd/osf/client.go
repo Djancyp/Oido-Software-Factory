@@ -388,6 +388,17 @@ type updatedTask struct {
 	StatusID string  `json:"status_id"`
 	Priority string  `json:"priority"`
 	DueAt    *string `json:"due_at"`
+	// ArchivedAt: null unless archived (POST …/archive answers with it set).
+	ArchivedAt *string `json:"archived_at"`
+}
+
+// archiveTask archives ticket key. Any token of the project may; the factory
+// answers 404 for a key of another project, 409 while the ticket has a claim
+// and 429 past the token's hourly archive cap. Already archived is a 200.
+func (c *client) archiveTask(ctx context.Context, key string) (updatedTask, error) {
+	var out updatedTask
+	err := c.send(ctx, "POST", "/agent/tasks/"+url.PathEscape(key)+"/archive", nil, &out)
+	return out, err
 }
 
 // updateTask changes ticket key's fields (absent = kept, null = cleared). It
@@ -397,6 +408,74 @@ type updatedTask struct {
 func (c *client) updateTask(ctx context.Context, key string, fields map[string]any) (updatedTask, error) {
 	var out updatedTask
 	err := c.send(ctx, "PATCH", "/agent/tasks/"+url.PathEscape(key), fields, &out)
+	return out, err
+}
+
+// get GETs path with the bearer token and decodes the JSON answer into out;
+// a status ≥ 300 is an *apiError.
+func (c *client) get(ctx context.Context, path string, out any) error {
+	return c.send(ctx, "GET", path, nil, out)
+}
+
+// taskList is the factory's answer to GET /agent/tasks.
+type taskList struct {
+	Tasks []struct {
+		Number    int    `json:"number"`
+		Key       string `json:"key"`
+		Title     string `json:"title"`
+		Status    string `json:"status"`
+		Priority  string `json:"priority"`
+		UpdatedAt string `json:"updated_at"`
+	} `json:"tasks"`
+	NextCursor string `json:"next_cursor"` // "" = last page
+	Note       string `json:"note"`
+}
+
+// listTasks: the project's tickets, newest first; q holds the filters
+// (status, priority, q, limit, cursor). No claim needed.
+func (c *client) listTasks(ctx context.Context, q url.Values) (taskList, error) {
+	var out taskList
+	path := "/agent/tasks"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	err := c.get(ctx, path, &out)
+	return out, err
+}
+
+// taskDetail is the factory's answer to GET /agent/tasks/{key}.
+type taskDetail struct {
+	Key         string  `json:"key"`
+	Title       string  `json:"title"`
+	Description string  `json:"description"`
+	Status      string  `json:"status"`
+	Priority    string  `json:"priority"`
+	DueAt       *string `json:"due_at"`
+	Archived    bool    `json:"archived"`
+	Source      string  `json:"source"`
+	GitHub      *struct {
+		Repo   string `json:"repo"`
+		Number int    `json:"number"`
+		URL    string `json:"url"`
+	} `json:"github"`
+	Tags     []string `json:"tags"`
+	Blockers []struct {
+		Key    string `json:"key"`
+		Title  string `json:"title"`
+		Status string `json:"status"`
+		Done   bool   `json:"done"`
+	} `json:"blockers"`
+	Attachments []attachment `json:"attachments"`
+	Refinement  string       `json:"refinement"`
+	Comments    []comment    `json:"comments"`
+	Note        string       `json:"note"`
+}
+
+// getTask reads ticket key of this project; 404 for an unknown key or one of
+// another project. No claim needed.
+func (c *client) getTask(ctx context.Context, key string) (taskDetail, error) {
+	var out taskDetail
+	err := c.get(ctx, "/agent/tasks/"+url.PathEscape(key), &out)
 	return out, err
 }
 
