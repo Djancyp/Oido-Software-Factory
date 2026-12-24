@@ -400,6 +400,74 @@ func (c *client) updateTask(ctx context.Context, key string, fields map[string]a
 	return out, err
 }
 
+// get GETs path with the bearer token and decodes the JSON answer into out;
+// a status ≥ 300 is an *apiError.
+func (c *client) get(ctx context.Context, path string, out any) error {
+	return c.send(ctx, "GET", path, nil, out)
+}
+
+// taskList is the factory's answer to GET /agent/tasks.
+type taskList struct {
+	Tasks []struct {
+		Number    int    `json:"number"`
+		Key       string `json:"key"`
+		Title     string `json:"title"`
+		Status    string `json:"status"`
+		Priority  string `json:"priority"`
+		UpdatedAt string `json:"updated_at"`
+	} `json:"tasks"`
+	NextCursor string `json:"next_cursor"` // "" = last page
+	Note       string `json:"note"`
+}
+
+// listTasks: the project's tickets, newest first; q holds the filters
+// (status, priority, q, limit, cursor). No claim needed.
+func (c *client) listTasks(ctx context.Context, q url.Values) (taskList, error) {
+	var out taskList
+	path := "/agent/tasks"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	err := c.get(ctx, path, &out)
+	return out, err
+}
+
+// taskDetail is the factory's answer to GET /agent/tasks/{key}.
+type taskDetail struct {
+	Key         string  `json:"key"`
+	Title       string  `json:"title"`
+	Description string  `json:"description"`
+	Status      string  `json:"status"`
+	Priority    string  `json:"priority"`
+	DueAt       *string `json:"due_at"`
+	Archived    bool    `json:"archived"`
+	Source      string  `json:"source"`
+	GitHub      *struct {
+		Repo   string `json:"repo"`
+		Number int    `json:"number"`
+		URL    string `json:"url"`
+	} `json:"github"`
+	Tags     []string `json:"tags"`
+	Blockers []struct {
+		Key    string `json:"key"`
+		Title  string `json:"title"`
+		Status string `json:"status"`
+		Done   bool   `json:"done"`
+	} `json:"blockers"`
+	Attachments []attachment `json:"attachments"`
+	Refinement  string       `json:"refinement"`
+	Comments    []comment    `json:"comments"`
+	Note        string       `json:"note"`
+}
+
+// getTask reads ticket key of this project; 404 for an unknown key or one of
+// another project. No claim needed.
+func (c *client) getTask(ctx context.Context, key string) (taskDetail, error) {
+	var out taskDetail
+	err := c.get(ctx, "/agent/tasks/"+url.PathEscape(key), &out)
+	return out, err
+}
+
 // heldAttachments: nil if every path is one of the held claim's attachments,
 // the only files a filed ticket may carry (files.md ADR-F4). The factory
 // checks again; this gives a clear error before calling it.
