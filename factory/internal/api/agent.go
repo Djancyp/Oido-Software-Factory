@@ -30,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/audit"
+	"github.com/Djancyp/Oido-Software-Factory/factory/internal/files"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/notify"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/queue"
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
@@ -689,8 +690,9 @@ type refineBody struct {
 	Blockers    []string           `json:"blockers"` // task keys, "OSF-9" or "9"
 	Priority    store.TaskPriority `json:"priority"` // fills a blank only
 	Split       []struct {
-		Title       string `json:"title"`
-		Description string `json:"description"`
+		Title       string   `json:"title"`
+		Description string   `json:"description"`
+		Attachments []string `json:"attachments"` // paths attached to the refined task, carried onto this part
 	} `json:"split"`
 }
 
@@ -718,6 +720,9 @@ func (b refineBody) validate() string {
 	for _, p := range b.Split {
 		if !runeLen(strings.TrimSpace(p.Title), 1, 500) || utf8.RuneCountInString(p.Description) > 100_000 {
 			return "each split task needs a 1-500 character title and a description of at most 100000 characters"
+		}
+		if _, msg := cleanAttachments(p.Attachments); msg != "" {
+			return "split: " + msg
 		}
 	}
 	return ""
@@ -869,8 +874,16 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 	}
 	var split []string
 	for _, p := range b.Split { // each part blocks the parent
-		t, err := fileAgentTask(ctx, q, c.ProjectID, c.TokenID, strings.TrimSpace(p.Title), p.Description, map[string]any{"from": c.TaskID, "split": true})
+		detail := map[string]any{"from": c.TaskID, "split": true}
+		attachments, _ := cleanAttachments(p.Attachments) // validated above
+		if len(attachments) > 0 {
+			detail["attachments"] = attachments
+		}
+		t, err := fileAgentTask(ctx, q, c.ProjectID, c.TokenID, strings.TrimSpace(p.Title), p.Description, detail)
 		if err != nil {
+			return err
+		}
+		if err := attachFrom(ctx, q, c.ProjectID, c.TaskID, t.ID, attachments); err != nil {
 			return err
 		}
 		blockers = append(blockers, t.ID)
@@ -1040,7 +1053,7 @@ func writeFilingCap(w http.ResponseWriter, e filingCapErr) {
 	http.Error(w, e.msg+"; try again after "+e.retry.UTC().Format(time.RFC3339), http.StatusTooManyRequests)
 }
 
-// fileTask: {title, description?, from?}. A follow-up an agent found while
+// fileTask: {title, description?, from?, attachments?}. A follow-up an agent found while
 // working (from = the task it was on). It lands like a new board task: end
 // of the first todo column, no priority, actionability unjudged, so triage
 // (or a person) must pass it before the ready gate lets any agent claim it.
@@ -1050,17 +1063,24 @@ func (s *Server) fileTask(w http.ResponseWriter, r *http.Request) {
 		Title       string      `json:"title"`
 		Description string      `json:"description"`
 		From        pgtype.UUID `json:"from"`
+		Attachments []string    `json:"attachments"` // paths attached to from, carried onto the new task
 	}
 	if !decode(w, r, &b) {
 		return
 	}
 	b.Title = strings.TrimSpace(b.Title)
+	attachments, msg := cleanAttachments(b.Attachments)
 	switch {
 	case !runeLen(b.Title, 1, 500):
 		badRequest(w, "title must be 1-500 characters")
 		return
 	case utf8.RuneCountInString(b.Description) > 100_000:
 		badRequest(w, "description must be at most 100000 characters")
+		return
+	case badRequest(w, msg):
+		return
+	case len(attachments) > 0 && !b.From.Valid:
+		badRequest(w, "attachments need from: only files attached to the task you hold can be carried over")
 		return
 	}
 	var invalid, key string
@@ -1082,7 +1102,17 @@ func (s *Server) fileTask(w http.ResponseWriter, r *http.Request) {
 			}
 			detail["from"] = b.From
 		}
+		if len(attachments) > 0 {
+			detail["attachments"] = attachments
+		}
 		if t, err = fileAgentTask(ctx, q, ag.ProjectID, ag.ID, b.Title, b.Description, detail); err != nil {
+			return err
+		}
+		var inv invalidErr
+		if err := attachFrom(ctx, q, ag.ProjectID, b.From, t.ID, attachments); errors.As(err, &inv) {
+			invalid = string(inv)
+			return errRollback
+		} else if err != nil {
 			return err
 		}
 		key, err = q.ProjectKeyByID(ctx, ag.ProjectID)
@@ -1273,6 +1303,69 @@ func fileAgentTask(ctx context.Context, q *store.Queries, pid, tok pgtype.UUID, 
 		return t, err
 	}
 	return t, event(ctx, q, pid, t.ID, tok, "file", detail)
+}
+
+const maxFiledAttachments = 20
+
+// cleanAttachments: the attachments an agent asks to carry onto a task it
+// files, de-duplicated in order, or why they are rejected. A path must
+// already be clean (files.CleanPath); it is never rewritten.
+func cleanAttachments(ps []string) ([]string, string) {
+	if len(ps) > maxFiledAttachments {
+		return nil, fmt.Sprintf("at most %d attachments", maxFiledAttachments)
+	}
+	var out []string
+	for _, p := range ps {
+		if c, err := files.CleanPath(p); err != nil || c != p {
+			return nil, fmt.Sprintf("attachment %q: not a clean file path (1-512 bytes, no empty, . or .. segments, no backslashes)", p)
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, ""
+}
+
+// attachFrom attaches paths to task, each of which must already be attached
+// to from (its parent: the task the agent held). ADR-F4: an agent only passes
+// on what its claim could read, so no storage call and no new read power.
+// A path from doesn't have is invalidErr; callers roll back.
+func attachFrom(ctx context.Context, q *store.Queries, pid, from, task pgtype.UUID, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	have, err := q.ListTaskAttachments(ctx, from)
+	if err != nil {
+		return err
+	}
+	for _, p := range paths {
+		if !slices.ContainsFunc(have, func(a store.ListTaskAttachmentsRow) bool { return a.Path == p }) {
+			key, err := taskKey(ctx, q, pid, from)
+			if err != nil {
+				return err
+			}
+			return invalidErr(fmt.Sprintf("attachment %q is not attached to %s", p, key))
+		}
+	}
+	for _, p := range paths {
+		if _, err := q.AttachFile(ctx, store.AttachFileParams{ProjectID: pid, TaskID: task, Path: p}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// taskKey: "OSF-9" for task id of project pid.
+func taskKey(ctx context.Context, q *store.Queries, pid, id pgtype.UUID) (string, error) {
+	key, err := q.ProjectKeyByID(ctx, pid)
+	if err != nil {
+		return "", err
+	}
+	t, err := q.GetTask(ctx, store.GetTaskParams{ID: id, ProjectID: pid})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s-%d", key, t.Number), nil
 }
 
 // moveToColumnTop: columns read newest first (OSF-101), so a task an agent

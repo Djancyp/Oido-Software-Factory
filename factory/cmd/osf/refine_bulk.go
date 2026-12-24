@@ -36,7 +36,7 @@ const refineBulkDoc = "Refine several tickets of this project in one call, witho
 	"(only a ticket ready for refining: in a refine column, not archived, not claimed, not held back), handed back like `complete` " +
 	"on a refine claim, and reported on its own. tickets: 1-20 items {key, summary (the spec, 1-4000 chars), blast_radius (low|medium|high), " +
 	"acceptance? (≤30, each 1-500 chars), touches? (≤50 repo-relative paths, 1-300 chars, no ..), blockers? (≤20 task keys), " +
-	"priority? (urgent|high|normal|low), split? (≤10 {title 1-500 chars, description ≤100000 chars})}. No other fields; keys must be unique. " +
+	"priority? (urgent|high|normal|low), split? (≤10 {title 1-500 chars, description ≤100000 chars, attachments? (≤20 paths already attached to that ticket, carried onto the part)})}. No other fields; keys must be unique. " +
 	"Invalid input fails the whole call before anything is claimed. Then a failed ticket does not stop the rest. Result: JSON " +
 	"{requested, processed, succeeded, failed, results: [{key, status, summary?, error?}]}, status success or " +
 	"invalid_input | not_found | unavailable | already_held | complete_failed. Refused while this server holds a ticket. " + refineRules
@@ -55,14 +55,16 @@ var (
 			"touches":      limitList(limited(300), 50),
 			"blockers":     limitList(str, 20),
 			"priority":     map[string]any{"type": "string", "enum": []string{"urgent", "high", "normal", "low"}},
-			"split":        limitList(obj(map[string]any{"title": limited(500), "description": limited(100_000)}, "title"), 10),
+			"split": limitList(obj(map[string]any{"title": limited(500), "description": limited(100_000),
+				"attachments": limitList(limited(512), 20)}, "title"), 10),
 		}, "key", "summary", "blast_radius")},
 	}, "tickets")
 )
 
 type bulkSplit struct {
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Attachments []string `json:"attachments,omitempty"` // paths attached to the refined ticket; the factory checks
 }
 
 // bulkItem: one ticket's refinement, the refine hand-back of complete plus
@@ -193,6 +195,9 @@ func (it bulkItem) validate() string {
 	for _, p := range it.Split {
 		if !runes(strings.TrimSpace(p.Title), 1, 500) || utf8.RuneCountInString(p.Description) > 100_000 {
 			return "each split task needs a 1-500 character title and a description of at most 100000 characters"
+		}
+		if len(p.Attachments) > 20 || slices.ContainsFunc(p.Attachments, func(a string) bool { return a == "" || len(a) > 512 }) {
+			return "each split task takes at most 20 attachments, each a path of 1-512 bytes"
 		}
 	}
 	return ""

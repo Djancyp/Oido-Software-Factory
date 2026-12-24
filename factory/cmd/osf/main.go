@@ -255,7 +255,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 		if cl, err := loadTask(); err == nil {
 			from = cl.Task.ID
 		}
-		key, err := c.file(ctx, *title, *desc, from)
+		key, err := c.file(ctx, *title, *desc, from, nil)
 		if err == nil {
 			fmt.Println("filed", key)
 		}

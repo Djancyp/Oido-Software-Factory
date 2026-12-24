@@ -366,10 +366,15 @@ func (c *client) comment(ctx context.Context, cl claim, body string) error {
 	return c.do(ctx, cl.path("/comments"), map[string]string{"body": body}, nil)
 }
 
-func (c *client) file(ctx context.Context, title, desc, from string) (string, error) {
-	body := map[string]string{"title": title, "description": desc}
+// file files a follow-up; from = the held task, attachments = paths attached
+// to it to carry onto the new one (the factory needs from for those).
+func (c *client) file(ctx context.Context, title, desc, from string, attachments []string) (string, error) {
+	body := map[string]any{"title": title, "description": desc}
 	if from != "" {
 		body["from"] = from
+	}
+	if len(attachments) > 0 {
+		body["attachments"] = attachments
 	}
 	var out struct{ Key string }
 	err := c.do(ctx, "/agent/tasks", body, &out)
@@ -393,6 +398,28 @@ func (c *client) updateTask(ctx context.Context, key string, fields map[string]a
 	var out updatedTask
 	err := c.send(ctx, "PATCH", "/agent/tasks/"+url.PathEscape(key), fields, &out)
 	return out, err
+}
+
+// heldAttachments: nil if every path is one of the held claim's attachments,
+// the only files a filed ticket may carry (files.md ADR-F4). The factory
+// checks again; this gives a clear error before calling it.
+func heldAttachments(cur *claim, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	if cur == nil {
+		return errors.New("attachments need a held ticket: only its attachments can be carried onto a new one")
+	}
+	for _, p := range paths {
+		if !slices.ContainsFunc(cur.Attachments, func(a attachment) bool { return a.Path == p }) {
+			list := attachmentList(cur.Attachments)
+			if list == "" {
+				list = "none"
+			}
+			return fmt.Errorf("%s has no attachment %q (attachments: %s)", cur.Task.Key, p, list)
+		}
+	}
+	return nil
 }
 
 // saveAttachment downloads an attached file to .osf/attachments/{key}/{path}

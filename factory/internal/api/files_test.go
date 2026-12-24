@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -135,6 +136,156 @@ func TestFilesFlow(t *testing.T) {
 type zeros struct{}
 
 func (zeros) Read(b []byte) (int, error) { clear(b); return len(b), nil }
+
+// Agents carry their claim's attachments onto the tasks they file (ADR-F4):
+// follow-ups (POST /agent/tasks) and refine split parts. Only paths already
+// attached to the parent; no storage involved, so Files is unset here.
+// DATABASE_URL=... go test ./internal/api -run TestAgentFiledAttachments
+func TestAgentFiledAttachments(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var owner string
+	if err := pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", owner)
+	srv := &Server{Q: store.New(pool), DB: pool} // no file storage
+	h, agentAPI := srv.Routes(), srv.AgentRoutes()
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-User-Id", owner)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	var token string
+	ag := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		agentAPI.ServeHTTP(rec, req)
+		return rec
+	}
+	expect := func(rec *httptest.ResponseRecorder, code int, what string, want ...string) {
+		t.Helper()
+		if rec.Code != code {
+			t.Fatalf("%s: got %d %s, want %d", what, rec.Code, rec.Body, code)
+		}
+		for _, w := range want {
+			if !strings.Contains(rec.Body.String(), w) {
+				t.Fatalf("%s: body %q lacks %q", what, rec.Body, w)
+			}
+		}
+	}
+	decodeInto := func(rec *httptest.ResponseRecorder, out any) {
+		t.Helper()
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var p struct{ ID string }
+	r := do("POST", "/projects", `{"name":"Carry"}`)
+	expect(r, 201, "project")
+	decodeInto(r, &p)
+	defer pool.Exec(ctx, "DELETE FROM projects WHERE id = $1", p.ID)
+	base := "/projects/" + p.ID
+	var key string
+	pool.QueryRow(ctx, "SELECT key FROM projects WHERE id = $1", p.ID).Scan(&key)
+
+	var refineCol struct{ ID string }
+	r = do("POST", base+"/statuses", `{"name":"Refine","category":"todo"}`)
+	expect(r, 201, "refine col")
+	decodeInto(r, &refineCol)
+	expect(do("PATCH", base+"/statuses/"+refineCol.ID, `{"agent_role":"refine"}`), 200, "flag refine")
+	var parent, other struct {
+		ID     string
+		Number int
+	}
+	r = do("POST", base+"/tasks", `{"title":"parent","status_id":"`+refineCol.ID+`","priority":"normal"}`)
+	expect(r, 201, "parent")
+	decodeInto(r, &parent)
+	r = do("POST", base+"/tasks", `{"title":"other"}`)
+	expect(r, 201, "other")
+	decodeInto(r, &other)
+	for _, a := range [][2]string{{parent.ID, "specs/a.md"}, {parent.ID, "shots/b.png"}, {other.ID, "other.md"}} {
+		if _, err := pool.Exec(ctx, "INSERT INTO task_attachments (project_id, task_id, path) VALUES ($1, $2, $3)", p.ID, a[0], a[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var tok struct{ Token string }
+	r = do("POST", base+"/agent-tokens", `{"name":"a1"}`)
+	expect(r, 201, "token")
+	decodeInto(r, &tok)
+	token = tok.Token
+	expect(ag("/agent/claim?role=refine", ""), 200, "claim", parent.ID)
+
+	attached := func(number int) string {
+		t.Helper()
+		var s string
+		pool.QueryRow(ctx, `SELECT coalesce(string_agg(a.path, ',' ORDER BY a.path), '') FROM task_attachments a
+			JOIN tasks t ON t.id = a.task_id WHERE t.project_id = $1 AND t.number = $2`, p.ID, number).Scan(&s)
+		return s
+	}
+	state := func() string {
+		var n, next int
+		pool.QueryRow(ctx, "SELECT count(*) FROM tasks WHERE project_id = $1", p.ID).Scan(&n)
+		pool.QueryRow(ctx, "SELECT next_task_number FROM projects WHERE id = $1", p.ID).Scan(&next)
+		return fmt.Sprint(n, next)
+	}
+	before := state()
+
+	// follow-ups: rejected ones file nothing and consume no number
+	from := `"from":"` + parent.ID + `"`
+	expect(ag("/agent/tasks", `{"title":"f","attachments":["specs/a.md"]}`), 400, "no from", "attachments need from")
+	expect(ag("/agent/tasks", `{"title":"f",`+from+`,"attachments":["other.md"]}`), 400, "foreign path",
+		fmt.Sprintf(`attachment "other.md" is not attached to %s-%d`, key, parent.Number))
+	for _, bad := range []string{`""`, `"../x"`, `"a\\b"`, `"a/"`, `"/a"`, `"` + strings.Repeat("x", 513) + `"`} {
+		expect(ag("/agent/tasks", `{"title":"f",`+from+`,"attachments":[`+bad+`]}`), 400, "bad path "+bad[:min(len(bad), 10)], "not a clean file path")
+	}
+	expect(ag("/agent/tasks", `{"title":"f",`+from+`,"attachments":[`+strings.Repeat(`"specs/a.md",`, 20)+`"specs/a.md"]}`), 400, "too many", "at most 20 attachments")
+	if got := state(); got != before {
+		t.Fatalf("a rejected filing left tasks behind: %s, was %s", got, before)
+	}
+	var filed struct{ Key string }
+	r = ag("/agent/tasks", `{"title":"f",`+from+`,"attachments":["specs/a.md","shots/b.png","specs/a.md"]}`)
+	expect(r, 201, "file with attachments")
+	decodeInto(r, &filed)
+	n, _ := strconv.Atoi(strings.TrimPrefix(filed.Key, key+"-"))
+	if got := attached(n); got != "shots/b.png,specs/a.md" {
+		t.Fatalf("filed task attachments: %q", got)
+	}
+	var detail string
+	pool.QueryRow(ctx, "SELECT detail->>'attachments' FROM audit_events WHERE project_id = $1 AND action = 'agent.file' ORDER BY id DESC LIMIT 1", p.ID).Scan(&detail)
+	if detail != `["specs/a.md", "shots/b.png"]` {
+		t.Fatalf("agent.file detail attachments: %s", detail)
+	}
+
+	// refine split parts: a bad path rejects the whole hand-back, the claim stays
+	before = state()
+	complete := "/agent/claims/" + parent.ID + "/complete"
+	expect(ag(complete, `{"summary":"spec","blast_radius":"low","split":[{"title":"p1","attachments":["specs/a.md"]},{"title":"p2","attachments":["other.md"]}]}`),
+		400, "split foreign path", `attachment "other.md" is not attached`)
+	expect(ag(complete, `{"summary":"spec","blast_radius":"low","split":[{"title":"p1","attachments":["../a"]}]}`), 400, "split bad path", "split: ")
+	if got := state(); got != before {
+		t.Fatalf("a rejected refine filed parts: %s, was %s", got, before)
+	}
+	expect(ag(complete, `{"summary":"spec","blast_radius":"low","split":[{"title":"p1","attachments":["specs/a.md"]},{"title":"p2"}]}`), 204, "split")
+	var p1, p2 int
+	pool.QueryRow(ctx, "SELECT number FROM tasks WHERE project_id = $1 AND title = 'p1'", p.ID).Scan(&p1)
+	pool.QueryRow(ctx, "SELECT number FROM tasks WHERE project_id = $1 AND title = 'p2'", p.ID).Scan(&p2)
+	if a1, a2 := attached(p1), attached(p2); p1 == 0 || a1 != "specs/a.md" || a2 != "" {
+		t.Fatalf("split attachments: %d %q, %d %q", p1, a1, p2, a2)
+	}
+}
 
 // Phase 2: move, recursive delete, previews, attachments, agent download.
 // Same env as TestFilesFlow.
