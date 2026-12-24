@@ -127,7 +127,7 @@ graph TD
 
 ### ADR-F4: Agents read attachments through their claim
 
-- **Decision.** The download route is on the agent port and is keyed by claim. The token must hold a live claim on `{tid}`, and the path must be in that task's `task_attachments`. The brief lists the attachments. `osf attachment <path>` and the MCP tool `get_attachment` save one to `.osf/attachments/{KEY}/{path}`, and refuse paths that would leave that folder.
+- **Decision.** The download route is on the agent port and is keyed by claim. The token must hold a live claim on `{tid}`, and the path must be in that task's `task_attachments`. The brief lists the attachments. `osf attachment <path>` and the MCP tool `get_attachment` save one to `.osf/attachments/{KEY}/{path}`, and refuse paths that would leave that folder. `get_attachment` also returns the saved path and size. Text files whose extension is on the ADR-F3 list come back inline, fenced as data, when they are at most 64 KiB and valid UTF-8. PNG, JPEG, GIF and WebP images of at most 1 MiB come back as an MCP image block. Any other file is returned as its path only.
 - **Alternative.** *Full project file read for any token*: simpler, but it widens a stolen token's blast radius from one task to the whole project's files.
 
 ### Risks
