@@ -37,7 +37,7 @@ Any MCP client that launches stdio servers works with the same command and argum
 | `complete` | Code: `summary`, `branch` and `pr_url` (required), `touched`, `commits`, `checks`. Refine: `summary`, `blast_radius`, `acceptance`, `touches`, `blockers`, `priority`, `split` | Hands the ticket back |
 | `add_comment` | `body` | Comments on the held ticket (Markdown) |
 | `release` | `reason`: `needs_info`, `blocked` or `failed`; `note` | Gives the ticket back unfinished |
-| `file_task` | `title`, `description` | Files a follow-up (goes through triage) |
+| `file_task` | `title`, `description`, `attachments` | Files a follow-up (goes through triage). `attachments`: paths from the held ticket's attachments to carry onto it; split parts of `complete` and `refine_bulk` take `attachments` the same way |
 | `refine_bulk` | `tickets`: 1–20 refine items (below) | Refines several named tickets in one call, each reported on its own |
 
 ## Bulk refinement (`refine_bulk`)

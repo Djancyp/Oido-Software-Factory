@@ -86,6 +86,8 @@ graph TD
 | `DELETE /projects/{id}/tasks/{tid}/attachments?path=…` | Detaches the file. The file itself stays |
 | agent: claim JSON gains `attachments: [{path, size, missing}]` | Lists the claimed task's attachments, `[]` when none. Sizes are read after the claim commits; without storage, or if a stat fails, the path is listed with size 0 and the claim still succeeds. `missing`: attached but removed from storage |
 | agent: `GET /agent/claims/{tid}/attachments/content?path=…` | Downloads an attachment. Only while the token holds the claim, and only paths attached to that task. A missing file is a 404 saying it was removed from project storage |
+| agent: `POST /agent/tasks` gains `attachments: [path]` (≤20) | Attaches each path to the filed follow-up. Needs `from`, and every path must already be attached to `from`; otherwise 400 and nothing is filed. Paths must be clean (`files.CleanPath`, never rewritten); duplicates collapse. Listed in the `agent.file` audit detail. No storage call |
+| agent: refine `complete` `split[].attachments: [path]` (≤20 each) | The same for each split part, with the refined (claimed) task as the parent. One bad path rejects the whole hand-back |
 
 `task_attachments (project_id, task_id, path, created_at, PRIMARY KEY (task_id, path))`, with FK `(project_id, task_id) → tasks ON DELETE CASCADE` and an index on `(project_id, path)`. Prefix matches use `starts_with`, not `LIKE`: paths may hold `%` and `_`.
 
@@ -128,6 +130,7 @@ graph TD
 ### ADR-F4: Agents read attachments through their claim
 
 - **Decision.** The download route is on the agent port and is keyed by claim. The token must hold a live claim on `{tid}`, and the path must be in that task's `task_attachments`. The brief lists the attachments. `osf attachment <path>` and the MCP tool `get_attachment` save one to `.osf/attachments/{KEY}/{path}`, and refuse paths that would leave that folder. `get_attachment` also returns the saved path and size. Text files whose extension is on the ADR-F3 list come back inline, fenced as data, when they are at most 64 KiB and valid UTF-8. PNG, JPEG, GIF and WebP images of at most 1 MiB come back as an MCP image block. Any other file is returned as its path only.
+- **Carrying attachments on (OSF-110).** An agent can pass its claim's attachments to the follow-ups (`file_task`, `osf file`'s route) and split parts (`complete`, `refine_bulk`) it files, by explicit path. Only paths already attached to the parent task (the `from` task, or the refined one) are accepted, checked against `task_attachments` in the filing transaction. So no new read power, no storage call (it works with storage down), and a bad path files nothing. osf checks the held claim's attachments first for a clear error. Not built: an inherit-all shortcut, and agents uploading files they produce (logs, screenshots), which needs an upload route on the agent port with its own quota and size design.
 - **Alternative.** *Full project file read for any token*: simpler, but it widens a stolen token's blast radius from one task to the whole project's files.
 
 ### Risks

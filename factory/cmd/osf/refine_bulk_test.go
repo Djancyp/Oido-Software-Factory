@@ -255,6 +255,42 @@ func TestRefineBulkWhileHolding(t *testing.T) {
 	}
 }
 
+// Split parts carry attachments through to /complete; a path the parent lacks
+// is the factory's 400, which is invalid_input for that ticket only.
+func TestRefineBulkSplitAttachments(t *testing.T) {
+	f := &fakeFactory{
+		claim:    map[string]int{"OSF-1": 200, "OSF-2": 200},
+		complete: map[string]int{"id-OSF-2": 400},
+	}
+	s := newBulkTest(t, f)
+	txt, err := s.call("refine_bulk", tickets(
+		item("OSF-1", `,"split":[{"title":"part","attachments":["specs/a.md","shots/b.png"]}]`),
+		item("OSF-2", `,"split":[{"title":"part","attachments":["not/attached.md"]}]`),
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep bulkReport
+	if err := json.Unmarshal([]byte(txt), &rep); err != nil {
+		t.Fatalf("%v: %s", err, txt)
+	}
+	if rep.Succeeded != 1 || rep.Results[0].Status != bulkSuccess || rep.Results[1].Status != bulkInvalidInput {
+		t.Fatalf("report: %s", txt)
+	}
+	if got := fmt.Sprint(f.bodies["complete id-OSF-1"]["split"]); got != "[map[attachments:[specs/a.md shots/b.png] title:part]]" {
+		t.Fatalf("split body: %s", got)
+	}
+	// shape is checked before anything is claimed
+	for _, bad := range []string{`[""]`, `["` + strings.Repeat("x", 513) + `"]`, `[` + strings.Repeat(`"a",`, 20) + `"a"]`} {
+		f := &fakeFactory{claim: map[string]int{}}
+		s := newBulkTest(t, f)
+		if _, err := s.call("refine_bulk", tickets(item("OSF-1", `,"split":[{"title":"t","attachments":`+bad+`}]`))); err == nil ||
+			!strings.Contains(err.Error(), "at most 20 attachments") || len(f.calls) != 0 {
+			t.Fatalf("bad attachments %.30s: %v, calls %v", bad, err, f.calls)
+		}
+	}
+}
+
 // tools/list documents refine_bulk with its limits.
 func TestRefineBulkListed(t *testing.T) {
 	s := &mcpServer{}
