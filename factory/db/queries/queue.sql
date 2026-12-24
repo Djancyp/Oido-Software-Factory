@@ -238,6 +238,15 @@ LEFT JOIN audit_events e ON e.project_id = p.id AND e.action = 'agent.file' AND 
 WHERE p.id = sqlc.arg(project_id)
 GROUP BY p.id;
 
+-- Archives by one agent token in the last hour (agent-queue.md ADR-Q08), and
+-- the oldest of them: its slot frees an hour after it. Counts the PATCH and
+-- the POST …/archive alike, both record task.update {archived: true}.
+-- name: ArchiveWindow :one
+SELECT count(*) AS archived, min(created_at)::timestamptz AS oldest
+FROM audit_events
+WHERE actor_id = sqlc.arg(token_id) AND action = 'task.update'
+  AND created_at > now() - interval '1 hour' AND (detail->>'archived')::bool IS TRUE;
+
 -- name: ProjectTask :one
 SELECT id FROM tasks WHERE id = $1 AND project_id = $2;
 

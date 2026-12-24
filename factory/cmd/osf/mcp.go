@@ -97,6 +97,8 @@ var tools = []tool{
 			"estimate_min": map[string]any{"type": []string{"integer", "null"}},
 			"archived":     map[string]any{"type": "boolean"},
 		}, "key")},
+	{"archive_task", "Archive a ticket of this project by key (e.g. OSF-9): it leaves the board and the queue, and a person can unarchive it. Any token may, up to 60 archives an hour; a ticket with a claim on it (yours included) can't be archived until it is completed or released. Tickets are never deleted by agents.",
+		obj(map[string]any{"key": str}, "key")},
 	readTools[0], readTools[1],
 }
 
@@ -236,6 +238,21 @@ func (s *mcpServer) updateTask(ctx context.Context, args map[string]any) (string
 		return "", err
 	}
 	return fmt.Sprintf("Updated %s (%s): %q, priority %s.", t.Key, strings.Join(changed, ", "), t.Title, t.Priority), nil
+}
+
+// archiveTask: the archive_task tool. The factory's errors (404, 409, and the
+// 429 with its retry time) come back as they are.
+func (s *mcpServer) archiveTask(ctx context.Context, args map[string]any) (string, error) {
+	key, _ := args["key"].(string)
+	key = strings.ToUpper(strings.TrimSpace(key))
+	if key == "" {
+		return "", errors.New("key is required, e.g. OSF-9")
+	}
+	t, err := s.c.archiveTask(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Archived %s: %q.", t.Key, t.Title), nil
 }
 
 type mcpServer struct {
@@ -445,6 +462,8 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 		return s.refineBulk(ctx, items), nil
 	case "update_task": // by key, no claim needed
 		return s.updateTask(ctx, args)
+	case "archive_task": // by key, no claim needed (and none allowed on the ticket)
+		return s.archiveTask(ctx, args)
 	case "list_tasks": // read-only, no claim needed
 		return s.listTasks(ctx, args)
 	case "get_task":

@@ -388,6 +388,17 @@ type updatedTask struct {
 	StatusID string  `json:"status_id"`
 	Priority string  `json:"priority"`
 	DueAt    *string `json:"due_at"`
+	// ArchivedAt: null unless archived (POST …/archive answers with it set).
+	ArchivedAt *string `json:"archived_at"`
+}
+
+// archiveTask archives ticket key. Any token of the project may; the factory
+// answers 404 for a key of another project, 409 while the ticket has a claim
+// and 429 past the token's hourly archive cap. Already archived is a 200.
+func (c *client) archiveTask(ctx context.Context, key string) (updatedTask, error) {
+	var out updatedTask
+	err := c.send(ctx, "POST", "/agent/tasks/"+url.PathEscape(key)+"/archive", nil, &out)
+	return out, err
 }
 
 // updateTask changes ticket key's fields (absent = kept, null = cleared). It

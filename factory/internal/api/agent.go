@@ -150,6 +150,7 @@ func (s *Server) AgentRoutes() http.Handler {
 	mux.Handle("GET /agent/tasks/{key}", s.requireAgent(s.getAgentTask))
 	mux.Handle("POST /agent/tasks", s.requireAgent(s.fileTask))
 	mux.Handle("PATCH /agent/tasks/{key}", s.requireAgent(s.updateAgentTask))
+	mux.Handle("POST /agent/tasks/{key}/archive", s.requireAgent(s.archiveAgentTask))
 	mux.Handle("GET /agent/claims/{tid}/attachments/content", s.requireAgent(s.claimedAttachment))
 	// no token yet: how one is obtained (login.go)
 	mux.HandleFunc("POST /agent/login", s.startLogin)
@@ -499,6 +500,11 @@ func (s *Server) updateAgentTask(w http.ResponseWriter, r *http.Request) {
 		} else if held {
 			return errRollback
 		}
+		if b.Archived.set && b.Archived.v != nil && *b.Archived.v {
+			if err = checkArchiveCap(ctx, q, ag.ID); err != nil {
+				return err
+			}
+		}
 		actor := audit.Agent(ag.ID)
 		if len(setFields(edits)) > 0 || !b.StatusID.set {
 			if t, err = updateTaskTx(ctx, q, ag.ProjectID, tid, edits, actor); err != nil {
@@ -510,16 +516,103 @@ func (s *Server) updateAgentTask(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
+	var capped filingCapErr
 	switch {
 	case missing:
 		http.Error(w, fmt.Sprintf("%q is not a ticket of this project", key), http.StatusNotFound)
 	case held:
 		http.Error(w, key+" is claimed by another agent: wait for it to hand the ticket back", http.StatusConflict)
+	case errors.As(err, &capped):
+		writeFilingCap(w, capped)
 	case invalidResp(w, err):
 	case s.boardErr(w, r, err, ""):
 	default:
-		writeJSON(w, http.StatusOK, map[string]any{"key": fmt.Sprintf("%s-%d", p, t.Number), "title": t.Title,
-			"status_id": t.StatusID, "priority": t.Priority, "due_at": t.DueAt})
+		writeJSON(w, http.StatusOK, agentTaskOut(p, t))
+	}
+}
+
+// agentTaskOut: what PATCH and POST …/archive answer with.
+func agentTaskOut(projectKey string, t store.Task) map[string]any {
+	return map[string]any{"key": fmt.Sprintf("%s-%d", projectKey, t.Number), "title": t.Title,
+		"status_id": t.StatusID, "priority": t.Priority, "due_at": t.DueAt, "archived_at": t.ArchivedAt}
+}
+
+// maxArchivesPerHour: archives one agent token may make in a rolling hour
+// (agent-queue.md ADR-Q08), PATCH archived:true and POST …/archive together.
+const maxArchivesPerHour = 60
+
+// checkArchiveCap: filingCapErr when token tok already archived
+// maxArchivesPerHour tasks in the last hour. Callers hold the project lock;
+// a token belongs to one project, so that serialises the check.
+func checkArchiveCap(ctx context.Context, q *store.Queries, tok pgtype.UUID) error {
+	a, err := q.ArchiveWindow(ctx, tok)
+	if err != nil {
+		return err
+	}
+	if a.Archived >= maxArchivesPerHour {
+		return filingCapErr{fmt.Sprintf("this token archived %d tasks in the last hour; an agent token may archive %d per hour", a.Archived, maxArchivesPerHour), a.Oldest.Time.Add(time.Hour)}
+	}
+	return nil
+}
+
+// archiveAgentTask: POST /agent/tasks/{key}/archive, any token of the
+// project (no tasks_write needed: archiving is undone with one click on the
+// board). Sets archived_at through updateTaskTx, the board toggle's path, so
+// the feed shows task.update {archived: true} by the agent. Already archived:
+// 200, nothing recorded, no cap charge. 409 while any claim (this token's or
+// another's, live or expired) is on the task: claimed work is handed back
+// first. 429 past maxArchivesPerHour. Hard delete has no agent route
+// (agent-queue.md ADR-Q08).
+func (s *Server) archiveAgentTask(w http.ResponseWriter, r *http.Request) {
+	ctx, ag := r.Context(), agentOf(r.Context())
+	key := strings.ToUpper(strings.TrimSpace(r.PathValue("key")))
+	var t store.Task
+	var p string
+	var missing, claimed bool
+	err := s.tx(ctx, func(q *store.Queries) (err error) {
+		if _, err = q.LockProjectByID(ctx, ag.ProjectID); err != nil {
+			return err
+		}
+		if p, err = q.ProjectKeyByID(ctx, ag.ProjectID); err != nil {
+			return err
+		}
+		n, ok := keyNumber(p, key)
+		if !ok {
+			missing = true
+			return errRollback
+		}
+		st, err := q.TaskClaimState(ctx, store.TaskClaimStateParams{ProjectID: ag.ProjectID, Number: n})
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			missing = true
+			return errRollback
+		case err != nil:
+			return err
+		case st.Claimed:
+			claimed = true
+			return errRollback
+		case st.Archived:
+			t, err = q.GetTask(ctx, store.GetTaskParams{ID: st.ID, ProjectID: ag.ProjectID})
+			return err
+		}
+		if err = checkArchiveCap(ctx, q, ag.ID); err != nil {
+			return err
+		}
+		t, err = updateTaskTx(ctx, q, ag.ProjectID, st.ID, taskBody{Archived: opt[bool]{set: true, v: new(true)}}, audit.Agent(ag.ID))
+		return err
+	})
+	var capped filingCapErr
+	switch {
+	case missing:
+		http.Error(w, fmt.Sprintf("%q is not a ticket of this project", key), http.StatusNotFound)
+	case claimed:
+		http.Error(w, key+" is claimed by an agent: it must be completed or released before it is archived", http.StatusConflict)
+	case errors.As(err, &capped):
+		writeFilingCap(w, capped)
+	case invalidResp(w, err):
+	case s.boardErr(w, r, err, ""):
+	default:
+		writeJSON(w, http.StatusOK, agentTaskOut(p, t))
 	}
 }
 

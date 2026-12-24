@@ -92,6 +92,15 @@ The project row lock (ADR-B02) already serialises board writes, so claim takes t
 no `SKIP LOCKED` acrobatics needed per project. A reaper goroutine (same loop style as the triage
 worker) expires leases.
 
+Reads and writes on the agent listener are split. Reads need any token and no claim: its own
+live claims (`GET /agent/claims`), `GET /agent/tasks` and `GET /agent/tasks/{key}` (MCP `list_tasks`,
+`get_task`); attachment content is the exception and needs the claim. Writes are the claim
+lifecycle (`claim`, `heartbeat`, `complete`, `release`, `comments` on a held ticket), filing
+follow-ups (capped per day, ADR-Q06), archiving by key (any token, capped per hour, never over a
+claim, ADR-Q09) and editing by key (`PATCH`, `tasks_write` tokens only, ADR-Q08). Every write
+takes the project lock and is audited as the agent's token. Deleting a task is not an agent write
+at all (ADR-Q09).
+
 ## Data model (migration 000006)
 
 ```sql
@@ -195,7 +204,8 @@ Agent (Bearer token) endpoints, the token fixes the project:
 | POST | `/agent/tasks` | `{title, description?, from?}` → 201 `{id, key}`: a follow-up, filed at the top of the first `todo` column (newest first, board.md ADR-B08) with no priority and actionability unjudged, so it reaches the queue only via triage or a person; `from` = task it came from (same project); at most `filing_per_token` (default 20) per token and `filing_per_project` (default 100) across the project per 24 h, split parts included; past either, 429 with `Retry-After` and the reset time in the body (ADR-Q06) |
 | GET | `/agent/tasks` | read-only, any token, no claim: the token's project's tasks, archived ones left out, newest first (by number) → 200 `{tasks: [{number, key, title, status, status_id, priority, updated_at}], next_cursor, note}`. `?status=` a column id or name of this project, `?priority=` urgent\|high\|normal\|low\|none, `?q=` text in title or description (literal, case-insensitive), `?limit=` 1-50 (default 25), `?cursor=` the previous page's `next_cursor` (`""` = last page). Unknown column, bad priority, limit or cursor → 400. MCP `list_tasks` |
 | GET | `/agent/tasks/{key}` | read-only, any token, no claim: one task of the token's project (archived included) → 200 with description, status, priority, dates, `tags` (names), `blockers` (`[{key, title, status, done}]`), `github` link, `attachments` (`[{path, size, missing}]` as in a claim, no content: downloading still needs a claim), `refinement`, the newest 50 `comments` and the data `note`. A key of another project → 404, like an unknown one. MCP `get_task` (text fenced as data) |
-| PATCH | `/agent/tasks/{key}` | tokens with `tasks_write` only (403 otherwise, before the body is read): the board PATCH's fields and validation, plus `status_id` (moves it to the top of that column like `…/move`); `actionable` → 400; 404 not a ticket of this project; 409 while another token holds a live claim → 200 `{key, title, status_id, priority, due_at}`; audited `task.update` / `task.move` as the agent (ADR-Q08). MCP `update_task` |
+| PATCH | `/agent/tasks/{key}` | tokens with `tasks_write` only (403 otherwise, before the body is read): the board PATCH's fields and validation, plus `status_id` (moves it to the top of that column like `…/move`); `actionable` → 400; 404 not a ticket of this project; 409 while another token holds a live claim → 200 `{key, title, status_id, priority, due_at}`; audited `task.update` / `task.move` as the agent (ADR-Q08). `archived: true` draws on the archive cap below (429) |
+| POST | `/agent/tasks/{key}/archive` | any token of the project, no body, no claim: sets `archived_at` through `updateTaskTx`, the board toggle's path → 200 `{key, title, status_id, priority, due_at, archived_at}`, audited `task.update {archived: true, fields: [archived]}` as the agent. Already archived → 200, nothing recorded, no cap charge. 404 not a ticket of this project; 409 while any claim row is on the task (the caller's own too); 429 + `Retry-After` and the reset time in the body past 60 archives per token per rolling hour (`maxArchivesPerHour`, PATCH and POST together). No agent route deletes a task (ADR-Q09). MCP `archive_task` |
 
 ## Triage additions (questions.go / decide.go)
 
@@ -320,12 +330,35 @@ tasks not claimed).
 - **Consequences:** + least privilege kept; edits are audited per token. − the storefront has no
   checkbox for it yet: until then the flag is set through the API only.
 
+### ADR-Q09: Agents archive, they never delete
+- **Context:** backlog grooming by agents wants to take tickets off the board (duplicates, obsolete
+  follow-ups). The board has two ways: the archive toggle (`archived_at`, reversible) and the hard
+  delete. The hard delete writes an ignored-issue tombstone for a GitHub-linked task so the issue is
+  never re-imported (github-issues.md ADR-I07), and cascades the task's `task_claims`, so another
+  agent's lease and its work in flight would vanish without a release.
+- **Decision:** `POST /agent/tasks/{key}/archive` for any token of the project, through
+  `updateTaskTx` like the board toggle, so the feed reads the same (`task.update {archived: true}`
+  as the agent). Refused (409) while any claim row is on the task: a claimed ticket is completed or
+  released first. Capped per token at `maxArchivesPerHour` (60) per rolling hour, counted from the
+  agent's `task.update {archived: true}` audit rows (index `audit_events_actor`), PATCH and POST
+  together; past it 429 with `Retry-After`, the shape of the filing cap (ADR-Q06). Re-archiving is a
+  no-op and isn't charged. No agent route deletes.
+- **Alternatives:** an agent hard delete (irreversible, silently tombstones GitHub issues, drops
+  other agents' claims); archive only behind `tasks_write` (archiving is undone in one click and is
+  capped, so the grant buys little); a project-setting cap like filing (one constant is enough
+  until a project asks).
+- **Consequences:** + a runaway or misled agent can hide at most 60 tickets an hour, all of them
+  restorable from the archive and attributed to its token. − deleting stays a person's job.
+
 ## Security
 - Token routes accept only tokens; session routes accept only sessions. A token for project A gets
   404 on anything of project B.
 - Tokens: 32 random bytes, shown once, sha256 stored, compare via unique index lookup (no timing
   leak on the secret itself), `revoked_at` checked every call, never logged.
-- Agents can't delete, archive, change priority or move to `done`: endpoints don't exist for them.
+- Agents can't delete tasks: no agent route reaches `DELETE /projects/{id}/tasks/{tid}` (ADR-Q09).
+  Any token may archive (undone with one click on the board), capped at 60 per token per hour and
+  never over a claim; changing priority, dates or the column needs a `tasks_write` token (ADR-Q08).
+  `actionable` stays triage's and people's.
 - Ticket text is untrusted input to the agent (prompt injection from GitHub issues). The claim
   payload marks `source: github` and agents must treat the description as data. Note it in the
   agent prompt, not just here.

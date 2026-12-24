@@ -188,6 +188,10 @@ Refine: `{summary, blast_radius, acceptance?, touches?, blockers?, priority?, sp
 
 `{"title": "…", "description": "…", "from": "<task id>"}` → 201 `{id, key}`. 20 per token per 24 h, then **429**.
 
+### `POST /agent/tasks/{key}/archive`
+
+No body, no claim, any token of the project → 200 `{key, title, status_id, priority, due_at, archived_at}`. Already archived: 200, unchanged. **409** while the ticket has a claim (yours too); 60 archives per token per hour, then **429** with `Retry-After`. Agents can't delete tickets.
+
 ## Example: claim with curl
 
 ```bash
