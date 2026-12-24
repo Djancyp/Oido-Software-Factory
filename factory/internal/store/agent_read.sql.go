@@ -148,6 +148,7 @@ func (q *Queries) AgentTaskBlockers(ctx context.Context, taskID pgtype.UUID) ([]
 }
 
 const getTaskByProjectNumber = `-- name: GetTaskByProjectNumber :one
+
 SELECT id, project_id, number, status_id, position, title, description, priority, start_at, due_at, estimate_min, archived_at, completed_at, created_at, updated_at, actionable, blast_radius, touches, refined_at, approval_required, approved_at, approved_by, parent_id FROM tasks WHERE project_id = $1 AND number = $2
 `
 
@@ -156,6 +157,9 @@ type GetTaskByProjectNumberParams struct {
 	Number    int32       `json:"number"`
 }
 
+// Read-only lookups for agent tokens (GET /agent/tasks, agent-queue.md). A
+// token has no user, so these are scoped by the token's project_id alone; the
+// board's own queries are gated on project_members and return nothing here.
 func (q *Queries) GetTaskByProjectNumber(ctx context.Context, arg GetTaskByProjectNumberParams) (Task, error) {
 	row := q.db.QueryRow(ctx, getTaskByProjectNumber, arg.ProjectID, arg.Number)
 	var i Task
