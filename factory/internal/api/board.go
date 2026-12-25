@@ -32,6 +32,7 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /projects/{id}/events", requireUser(s.boardEvents))
 	mux.Handle("GET /projects/{id}/activity", requireUser(s.getActivity))
 	mux.Handle("GET /projects/{id}/flow", requireUser(s.getFlow))
+	mux.Handle("GET /projects/{id}/work", requireUser(s.getWork)) // work.go
 
 	mux.Handle("POST /projects/{id}/statuses", requireUser(s.createStatus))
 	mux.Handle("PATCH /projects/{id}/statuses/{sid}", requireUser(s.updateStatus))
