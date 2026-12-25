@@ -95,15 +95,24 @@ func TestReleases(t *testing.T) {
 		t.Fatalf("non-member: %d", code)
 	}
 
-	repo := time.Now().UnixNano()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	inst := time.Now().UnixNano()
+	repo := inst + 1
+	exec("INSERT INTO github_installations (id, account_login, account_type) VALUES ($1, 'acme', 'User')", inst)
+	defer pool.Exec(ctx, "DELETE FROM github_installations WHERE id = $1", inst)
+	exec("INSERT INTO installation_repos (installation_id, repo_id, full_name, private) VALUES ($1, $2, 'acme/app', false)", inst, repo)
+	exec("INSERT INTO project_repos (project_id, installation_id, github_repo_id) VALUES ($1, $2, $3)", p.ID, inst, repo) // task_pull_requests references it
 	var task pgtype.UUID
 	one(&task, `INSERT INTO tasks (project_id, number, status_id, position, title)
 		SELECT $1, 1, id, 'rV', 'Export' FROM board_statuses WHERE project_id = $1 ORDER BY position LIMIT 1 RETURNING id`, p.ID)
 	for _, n := range []int{7, 8} { // 8 merged after the release: not in it
-		if _, err := pool.Exec(ctx, `INSERT INTO task_pull_requests (task_id, project_id, github_repo_id, number, title, url, state, updated_at, merged_by)
-			VALUES ($1, $2, $3, $4, 'pr', 'https://x/pull', 'merged', now(), 'octo')`, task, p.ID, repo, n); err != nil {
-			t.Fatal(err)
-		}
+		exec(`INSERT INTO task_pull_requests (task_id, project_id, github_repo_id, number, title, url, state, updated_at, merged_by)
+			VALUES ($1, $2, $3, $4, 'pr', 'https://x/pull', 'merged', now(), 'octo')`, task, p.ID, repo, n)
 	}
 	rel, err := q.CreateRelease(ctx, store.CreateReleaseParams{ProjectID: p.ID, GithubRepoID: repo, DeploymentID: 1, Repo: "acme/app", Sha: "bbb", PreviousSha: pgtype.Text{String: "aaa", Valid: true}})
 	if err != nil {
