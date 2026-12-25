@@ -106,7 +106,8 @@ type SheetProps = {
   prs?: PullRequest[];
   allTasks: Task[];
   taskHref: (number: number) => string;
-  onMove: (statusId: string) => void;
+  noRoom: (statusId: string) => boolean; // a full column this task can't move to
+  onMove:(statusId: string) => void;
   onClose: () => void;
 };
 
@@ -117,7 +118,7 @@ const RELEASE_DATE: Intl.DateTimeFormatOptions = { dateStyle: "medium" };
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
-export function TaskSheet({ open, task, projectId, projectKey, closeOn, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
+export function TaskSheet({ open, task, projectId, projectKey, closeOn, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, noRoom, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
   // focus the panel, not the title: opening a task is for reading first
   const panel = useRef<HTMLDivElement>(null);
   return (
@@ -147,6 +148,7 @@ export function TaskSheet({ open, task, projectId, projectKey, closeOn, statuses
               prs={prs}
               allTasks={allTasks}
               taskHref={taskHref}
+              noRoom={noRoom}
               onMove={onMove}
               onClose={onClose}
             />
@@ -157,7 +159,7 @@ export function TaskSheet({ open, task, projectId, projectKey, closeOn, statuses
   );
 }
 
-function TaskForm({ task, projectId, projectKey, closeOn, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, onMove, onClose }: SheetProps & { task: TaskDetail }) {
+function TaskForm({ task, projectId, projectKey, closeOn, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, noRoom, onMove, onClose }: SheetProps & { task: TaskDetail }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const run = (fn: () => Promise<Result | undefined>) =>
@@ -221,8 +223,8 @@ function TaskForm({ task, projectId, projectKey, closeOn, statuses, tags, member
               onChange={(e) => onMove(e.currentTarget.value)} // board puts it on top of that column
             >
               {statuses.map((s) => (
-                <NativeSelectOption key={s.id} value={s.id}>
-                  {s.name}
+                <NativeSelectOption key={s.id} value={s.id} disabled={noRoom(s.id)}>
+                  {noRoom(s.id) ? `${s.name} (full)` : s.name}
                 </NativeSelectOption>
               ))}
             </NativeSelect>

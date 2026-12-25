@@ -215,6 +215,20 @@ func (s *Service) Accept(ctx context.Context, ownerID, projectID, runID pgtype.U
 		switch a.Kind { // undo data as of now
 		case KindStatus:
 			a.From = t.StatusID.String()
+			// a person's move, so an enforced WIP limit holds (auto-apply is not stopped)
+			if a.TargetID != a.From && !t.ArchivedAt.Valid {
+				sid, err := uuid(a.TargetID)
+				if err != nil {
+					return nil, nil, err
+				}
+				st, err := q.GetStatus(ctx, store.GetStatusParams{ID: sid, ProjectID: projectID})
+				if err != nil {
+					return nil, nil, err
+				}
+				if err := q.WipRoom(ctx, st, 1); err != nil {
+					return nil, nil, err
+				}
+			}
 		case KindPriority:
 			a.From = string(t.Priority)
 		case KindActionable:

@@ -18,6 +18,7 @@ export type Status = {
   color: string;
   category: StatusCategory;
   wip_limit: number | null;
+  wip_enforce?: boolean; // the limit holds (board.md "WIP limits"); absent on older servers
   position: string;
   triage_hint: string | null;
   agent_role: AgentRole | null;
@@ -136,7 +137,7 @@ export type Board = {
   task_pages: Record<string, PageState>; // status id →
 };
 
-export type TaskCount = { total: number };
+export type TaskCount = { total: number; live?: number }; // live: not archived; absent on older servers
 export type PageState = { next_cursor: string | null; has_more: boolean }; // next_cursor is opaque
 
 // GET /projects/{id}/tasks?status_id=&cursor=&limit=&archived=: one status' next page.
@@ -229,6 +230,22 @@ export function applyTaskPage(_state: PageState, page: Pick<TaskPage, "next_curs
 export function statusTotals(board: Partial<Pick<Board, "task_counts">>): Record<string, number> {
   return Object.fromEntries(Object.entries(board.task_counts ?? {}).map(([id, c]) => [id, Math.max(0, c?.total ?? 0)]));
 }
+
+// ---- WIP limits (board.md "WIP limits")
+
+// Archived tasks in the column's total (0 unless archived ones are shown): they take no slot.
+export function archivedCount(board: Partial<Pick<Board, "task_counts">>, statusId: string) {
+  const c = board.task_counts?.[statusId];
+  return c?.live == null ? 0 : Math.max(0, c.total - c.live);
+}
+
+// The column enforces its limit and has no room; count = its tasks, archived ones left out.
+export const wipFull = (s: Pick<Status, "wip_limit" | "wip_enforce">, count: number) =>
+  Boolean(s.wip_enforce && s.wip_limit && count >= s.wip_limit);
+
+// What the board says when it refuses a task: the toast and the screen-reader announcement.
+export const wipFullText = (s: Pick<Status, "name" | "wip_limit">, count: number) =>
+  `“${s.name}” is full (${count} of ${s.wip_limit}). Move a task out of it first.`;
 
 export const remainingCount = (total: number, loaded: number) => Math.max(0, (total || 0) - (loaded || 0));
 

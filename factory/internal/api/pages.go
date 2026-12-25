@@ -119,11 +119,11 @@ func (s *Server) boardTasks(ctx context.Context, pid, uid pgtype.UUID, statuses 
 	}
 	counts, pages = map[string]map[string]int32{}, map[string]pageState{}
 	for _, st := range statuses {
-		counts[st.ID.String()] = map[string]int32{"total": 0}
+		counts[st.ID.String()] = map[string]int32{"total": 0, "live": 0}
 		pages[st.ID.String()] = pageState{}
 	}
 	for _, c := range countRows {
-		counts[c.StatusID.String()] = map[string]int32{"total": c.Total}
+		counts[c.StatusID.String()] = map[string]int32{"total": c.Total, "live": c.Live}
 	}
 	tasks = make([]store.ListBoardTasksRow, 0, len(rows))
 	seen := map[pgtype.UUID]int{} // rows per status so far; rows come grouped by status

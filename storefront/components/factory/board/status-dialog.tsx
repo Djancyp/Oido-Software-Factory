@@ -32,7 +32,7 @@ const CATEGORIES = {
   done: "Done (marks tasks complete)",
 };
 
-export type StatusPatch = Pick<Status, "color" | "category" | "wip_limit" | "agent_role" | "on_merge" | "qa" | "deploy_env">;
+export type StatusPatch = Pick<Status, "color" | "category" | "wip_limit" | "wip_enforce" | "agent_role" | "on_merge" | "qa" | "deploy_env">;
 
 type Props = { status: Status | null; onClose: () => void; onSave: (status: Status, patch: StatusPatch) => void };
 
@@ -50,17 +50,21 @@ function StatusForm({ status, onClose, onSave }: Props & { status: Status }) {
   const [agentRole, setAgentRole] = useState<AgentRole | "">(status.agent_role ?? "");
   const [onMerge, setOnMerge] = useState(Boolean(status.on_merge));
   const [qa, setQA] = useState(Boolean(status.qa));
+  const [limit, setLimit] = useState(String(status.wip_limit ?? ""));
+  const [enforce, setEnforce] = useState(Boolean(status.wip_enforce));
+  const wip = parseInt(limit, 10);
+  const hasLimit = wip > 0;
   return (
     <form
       className="contents"
       onSubmit={(e) => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
-        const wip = parseInt(String(f.get("wip_limit")), 10);
         onSave(status, {
           color: String(f.get("color")),
           category: String(f.get("category")) as StatusCategory,
-          wip_limit: wip > 0 ? wip : null,
+          wip_limit: hasLimit ? wip : null,
+          wip_enforce: hasLimit && enforce,
           agent_role: category === "todo" && agentRole ? agentRole : null,
           on_merge: category === "active" && onMerge,
           qa: category === "active" && qa,
@@ -101,8 +105,27 @@ function StatusForm({ status, onClose, onSave }: Props & { status: Status }) {
         </Field>
         <Field>
           <FieldLabel htmlFor="status-wip">Work-in-progress limit</FieldLabel>
-          <Input id="status-wip" name="wip_limit" type="number" min={1} defaultValue={status.wip_limit ?? ""} />
+          <Input id="status-wip" type="number" min={1} value={limit} onChange={(e) => setLimit(e.currentTarget.value)} />
           <FieldDescription>Leave empty for no limit. Over the limit, the column turns red.</FieldDescription>
+        </Field>
+        <Field>
+          <div className="flex items-center gap-2">
+            <Switch
+              id="status-wip-enforce"
+              checked={hasLimit && enforce}
+              disabled={!hasLimit}
+              onCheckedChange={setEnforce}
+              aria-describedby="status-wip-enforce-desc"
+            />
+            <FieldLabel htmlFor="status-wip-enforce" className="font-normal">
+              Enforce the limit
+            </FieldLabel>
+          </div>
+          <FieldDescription id="status-wip-enforce-desc">
+            {hasLimit
+              ? "A full column takes no more tasks from people. If coding agents work in this column or hand tasks back to it, they start nothing new until there is room; work they already hold still lands here."
+              : "Set a limit first."}
+          </FieldDescription>
         </Field>
         <Field>
           <FieldLabel htmlFor="status-agent-role">Agents</FieldLabel>

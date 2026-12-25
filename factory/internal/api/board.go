@@ -218,7 +218,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"statuses":    orEmpty(statuses),
 		"tags":        orEmpty(tags),
 		"tasks":       tasks,
-		"task_counts": taskCounts, // status id → {total}
+		"task_counts": taskCounts, // status id → {total, live}; live = not archived
 		"task_pages":  taskPages,  // status id → {next_cursor, has_more}
 		"github":      github,     // task id → issue link
 		"deps":        orEmpty(deps),
@@ -242,6 +242,7 @@ type statusBody struct {
 	Color      opt[string]               `json:"color"`
 	Category   opt[store.StatusCategory] `json:"category"`
 	WipLimit   opt[int32]                `json:"wip_limit"`
+	WipEnforce opt[bool]                 `json:"wip_enforce"` // needs a wip_limit; clearing the limit drops it
 	TriageHint opt[string]               `json:"triage_hint"` // PATCH only; "" / null clears
 	AgentRole  opt[store.AgentRole]      `json:"agent_role"`  // refine | code | null; todo columns only
 	OnMerge    opt[bool]                 `json:"on_merge"`    // PATCH only; active columns only, one per project
@@ -262,6 +263,11 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 	}
 	if b.WipLimit.set {
 		st.WipLimit = int4(b.WipLimit)
+	}
+	if b.WipEnforce.set {
+		st.WipEnforce = b.WipEnforce.or(false)
+	} else if !st.WipLimit.Valid {
+		st.WipEnforce = false // no limit left to enforce
 	}
 	if b.AgentRole.set {
 		st.AgentRole = store.NullAgentRole{}
@@ -298,6 +304,8 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 		return "category must be todo, active or done"
 	case st.WipLimit.Valid && st.WipLimit.Int32 <= 0:
 		return "wip_limit must be positive or null"
+	case st.WipEnforce && !st.WipLimit.Valid:
+		return "wip_enforce needs a wip_limit"
 	case st.AgentRole.Valid && !st.AgentRole.AgentRole.Valid():
 		return "agent_role must be refine, code or null"
 	case st.AgentRole.Valid && st.Category != store.StatusCategoryTodo:
@@ -348,7 +356,7 @@ func (s *Server) createStatus(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		st, err = q.CreateStatus(r.Context(), store.CreateStatusParams{
-			ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, Position: pos,
+			ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, Position: pos, WipEnforce: st.WipEnforce,
 		})
 		if err != nil {
 			return err
@@ -405,7 +413,7 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		st, err = q.UpdateStatus(r.Context(), store.UpdateStatusParams{
 			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, AgentRole: st.AgentRole, OnMerge: st.OnMerge,
-			DeployEnv: st.DeployEnv, Qa: st.Qa,
+			DeployEnv: st.DeployEnv, Qa: st.Qa, WipEnforce: st.WipEnforce,
 		})
 		if err == nil && st.Category != oldCategory {
 			err = q.SyncCompleted(r.Context(), store.SyncCompletedParams{Category: st.Category, StatusID: sid})
@@ -646,10 +654,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, err = q.GetStatus(ctx, store.GetStatusParams{ID: statusID, ProjectID: pid}); errors.Is(err, pgx.ErrNoRows) {
+		st, err := q.GetStatus(ctx, store.GetStatusParams{ID: statusID, ProjectID: pid})
+		if errors.Is(err, pgx.ErrNoRows) {
 			invalid = "status_id is not a status of this project"
 			return errRollback
 		} else if err != nil {
+			return err
+		}
+		if err = q.WipRoom(ctx, st, 1); err != nil {
 			return err
 		}
 		if msg, err := checkParent(ctx, q, pid, pgtype.UUID{}, t.ParentID); err != nil {
@@ -821,8 +833,18 @@ func updateTaskTx(ctx context.Context, q *store.Queries, pid, tid pgtype.UUID, b
 	if err != nil {
 		return t, err
 	}
+	wasArchived := t.ArchivedAt.Valid
 	if msg := b.apply(&t); msg != "" {
 		return t, invalidErr(msg)
+	}
+	if wasArchived && !t.ArchivedAt.Valid { // a restored task takes up a slot of its column again
+		st, err := q.GetStatus(ctx, store.GetStatusParams{ID: t.StatusID, ProjectID: pid})
+		if err != nil {
+			return t, err
+		}
+		if err = q.WipRoom(ctx, st, 1); err != nil {
+			return t, err
+		}
 	}
 	if b.ParentID.set && t.ParentID.Valid {
 		if msg, err := checkParent(ctx, q, pid, tid, t.ParentID); err != nil {
@@ -896,7 +918,9 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 // moveTaskTx moves task tid of pid into status sid after afterID (invalid =
 // top of the column) and records task.move as actor: the board's move and an
 // agent's status change share it. The caller holds the project lock. A bad
-// status or neighbour is an invalidErr (400); no such task, ErrNoRows.
+// status or neighbour is an invalidErr (400); no such task, ErrNoRows; a
+// column that enforces its WIP limit and is full, *store.WipLimitErr (409).
+// Reordering inside a full column is fine, and archived tasks take no slot.
 func moveTaskTx(ctx context.Context, q *store.Queries, pid, tid, sid, afterID pgtype.UUID, actor audit.Actor) (store.Task, error) {
 	var t store.Task
 	old, err := q.GetTask(ctx, store.GetTaskParams{ID: tid, ProjectID: pid})
@@ -912,6 +936,11 @@ func moveTaskTx(ctx context.Context, q *store.Queries, pid, tid, sid, afterID pg
 		return t, invalidErr("status_id is not a status of this project")
 	} else if err != nil {
 		return t, err
+	}
+	if from.ID != to.ID && !old.ArchivedAt.Valid {
+		if err = q.WipRoom(ctx, to, 1); err != nil {
+			return t, err
+		}
 	}
 	// Neighbours are re-read if the column gets rebalanced: a repeated
 	// drop between the same two cards would otherwise grow the key
@@ -1311,12 +1340,15 @@ func (s *Server) inProject(r *http.Request, pid pgtype.UUID, fn func(q *store.Qu
 }
 
 // boardErr: ErrNoRows → 404, unique/FK violation → 409 conflict (when
-// conflict != ""), CHECK violation → 400, errRollback → nothing (caller
-// writes 400), else 500.
+// conflict != ""), a full column → 409 wip_limit, CHECK violation → 400,
+// errRollback → nothing (caller writes 400), else 500.
 func (s *Server) boardErr(w http.ResponseWriter, r *http.Request, err error, conflict string) bool {
+	var full *store.WipLimitErr
 	switch {
 	case err == nil:
 		return false
+	case errors.As(err, &full):
+		http.Error(w, full.Error(), http.StatusConflict)
 	case errors.Is(err, errRollback):
 		return false
 	case errors.Is(err, pgx.ErrNoRows):

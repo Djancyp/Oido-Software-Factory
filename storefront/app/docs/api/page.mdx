@@ -59,8 +59,8 @@ Internal port only (not routed by Traefik): `POST /internal/installations/{id}/t
 |---|---|---|
 | GET | `/projects/{id}/board` | `{statuses, tags, tasks, task_counts, task_pages, deps, ready, claims, github, triage, …}`. `tasks` is the first page of each status (`?limit=`, default 25, max 50); `task_counts[status_id].total`, `task_pages[status_id]` = `{next_cursor, has_more}`. `?archived=1` includes archived |
 | GET | `/projects/{id}/tasks` | Next page of one status: `?status_id=` (required), `cursor`, `limit` (default 25, max 50), `archived=1` → `{tasks, next_cursor, has_more}`. Bad status_id, limit or cursor → 400, foreign status → 404 |
-| POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
-| PATCH | `/projects/{id}/statuses/{sid}` | `name, color, category, wip_limit, triage_hint, agent_role, on_merge, qa, deploy_env` |
+| POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?, wip_enforce?}` → 201 |
+| PATCH | `/projects/{id}/statuses/{sid}` | `name, color, category, wip_limit, wip_enforce, triage_hint, agent_role, on_merge, qa, deploy_env`. `wip_enforce` needs a `wip_limit`: moving or creating a task into the full column is then **409** `wip_limit` |
 | POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (`null` = first) |
 | DELETE | `/projects/{id}/statuses/{sid}` | 409 if not empty or last |
 | POST | `/projects/{id}/tasks` | `{title, status_id, …}` → 201, on top of its column |
@@ -159,7 +159,7 @@ Body (optional): `{"client": {"osf": "0.2.0", "runtime": "claude-code 2.1", "mod
 }
 ```
 
-**204**: nothing ready. **409**: the board has no *Active* column.
+**204**: nothing ready; with the header `X-Claim-Reason: wip_full: <status>`, coding work is ready but that column is at its enforced limit. **409**: the board has no *Active* column.
 
 `?role=refine&key=OSF-42` claims exactly that ticket instead of the next one (used by the MCP `refine_bulk` tool), with the same 200 answer. Only with `role=refine` (else **400**). **404**: not a ticket of this project. **409**: already claimed. **422**: not ready for refining (archived, not in a refine column, or held back).
 

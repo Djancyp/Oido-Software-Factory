@@ -416,6 +416,7 @@ type BoardStatus struct {
 	OnMerge    bool           `json:"on_merge"`
 	DeployEnv  pgtype.Text    `json:"deploy_env"`
 	Qa         bool           `json:"qa"`
+	WipEnforce bool           `json:"wip_enforce"`
 }
 
 type ChecklistItem struct {

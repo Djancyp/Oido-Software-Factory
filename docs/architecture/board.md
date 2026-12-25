@@ -34,7 +34,8 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
   `deploy_env`. Project settings → Release edits `close_on` (one line per mode) and the env → column
   map. Filter `?release=unreleased` ("Merged, not released"): tasks in active columns from the
   `on_merge` column on (else from the first active column with a `deploy_env`).
-- Optional WIP limit per status (shown as `3/5`, column turns warning colour when over; not enforced).
+- Optional WIP limit per status (shown as `3/5`, column turns warning colour when over). Display-only
+  unless the status sets `wip_enforce` (OSF-137, see [WIP limits](#wip-limits)).
 - Collapse a column (per-user UI state, localStorage).
 - Tasks: title, markdown description, priority (`urgent | high | normal | low | none`), start date,
   due date, tags (project-scoped, coloured), time estimate.
@@ -120,17 +121,17 @@ sequenceDiagram
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[], task_counts, task_pages, …}` — tasks without description, ordered by status, position; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `tasks` holds the first page of every status (`?limit=`, default 25, max 50; ADR-B08); `task_counts[status_id] = {total}`, `task_pages[status_id] = {next_cursor, has_more}` for every status. `deploys[task_id] = [{environment, state: success\|failure, at}]`: the newest `deploy.shipped` / `deploy.failed` event per environment (OSF-130). `?archived=1` includes archived. |
+| GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[], task_counts, task_pages, …}` — tasks without description, ordered by status, position; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `tasks` holds the first page of every status (`?limit=`, default 25, max 50; ADR-B08); `task_counts[status_id] = {total, live}` (`live`: not archived), `task_pages[status_id] = {next_cursor, has_more}` for every status. `deploys[task_id] = [{environment, state: success\|failure, at}]`: the newest `deploy.shipped` / `deploy.failed` event per environment (OSF-130). `?archived=1` includes archived. |
 | GET | `/projects/{id}/tasks` | One status' next page: `?status_id=` (required), `cursor`, `limit` (default 25, max 50), `archived=1` → `{tasks, next_cursor, has_more}`, same task rows as `/board`. Missing/bad `status_id`, `limit` or `cursor`, or a cursor from another status or archive mode → 400; a status of another project → 404. |
-| POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
-| PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit / triage_hint / agent_role / `on_merge` (bool; active columns only, else 400; setting it moves the flag off any other column; a column leaving `active` drops it) / `qa` (bool, same rules as `on_merge`, ADR-B12) / `deploy_env` (string, trimmed, 1-100 chars; `""`/null clears; not on todo columns, else 400; one column per environment, case-insensitive: setting it unmaps the other column; a column turned todo drops it, ADR-B10). Audited as `status.update` (with `on_merge` / `deploy_env` when set) |
+| POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?, wip_enforce?}` → 201 |
+| PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit / `wip_enforce` (bool; needs a `wip_limit`, else 400; clearing the limit drops it; [WIP limits](#wip-limits)) / triage_hint / agent_role / `on_merge` (bool; active columns only, else 400; setting it moves the flag off any other column; a column leaving `active` drops it) / `qa` (bool, same rules as `on_merge`, ADR-B12) / `deploy_env` (string, trimmed, 1-100 chars; `""`/null clears; not on todo columns, else 400; one column per environment, case-insensitive: setting it unmaps the other column; a column turned todo drops it, ADR-B10). Audited as `status.update` (with `on_merge` / `deploy_env` when set) |
 | PATCH | `/projects/{id}` | `{name?, close_on?}` (owner; at least one). `close_on`: `merge \| deploy \| manual`, anything else → 400; foreign project → 404. Audited as `project.rename` / `project.close_on {old, new}` (ADR-B09) |
 | POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (null = first); server finds the next neighbour |
 | DELETE | `/projects/{id}/statuses/{sid}` | 204; 409 if it still holds tasks or is the last status |
 | POST | `/projects/{id}/tasks` | `{title, status_id, …fields, parent_id?}` → 201, on top of the column (newest first, ADR-B08) |
 | GET | `/projects/{id}/tasks/{key}` | full task incl. description, `subtasks[]` and `parent {number,title}` when set; `key` = `42` or `OSF-42` |
 | PATCH | `/projects/{id}/tasks/{tid}` | partial update: absent = keep, `null` clears; `archived: bool`, `parent_id` (one level); status only via move |
-| POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` (null = top of column); server finds the next neighbour |
+| POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` (null = top of column); server finds the next neighbour; 409 `wip_limit` if the column is full and enforces its limit (create and bulk move too) |
 | POST | `/projects/{id}/tasks/{tid}/qa` | `{result: pass\|fail, note?, override?}`, any member, on a merged task (ADR-B12) → 200 task. `fail` requires `note` (else 400). Unticked acceptance criteria on `pass` → 422; `override` (a reason) passes anyway, owner only (else 403). Not merged, archived or already passed → 409; non-member → 404 |
 | POST | `/projects/{id}/tasks/{tid}/release` | to the first done column → 200 task; 409 before QA, with `close_on = merge`, or without a done column |
 | PUT | `/projects/{id}/tasks/{tid}/acceptance/{ord}` | `{done}` → 204; the task's GET carries `acceptance: [{ord, text, done}]` |
@@ -149,6 +150,32 @@ sequenceDiagram
 
 Validation at the boundary: title 1–500 chars, description ≤ 100 KB, colour `#rrggbb`, priority/category
 enum, `due_at ≥ start_at`, unknown JSON fields → 400 (same `DisallowUnknownFields` as projects).
+
+### WIP limits
+
+Status: **built** (2026-12-25, OSF-137). Migration 000050: `board_statuses.wip_enforce` (bool, default
+false, needs a `wip_limit` by CHECK), so existing boards keep a display-only limit. Code:
+`store.WipRoom` (`factory/internal/store/wip.go`), `wipFull` in `factory/internal/api/agent.go`; tests
+`TestWipLimit`.
+
+A column that enforces its limit is full once it holds `wip_limit` tasks. Archived tasks don't count.
+
+- **People** can't add to a full column: move, create, restoring an archived task and accepting a triage
+  status suggestion answer 409 with a body starting `wip_limit: `. A bulk move is all or nothing: 409 if
+  the tasks new to the column don't all fit. Reordering inside a full column is fine. The same
+  rules hold for an agent token's `PATCH /agent/tasks/{key}`: its `status_id` is a move like any other.
+- **Automation is never stopped halfway**: a claim into In progress, a hand-back into Review, releases,
+  expired leases, GitHub sync, deploy moves, triage auto-apply and undo may pass the limit. The column
+  then stays full until it is back under it.
+- **Pull, don't push**: while the first active column (where coding work happens) or the next one (where
+  its PR lands) is full, `POST /agent/claim` hands out no coding task. If one was ready, the 204 carries
+  the header `X-Claim-Reason: wip_full: <status>` (a 204 has no body); `osf run`, `osf next` and the MCP
+  `claim_next` show it. Refining claims go on: they move nothing into an active column.
+- **No overshoot**: the count is read under the project row lock every move, create and claim takes
+  (ADR-B02), so concurrent moves can't both take the last slot.
+- **UI**: a full column shows a lock; "Add task" and the "Move to" entries for it are disabled; a drop on
+  it is refused with a toast and a screen-reader announcement. The column dialog has the toggle.
+  `task_counts[status_id].live` is the count without archived tasks.
 
 ### Work view
 
