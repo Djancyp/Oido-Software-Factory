@@ -444,7 +444,8 @@ touches?, blockers?, priority?, split?}`; refine fields on a code claim → 400.
 5. ✅ **Rank + overlap.** Blast-radius tiebreaker shipped in step 3. Overlap:
    - `queue.Gate` takes the busy paths (`BusyTouches`, read under the project lock): the `touches` of
      tasks with a live **coding** claim, plus those of tasks sitting in an `active` column (In progress,
-     Review), except a task whose PRs are all closed or merged-away, which frees its area and holds a coding task whose `touches` overlap them, reason `overlap` ("changes
+     Review), except a task whose PRs are all closed, which frees its area. A coding task whose
+     `touches` overlap them is held, reason `overlap` ("changes
      files another agent is working on"). Shown on the board and in `GET /ready` like any hold.
    - Any holder counts, not just other developers: one developer's two agents collide the same way.
    - Unrefined tasks (`touches` empty) never overlap: unknown scope isn't treated as everything.
