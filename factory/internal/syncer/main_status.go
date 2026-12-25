@@ -5,9 +5,11 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/github"
@@ -95,10 +97,25 @@ func (s *Syncer) readMain(ctx context.Context, p store.MainProjectsRow, branch s
 		return err
 	}
 	state, url := mainState(runs)
-	return s.Q.SetMainStatus(ctx, store.SetMainStatusParams{
+	var prev *store.MainStatusBeforeRow // what was stored before this read: red that was green then is a regression
+	if b, err := s.Q.MainStatusBefore(ctx, store.MainStatusBeforeParams{ProjectID: p.ProjectID, GithubRepoID: p.GithubRepoID}); err == nil {
+		prev = &b
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err := s.Q.SetMainStatus(ctx, store.SetMainStatusParams{
 		ProjectID: p.ProjectID, GithubRepoID: p.GithubRepoID, Branch: branch, Sha: sha, State: state, Url: url,
 		ReadAt: pgtype.Timestamptz{Time: start, Valid: true},
-	})
+	}); err != nil || state != "failure" {
+		return err
+	}
+	check := "CI"
+	for _, r := range runs {
+		if r.HTMLURL == url {
+			check = r.Name
+		}
+	}
+	return s.mainRed(ctx, p, branch, sha, check, url, prev)
 }
 
 // ReadMainsDue re-reads every repo whose state is 15 minutes old, so a missed

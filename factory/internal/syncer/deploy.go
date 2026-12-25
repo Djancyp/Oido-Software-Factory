@@ -139,6 +139,7 @@ func (s *Syncer) applyDeployment(ctx context.Context, p store.DeployProjectsRow,
 				return err
 			}
 		}
+		var culprits []suspect // deploy failed: the merged tasks it was to ship
 		for _, t := range matched {
 			taskID := t.id
 			col, err := q.TaskColumn(ctx, store.TaskColumnParams{ID: taskID, ProjectID: p.ProjectID})
@@ -162,6 +163,12 @@ func (s *Syncer) applyDeployment(ctx context.Context, p store.DeployProjectsRow,
 				if err := audit.Record(ctx, q, p.ProjectID, taskID, audit.GitHub, "deploy.failed", detail); err != nil {
 					return err
 				}
+				pr, err := q.TaskMergedPR(ctx, store.TaskMergedPRParams{TaskID: taskID, GithubRepoID: repoID})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				} else if err == nil {
+					culprits = append(culprits, suspect{taskID, pr.Number, pr.Title, pr.Url, pr.MergeSha})
+				}
 				continue
 			}
 			if p.CloseOn != "manual" {
@@ -174,7 +181,11 @@ func (s *Syncer) applyDeployment(ctx context.Context, p store.DeployProjectsRow,
 				return err
 			}
 		}
-		return nil
+		if len(culprits) == 0 {
+			return nil
+		}
+		return fileRegression(ctx, q, p.ProjectID, regressionSource{repoID: repoID, repo: repoName, kind: "deploy", sha: d.SHA, branch: d.Environment,
+			check: "deploy to " + d.Environment, url: url, exact: true, culprits: culprits})
 	})
 }
 

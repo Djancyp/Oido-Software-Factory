@@ -546,6 +546,7 @@ export function Board({
     prs: board.prs?.[t.id],
     deploys: board.deploys?.[t.id],
     flags: board.flags?.[t.id],
+    regressed: board.regressed?.includes(t.id),
     checklist: board.checklist?.[t.id],
     projectKey: view.project.key,
     tags,

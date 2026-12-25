@@ -585,6 +585,21 @@ type RefineCheckRun struct {
 	TouchesSensitive     pgtype.Float8      `json:"touches_sensitive"`
 }
 
+type Regression struct {
+	ID           pgtype.UUID        `json:"id"`
+	ProjectID    pgtype.UUID        `json:"project_id"`
+	GithubRepoID int64              `json:"github_repo_id"`
+	Kind         string             `json:"kind"`
+	Sha          string             `json:"sha"`
+	TicketID     pgtype.UUID        `json:"ticket_id"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
+type RegressionCulprit struct {
+	RegressionID pgtype.UUID `json:"regression_id"`
+	TaskID       pgtype.UUID `json:"task_id"`
+}
+
 type Release struct {
 	ID           pgtype.UUID        `json:"id"`
 	ProjectID    pgtype.UUID        `json:"project_id"`
