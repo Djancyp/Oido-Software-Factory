@@ -1153,13 +1153,19 @@ function TriageSection({
         {run && !applied.length && !open.length && <p className="text-muted-foreground">Triage found nothing to change.</p>}
         {triage?.refine_check && (
           <dl aria-label="Refinement check" className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 text-muted-foreground">
-            <dt className="col-span-2 font-medium text-foreground">Refinement check (not acted on)</dt>
+            <dt className="col-span-2 font-medium text-foreground">Refinement check</dt>
             <dt>Spec matches the ticket</dt>
             <dd>{pct(triage.refine_check.spec_addresses_ticket)}</dd>
             <dt>Acceptance items checkable</dt>
             <dd>{pct(triage.refine_check.acceptance_observable)}</dd>
             <dt>Stays within the ticket</dt>
             <dd>{pct(triage.refine_check.no_scope_creep)}</dd>
+            {triage.refine_check.touches_sensitive != null && (
+              <>
+                <dt>Touches auth, secrets, billing, data or CI</dt>
+                <dd>{pct(triage.refine_check.touches_sensitive)}</dd>
+              </>
+            )}
           </dl>
         )}
         <div className="flex flex-wrap gap-2">

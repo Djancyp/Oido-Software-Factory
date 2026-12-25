@@ -182,33 +182,60 @@ func TestSealer(t *testing.T) {
 func TestRefineCheck(t *testing.T) {
 	req := BuildRefineCheck(RefineInput{
 		Ticket: Ticket{Key: "OSF-1", Title: "Slow board", Source: "created on the project board"},
-		Spec:   "Index tasks by project.", Acceptance: []string{"board loads in under 1s"},
+		Spec:   "Index tasks by project.", Acceptance: []string{"board loads in under 1s"}, Touches: []string{"factory/db/"},
 	})
-	if req.Model != Model || len(req.Questions) != 3 {
+	if req.Model != Model || len(req.Questions) != 4 {
 		t.Fatalf("model %q, %d questions", req.Model, len(req.Questions))
 	}
-	for _, id := range []string{qSpecAddresses, qAcceptance, qNoScopeCreep} {
+	for _, id := range []string{qSpecAddresses, qAcceptance, qNoScopeCreep, qSensitive} {
 		if q, ok := req.Questions[id]; !ok || q.Type != "noul" {
 			t.Errorf("question %q: %+v", id, q)
 		}
 	}
 	st := req.State.(map[string]any)
-	if st["spec"] != "Index tasks by project." || len(st["acceptance"].([]string)) != 1 {
+	if st["spec"] != "Index tasks by project." || len(st["acceptance"].([]string)) != 1 || st["touches"].([]string)[0] != "factory/db/" {
 		t.Errorf("state: %+v", st)
 	}
-	if empty := BuildRefineCheck(RefineInput{}).State.(map[string]any)["acceptance"]; empty == nil {
-		t.Error("nil acceptance must marshal as [], not null")
+	empty := BuildRefineCheck(RefineInput{}).State.(map[string]any)
+	if empty["acceptance"] == nil || empty["touches"] == nil {
+		t.Error("nil lists must marshal as [], not null")
 	}
 
-	a, b, c, err := refineChecks(map[string]Answer{qSpecAddresses: n(0.9), qAcceptance: n(0.4), qNoScopeCreep: n(0.7)})
-	if err != nil || a != 0.9 || b != 0.4 || c != 0.7 {
-		t.Errorf("got %v %v %v %v", a, b, c, err)
+	a, b, c, d, err := refineChecks(map[string]Answer{qSpecAddresses: n(0.9), qAcceptance: n(0.4), qNoScopeCreep: n(0.7), qSensitive: n(0.1)})
+	if err != nil || a != 0.9 || b != 0.4 || c != 0.7 || d != 0.1 {
+		t.Errorf("got %v %v %v %v %v", a, b, c, d, err)
 	}
-	for _, drop := range []string{qSpecAddresses, qAcceptance, qNoScopeCreep} {
-		ans := map[string]Answer{qSpecAddresses: n(1), qAcceptance: n(1), qNoScopeCreep: n(1)}
+	for _, drop := range []string{qSpecAddresses, qAcceptance, qNoScopeCreep, qSensitive} {
+		ans := map[string]Answer{qSpecAddresses: n(1), qAcceptance: n(1), qNoScopeCreep: n(1), qSensitive: n(0)}
 		delete(ans, drop)
-		if _, _, _, err := refineChecks(ans); err == nil {
+		if _, _, _, _, err := refineChecks(ans); err == nil {
 			t.Errorf("missing %q is not an error", drop)
+		}
+	}
+}
+
+func TestAutoApprove(t *testing.T) {
+	ok := ApproveFacts{Enabled: true, Awaiting: true, BlastHigh: true}
+	for _, c := range []struct {
+		name            string
+		f               ApproveFacts
+		sensitive, spec float64
+		want            bool
+	}{
+		{"clean", ok, 0.05, 0.95, true},
+		{"on the sensitive line", ok, ApproveSensitiveMax, 0.95, true},
+		{"just over the sensitive line", ok, ApproveSensitiveMax + 0.01, 0.95, false},
+		{"sensitive", ok, 0.9, 0.95, false},
+		{"uncertain", ok, 0.5, 0.95, false},
+		{"on the spec line", ok, 0.05, ApproveSpecMin, true},
+		{"spec doubtful", ok, 0.05, ApproveSpecMin - 0.01, false},
+		{"setting off", ApproveFacts{Awaiting: true, BlastHigh: true}, 0, 1, false},
+		{"protected path overlap", ApproveFacts{Enabled: true, Awaiting: true, BlastHigh: true, ProtectedOverlap: true}, 0, 1, false},
+		{"held for a path, not blast radius", ApproveFacts{Enabled: true, Awaiting: true}, 0, 1, false},
+		{"nothing to approve", ApproveFacts{Enabled: true, BlastHigh: true}, 0, 1, false},
+	} {
+		if got := AutoApprove(c.f, c.sensitive, c.spec); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
 }

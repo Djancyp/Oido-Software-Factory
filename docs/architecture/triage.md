@@ -237,9 +237,9 @@ backoff as `triage_jobs`) and `refine_check_runs` (exact request and response, t
 
 - `complete` on a refine claim queues a job in the same transaction, only for a project with a key.
   The worker (`internal/triage/refine_check.go`, run by the triage loop) sends one request of three
-  Noul questions over `{ticket, spec, acceptance}`: `spec_addresses_ticket`, `acceptance_observable`,
-  `no_scope_creep`. A missing answer is an error, never a "no".
-- Nothing reads the result: no gate, column or approval changes, and a failing TypeSafe leaves only a
+  Noul questions over `{ticket, spec, acceptance, touches}`: `spec_addresses_ticket`, `acceptance_observable`,
+  `no_scope_creep` and `touches_sensitive` (the last feeds the opt-in auto-approve, pipeline.md ADR-P09). A missing answer is an error, never a "no".
+- Nothing reads the first three: no gate, column or approval changes, and a failing TypeSafe leaves only a
   job error. `GET /projects/{id}/tasks/{tid}/triage` adds `refine_check`; the task panel shows the three
   percentages.
 - Enforcement is a later decision, after about 30 checked refinements can be compared with what

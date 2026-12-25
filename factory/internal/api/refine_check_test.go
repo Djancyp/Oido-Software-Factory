@@ -34,6 +34,7 @@ func TestRefineCheck(t *testing.T) {
 	defer pool.Close()
 
 	failing := false
+	sensitive := 0.05 // touches_sensitive answer
 	var lastReq triage.Request
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
@@ -48,7 +49,7 @@ func TestRefineCheck(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&lastReq)
 		ans := map[string]any{}
 		for id := range lastReq.Questions {
-			ans[id] = map[string]any{"type": "noul", "noul": map[string]float64{"spec_addresses_ticket": 0.9, "acceptance_observable": 0.4, "no_scope_creep": 0.8}[id]}
+			ans[id] = map[string]any{"type": "noul", "noul": map[string]float64{"spec_addresses_ticket": 0.9, "acceptance_observable": 0.4, "no_scope_creep": 0.8, "touches_sensitive": sensitive}[id]}
 		}
 		json.NewEncoder(w).Encode(map[string]any{"model": triage.Model, "answers": ans})
 	}))
@@ -89,12 +90,12 @@ func TestRefineCheck(t *testing.T) {
 		}
 		return
 	}
-	enqueue := func(base, id string) {
+	enqueue := func(base, id string, touches ...string) {
 		t.Helper()
 		var pid, tid pgtype.UUID
 		pid.Scan(strings.TrimPrefix(base, "/projects/"))
 		tid.Scan(id)
-		if err := svc.Q.EnqueueRefineCheck(ctx, store.EnqueueRefineCheckParams{ProjectID: pid, TaskID: tid, Spec: "Index tasks by project.", Acceptance: []string{"board loads in under 1s"}}); err != nil {
+		if err := svc.Q.EnqueueRefineCheck(ctx, store.EnqueueRefineCheckParams{ProjectID: pid, TaskID: tid, Spec: "Index tasks by project.", Acceptance: []string{"board loads in under 1s"}, Touches: append([]string{}, touches...)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -155,5 +156,96 @@ func TestRefineCheck(t *testing.T) {
 	pool.QueryRow(ctx, "SELECT count(*) FROM refine_check_runs WHERE task_id = $1", task.ID).Scan(&runs)
 	if runs != 1 {
 		t.Fatalf("%d runs, want the one from before the outage", runs)
+	}
+
+	// Auto-approve (OSF-120): only with the setting on, a high-blast hold, a
+	// check that is sure, and no protected path.
+	pid := strings.TrimPrefix(base, "/projects/")
+	hold := func(blast string) { // a refined task held by the policy
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE tasks SET approval_required = true, approved_at = NULL, approved_by = NULL,
+			blast_radius = $2, touches = '{auth/login.go}', refined_at = now() WHERE id = $1`, task.ID, blast); err != nil {
+			t.Fatal(err)
+		}
+		pool.Exec(ctx, "DELETE FROM audit_events WHERE task_id = $1 AND action = 'task.approve'", task.ID)
+	}
+	approved := func() (yes bool) {
+		pool.QueryRow(ctx, "SELECT approved_at IS NOT NULL FROM tasks WHERE id = $1", task.ID).Scan(&yes)
+		return
+	}
+	run := func(touches ...string) {
+		t.Helper()
+		failing = false
+		enqueue(base, task.ID, touches...)
+		drain()
+	}
+	hold("high")
+	sensitive = 0.05
+	run("auth/login.go")
+	if approved() {
+		t.Fatal("approved with the setting off")
+	}
+	if rec := do("PUT", base+"/auto-approve", `{"enabled":true}`); rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	sensitive = 0.5
+	run("auth/login.go")
+	if approved() {
+		t.Fatal("approved on an uncertain answer")
+	}
+	sensitive = 0.05
+	pool.Exec(ctx, "UPDATE projects SET protected_paths = '{auth/}' WHERE id = $1", pid)
+	run("auth/login.go")
+	if approved() {
+		t.Fatal("approved a protected path")
+	}
+	pool.Exec(ctx, "UPDATE projects SET protected_paths = '{}' WHERE id = $1", pid)
+	hold("medium") // held for some other reason than blast radius
+	run("auth/login.go")
+	if approved() {
+		t.Fatal("approved a medium-blast hold")
+	}
+	hold("high")
+	run("auth/login.go")
+	var by pgtype.UUID
+	var audits int
+	pool.QueryRow(ctx, "SELECT approved_by FROM tasks WHERE id = $1", task.ID).Scan(&by)
+	pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE task_id = $1 AND action = 'task.approve' AND detail->>'via' = 'auto_approve' AND detail ? 'check_run_id'`, task.ID).Scan(&audits)
+	if !approved() || by.Valid || audits != 1 {
+		t.Fatalf("clean high-blast check: approved %v, approved_by %v, audits %d", approved(), by, audits)
+	}
+	// TypeSafe down: the task keeps waiting for a person.
+	hold("high")
+	failing = true
+	enqueue(base, task.ID, "auth/login.go")
+	drain()
+	if approved() {
+		t.Fatal("approved without a check")
+	}
+	// A re-refine while a check is in flight: the old verdict approves nothing.
+	failing = false
+	hold("high")
+	enqueue(base, task.ID, "auth/login.go")
+	var other pgtype.UUID
+	other.Scan(task.ID)
+	pool.Exec(ctx, "UPDATE refine_check_jobs SET spec = 'a newer spec' WHERE task_id = $1", task.ID) // the replacement job
+	if n, _ := svc.Q.FinishRefineCheckJob(ctx, store.FinishRefineCheckJobParams{TaskID: other, Spec: "Index tasks by project.", Column3: []string{"auth/login.go"}}); n != 0 {
+		t.Fatal("a stale verdict finished the newer job")
+	}
+
+	// Only the owner changes the setting.
+	var bob string
+	pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('b') RETURNING id::text").Scan(&bob)
+	defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", bob)
+	req := httptest.NewRequest("PUT", base+"/auto-approve", strings.NewReader(`{"enabled":false}`))
+	req.Header.Set("X-User-Id", bob)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Fatalf("auto-approve by a non-owner: %d", rec.Code)
+	}
+	if rec := do("PUT", base+"/auto-approve", `{"enabled":"yes"}`); rec.Code != 400 {
+		t.Fatalf("bad body: %d", rec.Code)
 	}
 }

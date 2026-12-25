@@ -250,6 +250,7 @@ func (s *Server) getTaskTriage(w http.ResponseWriter, r *http.Request) {
 		out["refine_check"] = map[string]any{
 			"model": rc.Model, "created_at": rc.CreatedAt, "spec_addresses_ticket": rc.SpecAddressesTicket,
 			"acceptance_observable": rc.AcceptanceObservable, "no_scope_creep": rc.NoScopeCreep,
+			"touches_sensitive": rc.TouchesSensitive,
 		}
 	case !errors.Is(err, pgx.ErrNoRows):
 		s.fail(w, r, err)
