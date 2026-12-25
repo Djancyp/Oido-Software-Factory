@@ -481,6 +481,30 @@ test("filter: merged, not released, round-trips via the URL", () => {
   assert.deepEqual(groups.flatMap((g) => g.tasks.map((x) => x.id)), ["a"]);
 });
 
+import { unloadedFlagColumns } from "./model.ts";
+
+test("filter: needs attention lists flagged tasks, and names the columns to page in", () => {
+  const f = parseFilters(new URLSearchParams("attention=1"));
+  assert.equal(f.attention, true);
+  assert.equal(hasFilters(f), true);
+  assert.equal(parseFilters(new URLSearchParams("attention=x")).attention, false);
+  const flag = (status_id: string) => [{ kind: "no_pr" as const, since: "2026-01-01T00:00:00Z", status_id }];
+  const flags = { a: flag("prog"), deep: flag("review"), deeper: flag("review") };
+  const task = (id: string) => ({ id, title: id, number: 1, priority: "none" as const, tag_ids: [], due_at: null, status_id: "prog", position: id });
+  assert.equal(matches(task("a"), f, "2026-01-01", undefined, flags), true);
+  assert.equal(matches(task("b"), f, "2026-01-01", undefined, flags), false);
+  assert.equal(matches(task("a"), f, "2026-01-01"), false); // an older server sends no flags
+  const view = toView({
+    project: { id: "p", name: "P", key: "OSF" },
+    tags: [],
+    statuses: [{ id: "prog", position: "a0", category: "active" }] as unknown as Status[],
+    tasks: [task("a"), task("b")] as unknown as Task[],
+  });
+  assert.deepEqual(groupByStatus(view, f, undefined, undefined, flags).flatMap((g) => g.tasks.map((t) => t.id)), ["a"]);
+  assert.deepEqual(unloadedFlagColumns(flags, [task("a"), task("b")]), ["review"]);
+  assert.deepEqual(unloadedFlagColumns(undefined, []), []);
+});
+
 test("reduce updateStatus: one on_merge column, one column per env", () => {
   const view = toView({
     project: { id: "p", name: "P", key: "OSF" },

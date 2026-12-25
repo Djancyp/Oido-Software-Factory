@@ -176,6 +176,14 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		}
 		deploys[d.TaskID.String()] = append(deploys[d.TaskID.String()], map[string]any{"environment": d.Environment, "state": state, "at": d.CreatedAt})
 	}
+	flagRows, err := s.Q.ListTaskFlags(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	flags := map[string][]store.ListTaskFlagsRow{} // task id → why it needs attention (watchdog.go)
+	for _, f := range flagRows {
+		flags[f.TaskID.String()] = append(flags[f.TaskID.String()], f)
+	}
 	countRows, err := s.Q.ChecklistCounts(ctx, id)
 	if s.boardErr(w, r, err, "") {
 		return
@@ -206,6 +214,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"worktrees":   orEmpty(orphans), // orphaned: [{task_id, key, path, branch, ahead, dirty, reason, reported_at, agent, user_name}]
 		"prs":         prs,
 		"deploys":     deploys, // task id → [{environment, state, at}]
+		"flags":       flags,   // task id → [{task_id, kind, since, status_id}]
 		"checklist":   checklist,
 		"triage":      map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})

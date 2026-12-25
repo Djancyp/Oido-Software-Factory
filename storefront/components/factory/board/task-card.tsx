@@ -2,7 +2,7 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArchiveIcon, ArchiveRestoreIcon, BanIcon, BotIcon, CalendarIcon, CheckIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, ListChecksIcon, SparklesIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
+import { ArchiveIcon, ArchiveRestoreIcon, BanIcon, BotIcon, CalendarIcon, CheckIcon, GitMergeIcon, GitPullRequestIcon, ClockIcon, EllipsisIcon, FlagIcon, CircleDotIcon, HourglassIcon, ListChecksIcon, SparklesIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
 
 import {
   AlertDialog,
@@ -35,6 +35,7 @@ import { cn } from "cn";
 import { useState, type ComponentProps } from "react";
 import type { Member } from "@/lib/types";
 
+import { flagText, type TaskFlag } from "../flags";
 import { shouldOpenTaskCard } from "./task-card-events";
 import { PRIORITY, holdText, isOverdue, releaseChips, subtaskProgress, type ChecklistCount, type Claim, type Deploy, type IssueLink, type PullRequest, type Ready, type ReleaseChip, type Status, type Tag, type Task } from "./model";
 
@@ -81,6 +82,27 @@ export function ReleaseChips({ prs, deploys, done, className }: { prs?: PullRequ
           </Badge>
         </li>
       ))}
+    </ul>
+  );
+}
+
+// Why the ticket is stuck, from the factory's watchdog (agent-queue.md ADR-Q10).
+export function FlagChips({ flags, className }: { flags?: TaskFlag[]; className?: string }) {
+  if (!flags?.length) return null;
+  return (
+    <ul className={cn("flex flex-wrap gap-1", className)} aria-label="Needs attention">
+      {flags.map((f) => {
+        const { label, title } = flagText(f.kind);
+        return (
+          <li key={f.kind}>
+            <Badge variant="outline" className="border-amber-600/50 text-amber-700 dark:text-amber-400" title={title}>
+              <HourglassIcon aria-hidden />
+              {label}
+              <span className="sr-only">: {title}</span>
+            </Badge>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -190,6 +212,7 @@ export type CardProps = {
   claim?: Claim;
   prs?: PullRequest[];
   deploys?: Deploy[];
+  flags?: TaskFlag[];
   checklist?: ChecklistCount;
   projectKey: string;
   tags: Record<string, Tag>; // id →
@@ -208,7 +231,7 @@ export type CardProps = {
 
 type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & Omit<ComponentProps<"div">, keyof CardProps>;
 
-export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, deploys, checklist, projectKey, tags, members, statuses, onMove, onArchive, onRestore, onDelete, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, deploys, flags, checklist, projectKey, tags, members, statuses, onMove, onArchive, onRestore, onDelete, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -351,6 +374,7 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
         </ul>
       )}
 
+      <FlagChips flags={flags} />
       <ReleaseChips prs={prs} deploys={deploys} done={Boolean(task.completed_at)} />
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">

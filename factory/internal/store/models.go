@@ -531,6 +531,7 @@ type Project struct {
 	FilingPerProject         int32              `json:"filing_per_project"`
 	AutoApprove              bool               `json:"auto_approve"`
 	CloseOn                  string             `json:"close_on"`
+	Watchdog                 json.RawMessage    `json:"watchdog"`
 }
 
 type ProjectMember struct {
@@ -663,6 +664,11 @@ type TaskClaim struct {
 	Worktree    json.RawMessage    `json:"worktree"`
 }
 
+type TaskColumnSince struct {
+	TaskID pgtype.UUID        `json:"task_id"`
+	Since  pgtype.Timestamptz `json:"since"`
+}
+
 type TaskComment struct {
 	ID         pgtype.UUID        `json:"id"`
 	ProjectID  pgtype.UUID        `json:"project_id"`
@@ -680,6 +686,13 @@ type TaskDependency struct {
 	BlockerID pgtype.UUID        `json:"blocker_id"`
 	Source    string             `json:"source"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type TaskFlag struct {
+	TaskID    pgtype.UUID        `json:"task_id"`
+	ProjectID pgtype.UUID        `json:"project_id"`
+	Kind      string             `json:"kind"`
+	Since     pgtype.Timestamptz `json:"since"`
 }
 
 type TaskGithub struct {

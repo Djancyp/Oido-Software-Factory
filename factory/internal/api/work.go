@@ -54,6 +54,12 @@ type workItem struct {
 	Touches        []string                  `json:"touches"`
 	BlastRadius    store.NullBlastRadius     `json:"blast_radius"`
 	Worktree       json.RawMessage           `json:"worktree"` // osf run's last report; null = none
+	Flags          []workFlag                `json:"flags"`    // the watchdog's (watchdog.go)
+}
+
+type workFlag struct {
+	Kind  string             `json:"kind"`
+	Since pgtype.Timestamptz `json:"since"`
 }
 
 type workClaim struct {
@@ -103,6 +109,7 @@ type workFacts struct {
 	worktrees []store.ListProjectWorktreesRow
 	branches  []store.ListOrphanBranchesRow
 	repos     []string // the project's
+	flags     []store.ListTaskFlagsRow
 }
 
 // getWork: GET /projects/{id}/work, members only (else 404).
@@ -135,6 +142,9 @@ func (s *Server) getWork(w http.ResponseWriter, r *http.Request) {
 	if f.repos, err = s.Q.ProjectRepoNames(ctx, pid); s.boardErr(w, r, err, "") {
 		return
 	}
+	if f.flags, err = s.Q.ListTaskFlags(ctx, pid); s.boardErr(w, r, err, "") {
+		return
+	}
 	writeJSON(w, http.StatusOK, f.build(time.Now()))
 }
 
@@ -147,6 +157,10 @@ func (f workFacts) build(now time.Time) workJSON {
 	for _, p := range f.prs {
 		prs[p.TaskID] = append(prs[p.TaskID], p)
 	}
+	flags := map[pgtype.UUID][]workFlag{}
+	for _, fl := range f.flags {
+		flags[fl.TaskID] = append(flags[fl.TaskID], workFlag{fl.Kind, fl.Since})
+	}
 
 	type group struct{ repo, user string } // "" = unknown
 	items := map[group][]workItem{}
@@ -156,7 +170,7 @@ func (f workFacts) build(now time.Time) workJSON {
 		it := workItem{
 			TaskID: t.ID, Key: fmt.Sprintf("%s-%d", f.key, t.Number), Title: t.Title, StatusID: t.StatusID, Status: t.Status,
 			PRs: orEmpty(prs[t.ID]), Checks: worstChecks(prs[t.ID]), FeedbackRounds: t.FeedbackRounds,
-			Touches: orEmpty(t.Touches), BlastRadius: t.BlastRadius,
+			Touches: orEmpty(t.Touches), BlastRadius: t.BlastRadius, Flags: orEmpty(flags[t.ID]),
 		}
 		branch := t.Branch
 		c, claimed := claims[t.ID]

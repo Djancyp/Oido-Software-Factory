@@ -11,6 +11,7 @@ import {
   GitMergeIcon,
   GitPullRequestClosedIcon,
   GitPullRequestIcon,
+  HourglassIcon,
   RefreshCwIcon,
   TimerOffIcon,
   TriangleAlertIcon,
@@ -25,6 +26,7 @@ import { When } from "@/components/factory/activity/activity-row";
 import { LiveRefresh } from "@/components/factory/activity/live-refresh";
 import type { PullRequest } from "@/components/factory/board/model";
 import { CopyButton } from "@/components/factory/copy-button";
+import { flagText } from "@/components/factory/flags";
 import { MinuteRefresh } from "@/components/factory/work/minute-refresh";
 import { MAX_FEEDBACK_ROUNDS, cleanupCommand, groupWork, type Work, type WorkFlag, type WorkOrphan, type WorkRow } from "@/components/factory/work/model";
 import { Badge } from "@/components/ui/badge";
@@ -150,7 +152,7 @@ function TicketRow({ projectId, row: { item: it, pr, lease, flags } }: { project
       {flags.length > 0 && (
         <ul className="flex flex-wrap gap-2" aria-label={`Flags of ${it.key}`}>
           {flags.map((f) => (
-            <li key={f.kind === "overlap" ? `overlap ${f.key}` : f.kind} className="max-w-full">
+            <li key={f.kind === "overlap" ? `overlap ${f.key}` : f.kind === "stuck" ? `stuck ${f.flag}` : f.kind} className="max-w-full">
               <Flag flag={f} projectId={projectId} />
             </li>
           ))}
@@ -249,6 +251,12 @@ function Flag({ flag: f, projectId }: { flag: WorkFlag; projectId: string }) {
       return <FlagBadge icon={FolderXIcon}>Orphaned worktree</FlagBadge>;
     case "no_pr":
       return <FlagBadge icon={UnlinkIcon}>Branch with no PR</FlagBadge>;
+    case "stuck":
+      return (
+        <FlagBadge icon={HourglassIcon}>
+          {flagText(f.flag).label}, since <When iso={f.since} />
+        </FlagBadge>
+      );
   }
 }
 

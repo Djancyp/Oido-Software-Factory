@@ -93,6 +93,38 @@ The project row lock (ADR-B02) already serialises board writes, so claim takes t
 no `SKIP LOCKED` acrobatics needed per project. A reaper goroutine (same loop style as the triage
 worker) expires leases.
 
+### Reaper and watchdog
+
+The reaper (`ReapClaims`, every 30 s) is the only thing that moves a stuck ticket: it hands a claim
+back once its lease ran out. On the same ticker, every 5 minutes and after the reaper, the watchdog
+(`factory/internal/api/watchdog.go`, OSF-136, ADR-Q10) flags tickets that sit still. It tells people and
+changes nothing else. Flags live in `task_flags(task_id, kind, since)`, `since` being when the ticket
+got stuck, and are deleted at the first run where the condition no longer holds (so up to 5 minutes
+later, also when the ticket is closed or archived).
+
+| Kind | Set when | Default | Cleared when |
+|---|---|---|---|
+| `lease_stale` | the lease ran out and the reaper, which ran just before, could not hand the ticket back | – | it is handed back or completed |
+| `no_pr` | claimed for coding for over N hours, no open or merged PR | 4 h | a PR appears, or the claim ends |
+| `feedback_loop` | N `pr.feedback` rounds since the last merge, and no healthy PR | 3 (the 4th parks it) | every open PR is healthy (no failing or running check on the newest push, no changes requested), or it is merged |
+| `waiting_review` | unclaimed for over N days in one active column before the merge: any but the first, or the first with an open PR | 3 d | it moves or is claimed |
+| `waiting_qa` | the same in the `on_merge` column or an active one after it (without one: from the first active column with a `deploy_env`) | 3 d | it moves or is released |
+
+Setting a flag, its audit event (`task.flag`, cleared: `task.unflag`) and its notification commit
+together, under the project lock. A flag that still holds is left alone, so each instance notifies
+once. It goes to the assignees, the watchers and the developer whose agent holds the ticket; when that
+is nobody, to the project owner. Inserts and deletes send the board's `change` event.
+
+A lease that runs out normally never shows as `lease_stale`, because the reaper gets to it within 30 s.
+The flag means that handing back itself fails; look for `claim reaper failed` in the logs.
+
+Time in a column comes from `task_column_since`, kept by a trigger on `tasks`, so every way of moving a
+ticket counts. Tickets from before migration 000050 count from that migration.
+
+Shown as chips on the card and list row, the board's "Needs attention" filter (`?attention=1`, which
+also loads flagged tickets beyond a column's loaded pages) and the Work view's rows. Tests:
+`TestFlagChanges` (every kind, with an injected clock), `TestWatchdogFlow` (against Postgres).
+
 Reads and writes on the agent listener are split. Reads need any token and no claim: its own
 live claims (`GET /agent/claims`), `GET /agent/tasks` and `GET /agent/tasks/{key}` (MCP `list_tasks`,
 `get_task`); attachment content is the exception and needs the claim. Writes are the claim
@@ -191,6 +223,7 @@ Owner (session) endpoints:
 | PATCH | `/projects/{id}/statuses/{sid}` | `agent_ready: bool` |
 | PATCH | `/projects/{id}/tasks/{tid}` | `actionable: bool \| null` (person overrides Jev) |
 | PUT | `/projects/{id}/filing-caps` | owner: `{per_token, per_project}`, 1 ≤ per_token ≤ per_project ≤ 2000 → 200 project; audited `project.filing_caps` old → new (ADR-Q06) |
+| PUT | `/projects/{id}/watchdog` | owner: `{no_pr_hours (1-720), feedback_rounds (1-3), waiting_review_days, waiting_qa_days (1-90), disabled: [kind]}`, replaces the settings → 200 project; audited `project.watchdog` old → new (ADR-Q10). `GET /board` carries `flags: {task_id: [{task_id, kind, since, status_id}]}` |
 | GET | `/projects/{id}/ready` | ranked ready list with the reason for each place, and a "why not ready" for the rest |
 | POST/GET/DELETE | `/projects/{id}/agent-tokens[/{tok}]` | create `{name, tasks_write?}` (token shown once), list (with `tasks_write`), revoke (ADR-Q08) |
 
@@ -351,6 +384,20 @@ tasks not claimed).
 - **Consequences:** + a runaway or misled agent can hide at most 60 tickets an hour, all of them
   restorable from the archive and attributed to its token. − deleting stays a person's job.
 
+### ADR-Q10: Stuck-ticket thresholds are one project setting, flags only inform
+- **Context:** a ticket could rot unseen: claimed for hours with no PR, bouncing between CI and agents,
+  or waiting days for a review or a release. What counts as too long differs per project.
+- **Decision:** `projects.watchdog`, one JSON object with the thresholds and the kinds turned off
+  (migration 000050). Its column default holds the default values: 4 h without a PR (most agent runs
+  end well before), 3 feedback rounds (one before the ticket is parked), 3 days for review and for
+  release. The owner replaces it with `PUT /projects/{id}/watchdog`; the next run applies it.
+  The rules are a pure function of facts, settings and a clock (`flagsOf`). v1 takes no action.
+- **Alternatives:** a column per threshold (a migration per new kind); environment variables (not
+  owner-tunable); computing flags on read (no "once" to hang a notification on, no event when one
+  starts); releasing the claim or moving the ticket (a wrong guess would throw away live work).
+- **Consequences:** + a new kind needs a rule and a setting, not a new mechanism. − a changed default
+  reaches existing projects only through a migration; flags lag by up to 5 minutes.
+
 ## Security
 - Token routes accept only tokens; session routes accept only sessions. A token for project A gets
   404 on anything of project B.
@@ -372,6 +419,7 @@ tasks not claimed).
 | Agent grabs a vague ticket | gate needs `actionable`, priority, no blocking open suggestion, human Ready column |
 | Wrong dependency from triage | applied only at ≥ 0.85, a wrong edge only delays work, Undo removes it |
 | Agent dies mid-task | 30 min lease, reaper, `agent_events` show it |
+| Ticket sits still with nobody noticing | watchdog flags and one notification (ADR-Q10) |
 | Two agents same task | project lock + `task_claims` PK |
 | Prompt injection via issue text | marked source; agents run with repo-scoped creds only; review column before done |
 | Dependency cycles | CTE check under the project lock, 409 |

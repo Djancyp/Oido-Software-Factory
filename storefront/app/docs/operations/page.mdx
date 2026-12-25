@@ -44,6 +44,7 @@ The gateway answers GitHub only after RabbitMQ confirms the message. If RabbitMQ
 | Outbox pusher | continuous | Pushes board edits to GitHub; backoff up to 1 h, honours GitHub's Retry-After |
 | Reconcile | every 6 h | Re-reads issues changed since the last sync |
 | Reaper | every 30 s | Expires agent leases; creates audit partitions 2 months ahead; drops old ones |
+| Stuck-ticket watchdog | every 5 min | Flags tickets that sit still (no PR, feedback loop, overdue review or release) and notifies once per flag; thresholds in **Settings → Agents** |
 
 ## Audit retention
 

@@ -67,13 +67,13 @@ func TestEnrich(t *testing.T) {
 }
 
 func TestRules(t *testing.T) {
-	want := []string{"member.add", "task.assign", "task.approve", "agent.release", "pr.feedback"}
+	want := []string{"member.add", "task.assign", "task.approve", "agent.release", "pr.feedback", "task.flag"}
 	for _, action := range want {
 		if _, ok := Rules[action]; !ok {
 			t.Errorf("missing rule for %q", action)
 		}
 	}
-	for _, action := range []string{"task.unassign", "task.watch", "task.move", "agent.claim", "agent.complete"} {
+	for _, action := range []string{"task.unassign", "task.watch", "task.move", "task.unflag", "agent.claim", "agent.complete"} {
 		if _, ok := Rules[action]; ok {
 			t.Errorf("unexpected rule for %q", action)
 		}

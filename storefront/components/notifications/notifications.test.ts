@@ -9,6 +9,7 @@ const n = (id: number): Notification => ({ id, project_id: P, task_id: null, kin
 
 test("kindLabel falls back", () => {
   assert.equal(kindLabel("pr.feedback"), "Pull request feedback");
+  assert.equal(kindLabel("task.flag"), "Ticket needs attention");
   assert.equal(kindLabel("weird"), "Notification");
 });
 

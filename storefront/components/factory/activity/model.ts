@@ -67,6 +67,8 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "task.delete": (_, t) => `deleted ${t}`,
   "task.approve": (_, t) => `approved ${t} for coding agents`,
   "task.requeue": (_, t) => `sent ${t} back to refining: it was edited after refinement`,
+  "task.flag": (d, t) => `flagged ${t} as stuck (${String(d?.flag).replaceAll("_", " ")})`,
+  "task.unflag": (d, t) => `cleared a stuck flag on ${t} (${String(d?.flag).replaceAll("_", " ")})`,
   "task.bulk_move": (d) => `moved ${tickets(d)} to ${d?.to}`,
   "task.bulk_priority": (d) => `set the priority of ${tickets(d)} to ${d?.priority}`,
   "task.bulk_tag": (d) => `tagged ${tickets(d)}`,
@@ -95,6 +97,7 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "project.check_categories": () => "changed the check categories",
   "project.filing_caps": (d) =>
     `set the follow-up caps to ${(d?.new as Detail | undefined)?.per_token} per token and ${(d?.new as Detail | undefined)?.per_project} per project a day`,
+  "project.watchdog": () => "changed when tickets count as stuck",
   "status.create": (d) => `added the column ${d?.name}`,
   "status.update": (d) => `changed the column ${d?.name}${fields(d)}`,
   "status.move": (d) => `moved the column ${d?.name}`,
