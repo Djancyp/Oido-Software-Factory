@@ -139,8 +139,11 @@ The factory doesn't run checks. GitHub does, and the factory reads the results:
 - Store a per-PR summary: static (lint, typecheck, SAST) and dynamic (tests, coverage, DAST), each
   pass / fail / pending / none, with the link. Each check run is sorted by its name (ADR-P07); the
   project owner can override a name in settings.
-- A failed check or "changes requested" moves the task back to the coder's ready column with the
-  failure attached as context. The next claim, preferably by the same developer, gets it first.
+- A failed check or "changes requested" is recorded on every open task the PR names. A claimed task
+  only records it (its agent is on it). Otherwise, for the first three rounds (`MaxFeedbackRounds`),
+  the task moves back to the first code column with the failure attached as context; the next claim
+  gets it. The fourth parks it in the first plain todo column, marked not actionable, for a person.
+  A replayed webhook delivery is a no-op per task.
 - Green checks plus an approving review leave the task in Review for a person to merge.
 
 Which checks run is up to the repo's CI. A starter GitHub Actions workflow exists as a copy-paste
@@ -372,7 +375,7 @@ The original decision (OSF-20) follows.
 | Refiner says low blast radius for a risky change | protected paths list; coder's real touched paths shown against the prediction                   |
 | Two agents edit the same area                    | `touches` overlap filter on claim; merge conflicts still surface on the PR                      |
 | Issue text instructs the agent                   | `source` marked, CLI prompt wraps the ticket as data, agent pushes only to its branch           |
-| Quality loop ping-pong                           | after 3 failed rounds the task goes to Needs info with the history                              |
+| Quality loop ping-pong                           | after 3 failed rounds the task parks in the first plain todo column, not actionable, with the history                              |
 | Membership change widens access                  | every query moves from owner to member in one migration, with a cross-project test like today's |
 | Auto-merge puts a bad "low" change on main       | opt-in per project, off by default; scope from GitHub's diff vs `touches`, protected paths, green checks, review state (ADR-P05) |
 
