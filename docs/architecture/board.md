@@ -154,13 +154,13 @@ and `ListOrphanBranches`; tests `TestWorkBuild`, `TestWorkView`.
 
 `GET /projects/{id}/work` answers "who is changing what, where, right now". A ticket is in flight
 while it is claimed, or sits in an active column and has an open PR or none yet (the claim gate's rule
-for busy paths, pipeline.md step 5, plus refining claims). Seven queries whatever the board's size.
+for busy paths, pipeline.md step 5, plus refining claims). Eight queries whatever the board's size.
 
 - **Grouping**: `repo` is that of the newest PR (open ones first), else of the linked issue, else the
   project's only repo, else `null`. `user` is the claim holder, else whoever claimed it last for
   coding, else an assignee, else `null`. Unknowns come last; each ticket is listed once.
 - **Item**: `task_id, key, title, status_id, status, claim, branch, prs, checks, feedback_rounds,
-  touches, blast_radius, worktree`.
+  touches, blast_radius, worktree, flags`.
   - `claim`: `{agent, user, role, claimed_at, lease_expires_at, last_heartbeat, stale}` or `null`.
     `stale` = past its lease and not reaped yet. `last_heartbeat` is derived from the lease (each
     heartbeat sets it to 30 minutes from then), so there is no column for it.
@@ -168,6 +168,7 @@ for busy paths, pipeline.md step 5, plus refining claims). Seven queries whateve
   - `prs`: as on the board. `checks`: `{static, dynamic}`, the worst result over the open PRs, newest
     push only; `""` = no runs.
   - `worktree`: osf run's report (agent-runner.md, Worktree report), `null` until there is one.
+  - `flags`: `[{kind, since}]`, why the watchdog thinks it is stuck (agent-queue.md ADR-Q10).
 - **`overlaps`**: `[{tasks: [key, key], paths}]`, pairs whose `touches` collide by the claim gate's
   `queue.Overlaps`. Tickets only being refined are left out: they change no files.
 - **`orphans`**: leftovers of tickets without a live claim. `kind: worktree`: kept by osf run after a
@@ -179,8 +180,8 @@ for busy paths, pipeline.md step 5, plus refining claims). Seven queries whateve
 - **Page** (OSF-133): `/factory/projects/{id}/work`, code in `storefront/components/factory/work/`. It
   re-reads on the event stream and, for the lease countdowns, once a minute while visible. Flags
   (`workFlags`): stale lease, overlap, orphaned worktree, and a branch with no open PR once no agent
-  holds the ticket. Orphaned worktrees get a `git worktree remove` command to copy; the factory never
-  runs anything on a developer's machine.
+  holds the ticket, plus the watchdog's `flags`. Orphaned worktrees get a `git worktree remove`
+  command to copy; the factory never runs anything on a developer's machine.
 
 ### Releases
 

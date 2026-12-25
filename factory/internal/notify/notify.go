@@ -14,8 +14,11 @@ import (
 
 // Rules maps audited actions to recipient families. Unlisted actions have no
 // notification fan-out. The "detail" family notifies the user named by
-// detail.user_id; the "task" family notifies the task's assignees and watchers.
+// detail.user_id; the "task" family notifies the task's assignees and watchers;
+// the "stuck" family also the developer whose agent holds it, and the project
+// owner when there is nobody else.
 var Rules = map[string]string{
+	"task.flag":     "stuck",
 	"member.add":    "detail",
 	"task.assign":   "detail",
 	"task.approve":  "task",
@@ -83,6 +86,11 @@ func Resolve(ctx context.Context, q *store.Queries, project, task pgtype.UUID, a
 		}
 		ids = append(ids, assignees...)
 		ids = append(ids, watchers...)
+	case "stuck":
+		var err error
+		if ids, err = q.FlagRecipients(ctx, store.FlagRecipientsParams{TaskID: task, ProjectID: project}); err != nil {
+			return nil, err
+		}
 	}
 
 	ids = Dedupe(ids)

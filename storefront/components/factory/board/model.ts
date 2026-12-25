@@ -1,4 +1,5 @@
 import type { Usage } from "@/components/factory/activity/model";
+import type { TaskFlag } from "@/components/factory/flags";
 import type { AgentClient, Attachment, ChecklistItem } from "@/lib/types";
 
 // Pure board state: server payload → ordered view, and the optimistic
@@ -121,6 +122,7 @@ export type Board = {
   claims: Record<string, Claim>; // task id →
   prs: Record<string, PullRequest[]>; // task id →
   deploys?: Record<string, Deploy[]>; // task id →; absent on older servers
+  flags?: Record<string, TaskFlag[]>; // task id →, stuck tasks only; absent on older servers
   checklist: Record<string, ChecklistCount>; // task id →, tasks with items only
   triage: { enabled: boolean; tasks: Record<string, number> }; // task id → open suggestions
   // tasks holds the first page of every status (board.md ADR-B08). Absent on older servers.
@@ -158,8 +160,9 @@ export type Action =
   | { type: "moveStatus"; statusId: string; afterId: string | null }
   | { type: "deleteStatus"; statusId: string };
 
-// assignee: user ids, "none" = unassigned; release: "" | "unreleased" (merged, not released)
-export type Filters = { q: string; priority: string[]; tag: string[]; assignee: string[]; due: string; release: string };
+// assignee: user ids, "none" = unassigned; release: "" | "unreleased" (merged, not released);
+// attention: only tasks the watchdog flagged
+export type Filters = { q: string; priority: string[]; tag: string[]; assignee: string[]; due: string; release: string; attention: boolean };
 
 export const PRIORITY: Record<string, { label: string; className: string }> = {
   urgent: { label: "Urgent", className: "text-destructive" },
@@ -416,7 +419,7 @@ export function subtaskProgress(task: { subtask_total?: number | null; subtask_d
   return { done, total, label: `${done}/${total}` };
 }
 
-// ---- filters (state lives in the URL: q, priority, tag, assignee, due, release; archived is server-side)
+// ---- filters (state lives in the URL: q, priority, tag, assignee, due, release, attention; archived is server-side)
 
 export const DUE_FILTERS: Record<string, string> = { overdue: "Overdue", week: "Due in 7 days", none: "No due date" };
 
@@ -431,11 +434,20 @@ export function parseFilters(params: { get(k: string): string | null }): Filters
     assignee: list(get("assignee")),
     due: DUE_FILTERS[get("due")] ? get("due") : "",
     release: RELEASE_FILTERS[get("release")] ? get("release") : "",
+    attention: get("attention") === "1",
   };
 }
 
 export const hasFilters = (f: Filters) =>
-  Boolean(f.q || f.priority.length || f.tag.length || f.assignee.length || f.due || f.release);
+  Boolean(f.q || f.priority.length || f.tag.length || f.assignee.length || f.due || f.release || f.attention);
+
+// Columns with a flagged task that isn't loaded yet: what "Needs attention"
+// must page in, or it would hide the very tasks it is for.
+export function unloadedFlagColumns(flags: Record<string, TaskFlag[]> | null | undefined, tasks: Pick<Task, "id">[]): string[] {
+  const have = new Set(tasks.map((t) => t.id));
+  const sids = Object.entries(flags ?? {}).flatMap(([id, fs]) => (have.has(id) || !fs[0]?.status_id ? [] : [fs[0].status_id]));
+  return [...new Set(sids)];
+}
 
 // ---- release lifecycle (board.md ADR-B09/B10)
 
@@ -500,12 +512,15 @@ export function releaseChips(
 }
 
 // today: YYYY-MM-DD (UTC, like due_at dates). unreleased: unreleasedStatusIds
-// of the board, needed by the release filter (without it nothing matches it).
+// of the board, needed by the release filter; flags: board.flags, needed by the
+// attention filter (without them nothing matches those filters).
 export function matches(
-  task: Pick<Task, "title" | "number" | "priority" | "tag_ids" | "due_at"> & Partial<Pick<Task, "completed_at" | "assignee_ids" | "status_id">>,
+  task: Pick<Task, "title" | "number" | "priority" | "tag_ids" | "due_at"> & Partial<Pick<Task, "id" | "completed_at" | "assignee_ids" | "status_id">>,
   f: Filters,
   today = new Date().toISOString().slice(0, 10),
-  unreleased?: Set<string>) {
+  unreleased?: Set<string>,
+  flags?: Record<string, TaskFlag[]>) {
+  if (f.attention && !(task.id && flags?.[task.id]?.length)) return false;
   if (f.release === "unreleased" && !(task.status_id && unreleased?.has(task.status_id))) return false;
   if (f.q && !task.title.toLowerCase().includes(f.q) && !String(task.number ?? "").startsWith(f.q.replace(/^.*-/, "")))
     return false;
@@ -536,11 +551,12 @@ export function groupByStatus(
   f: Filters,
   today?: string,
   totals?: Record<string, number>,
+  flags?: Record<string, TaskFlag[]>,
 ): StatusGroup[] {
   const unreleased = unreleasedStatusIds(view.statuses);
   return view.statuses.map((status) => {
     const all = view.columns[status.id] ?? [];
-    return { status, tasks: all.filter((t) => matches(t, f, today, unreleased)), total: Math.max(all.length, totals?.[status.id] ?? 0) };
+    return { status, tasks: all.filter((t) => matches(t, f, today, unreleased, flags)), total: Math.max(all.length, totals?.[status.id] ?? 0) };
   });
 }
 

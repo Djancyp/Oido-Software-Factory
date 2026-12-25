@@ -101,6 +101,17 @@ test("a branch without an open PR is flagged once no agent holds the ticket", ()
   assert.deepEqual(kinds(item(1, { branch: "osf-1-x", claim: claim("Ana", 20) })), []);
 });
 
+test("the watchdog's flags show on the row, the stale lease only once", () => {
+  const flags: WorkItem["flags"] = [
+    { kind: "lease_stale", since: at(-10) },
+    { kind: "no_pr", since: at(-300) },
+  ];
+  assert.deepEqual(workFlags(item(1, { claim: claim("Ana", -10, true), flags }), none, now), [
+    { kind: "stale" },
+    { kind: "stuck", flag: "no_pr", since: at(-300) },
+  ]);
+});
+
 test("an orphaned worktree flags its ticket, an orphaned branch alone doesn't", () => {
   const orphans = [orphan(1, "worktree"), orphan(2, "branch")];
   assert.deepEqual(workFlags(item(1), { ...none, orphans }, now), [{ kind: "orphan" }]);

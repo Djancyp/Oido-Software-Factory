@@ -1,6 +1,6 @@
 "use client";
 
-import { ArchiveIcon, FilterIcon, SearchIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, FilterIcon, HourglassIcon, SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -22,13 +22,14 @@ import { DUE_FILTERS, PRIORITY_LABELS, RELEASE_FILTERS, hasFilters, type Filters
 
 const toggle = (arr: string[], v: string, on: boolean) => (on ? [...arr, v] : arr.filter((x) => x !== v)).join(",") || null;
 
-// onChange({ q | priority | tag | assignee | due | release: value|null }) writes the URL.
-export type FilterPatch = Partial<Record<"q" | "priority" | "tag" | "assignee" | "due" | "release", string | null>>;
+// onChange({ q | priority | tag | assignee | due | release | attention: value|null }) writes the URL.
+export type FilterPatch = Partial<Record<"q" | "priority" | "tag" | "assignee" | "due" | "release" | "attention", string | null>>;
 
 export function FilterBar({
   filters,
   tags,
   members = [],
+  flagged = 0,
   archived,
   onChange,
   onArchived,
@@ -36,6 +37,7 @@ export function FilterBar({
   filters: Filters;
   tags: Tag[];
   members?: Member[];
+  flagged?: number; // tasks the watchdog flagged
   archived: boolean;
   onChange: (patch: FilterPatch) => void;
   onArchived: (on: boolean) => void;
@@ -146,7 +148,16 @@ export function FilterBar({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <Button variant={archived ? "secondary" : "outline"} aria-pressed={archived} onClick={() => onArchived(!archived)}>
+      <Button
+        variant={filters.attention ? "secondary" : "outline"}
+        aria-pressed={filters.attention}
+        onClick={() => onChange({ attention: filters.attention ? null : "1" })}
+      >
+        <HourglassIcon data-icon="inline-start" />
+        Needs attention{flagged ? ` (${flagged})` : ""}
+      </Button>
+
+      <Button variant={archived ?"secondary" : "outline"} aria-pressed={archived} onClick={() => onArchived(!archived)}>
         <ArchiveIcon data-icon="inline-start" />
         {archived ? "Hide archived" : "Show archived"}
       </Button>
@@ -156,7 +167,7 @@ export function FilterBar({
           variant="ghost"
           onClick={() => {
             setQ("");
-            onChange({ q: null, priority: null, tag: null, assignee: null, due: null, release: null });
+            onChange({ q: null, priority: null, tag: null, assignee: null, due: null, release: null, attention: null });
           }}
         >
           <XIcon data-icon="inline-start" />

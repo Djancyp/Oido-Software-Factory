@@ -1,4 +1,5 @@
 import type { AgentRole, PullRequest } from "@/components/factory/board/model";
+import type { FlagKind, TaskFlag } from "@/components/factory/flags";
 
 // GET /projects/{id}/work (factory api/work.go workJSON), and what the Work
 // page shows of it. The server groups; this names the groups and derives flags.
@@ -27,6 +28,7 @@ export type WorkItem = {
   touches: string[];
   blast_radius: "low" | "medium" | "high" | null;
   worktree: { path: string; branch: string; head_sha: string; ahead: number; behind: number; dirty: boolean; updated_at: string } | null;
+  flags?: TaskFlag[]; // the watchdog's; absent on older servers
 };
 
 export type WorkOrphan = {
@@ -53,7 +55,8 @@ export type WorkFlag =
   | { kind: "stale" }
   | { kind: "overlap"; key: string; paths: string[] } // key: the other ticket
   | { kind: "orphan" }
-  | { kind: "no_pr" };
+  | { kind: "no_pr" }
+  | { kind: "stuck"; flag: FlagKind; since: string }; // set by the watchdog, not derived here
 
 export type WorkRow = { item: WorkItem; pr: PullRequest | null; lease: string | null; flags: WorkFlag[] };
 export type WorkGroup = { key: string; label: string; developers: { key: string; label: string; rows: WorkRow[] }[] };
@@ -82,6 +85,10 @@ export function workFlags(it: WorkItem, work: Pick<Work, "orphans" | "overlaps">
   if (work.orphans.some((o) => o.kind === "worktree" && o.task_id === it.task_id)) flags.push({ kind: "orphan" });
   // while an agent holds the ticket, having no PR yet is normal
   if (!it.claim && it.branch && !it.prs.some((p) => p.state === "open")) flags.push({ kind: "no_pr" });
+  for (const f of it.flags ?? []) {
+    // the lease is read live above; the watchdog's flag can be minutes old
+    if (f.kind !== "lease_stale") flags.push({ kind: "stuck", flag: f.kind, since: f.since });
+  }
   return flags;
 }
 

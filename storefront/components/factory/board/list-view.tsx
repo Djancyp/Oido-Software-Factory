@@ -8,7 +8,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "cn";
 
 import { PRIORITY, isOverdue, type Deploy, type DepInfo, type PullRequest, type StatusGroup, type Tag, type Task } from "./model";
-import { ColumnMarks, ReleaseChips, TaskKey, fmtDate, fmtEstimate } from "./task-card";
+import type { TaskFlag } from "../flags";
+import { ColumnMarks, FlagChips, ReleaseChips, TaskKey, fmtDate, fmtEstimate } from "./task-card";
 
 const COLUMNS = ["Key", "Title", "Release", "Priority", "Tags", "Start", "Due", "Estimate"];
 
@@ -22,9 +23,10 @@ export function ListView({
   deps,
   prs,
   deploys,
+  flags,
   onOpen,
 }: {
-  groups: StatusGroup[];
+  groups:StatusGroup[];
   filtering: boolean;
   label: string;
   projectKey: string;
@@ -32,6 +34,7 @@ export function ListView({
   deps: Record<string, DepInfo>; // task id →
   prs?: Record<string, PullRequest[]>; // task id →
   deploys?: Record<string, Deploy[]>; // task id →
+  flags?: Record<string, TaskFlag[]>; // task id →
   onOpen: (task: Task) => void;
 }) {
   return (
@@ -70,6 +73,7 @@ export function ListView({
                 blocked={deps[t.id]?.open ?? 0}
                 prs={prs?.[t.id]}
                 deploys={deploys?.[t.id]}
+                flags={flags?.[t.id]}
                 onOpen={() => onOpen(t)}
               />
             ))}
@@ -87,14 +91,16 @@ function TaskRow({
   blocked,
   prs,
   deploys,
+  flags,
   onOpen,
 }: {
-  task: Task;
+  task:Task;
   projectKey: string;
   tags: Record<string, Tag>;
   blocked: number;
   prs?: PullRequest[];
   deploys?: Deploy[];
+  flags?: TaskFlag[];
   onOpen: () => void;
 }) {
   const prio = PRIORITY[task.priority];
@@ -124,6 +130,7 @@ function TaskRow({
             </span>
           </span>
         )}
+        <FlagChips flags={flags} className="px-1 pt-1" />
       </TableCell>
       <TableCell className="whitespace-normal">
         <ReleaseChips prs={prs} deploys={deploys} done={Boolean(task.completed_at)} />

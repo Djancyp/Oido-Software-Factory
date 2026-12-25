@@ -2,6 +2,8 @@
 // to generate from; see docs/architecture/storefront-typescript.md). Board
 // payload types live in components/factory/board/model.ts.
 
+import type { Watchdog } from "@/components/factory/flags";
+
 // GET /projects (list) and GET /projects/{id} .project (store.Project).
 export type Project = {
   id: string;
@@ -21,6 +23,7 @@ export type Project = {
   filing_per_token: number;
   filing_per_project: number;
   close_on?: "merge" | "deploy" | "manual"; // what closes a task's GitHub issue (board.md ADR-B09)
+  watchdog?: Watchdog; // when a ticket counts as stuck (agent-queue.md ADR-Q10); absent on older servers
 };
 
 // GET /projects/{id} .repos (store.ListProjectReposRow).

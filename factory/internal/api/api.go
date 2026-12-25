@@ -59,6 +59,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /projects/{id}/auto-merge", requireUser(s.setAutoMerge))
 	mux.Handle("PUT /projects/{id}/auto-approve", requireUser(s.setAutoApprove))
 	mux.Handle("PUT /projects/{id}/filing-caps", requireUser(s.setFilingCaps))
+	mux.Handle("PUT /projects/{id}/watchdog", requireUser(s.setWatchdog)) // watchdog.go
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.allocateRepo)))
 	mux.Handle("PATCH /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.patchRepo)))
 	mux.Handle("DELETE /projects/{id}/repos/{repo_id}", requireUser(s.unallocateRepo))

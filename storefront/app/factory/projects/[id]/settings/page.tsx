@@ -13,7 +13,8 @@ import { CheckCategories } from "@/components/factory/check-categories";
 import { ProtectedPaths } from "@/components/factory/protected-paths";
 import { ReleaseSettings } from "@/components/factory/release-settings";
 import { TriageHints, TriageKey } from "@/components/factory/triage-settings";
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { WatchdogSettings } from "@/components/factory/watchdog-settings";
+import { Accordion,AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import type { Board } from "@/components/factory/board/model";
 import { factory, getInstallations, getMe } from "@/lib/auth";
@@ -168,6 +169,7 @@ export default async function SettingsPage({ params }: PageProps<"/factory/proje
             {isOwner && <CheckCategories projectId={id} categories={project.check_categories ?? {}} />}
             {isOwner && <AutoMerge projectId={id} project={project} />}
             {isOwner && <FilingCaps projectId={id} project={project} />}
+            {isOwner && project.watchdog && <WatchdogSettings projectId={id} watchdog={project.watchdog} />}
           </AccordionContent>
         </AccordionItem>
 

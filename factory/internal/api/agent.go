@@ -1513,13 +1513,23 @@ func gone(w http.ResponseWriter) {
 
 // ---------- reaper ----------
 
-// ReapClaims returns tasks whose lease ran out until ctx ends.
+// ReapClaims returns tasks whose lease ran out until ctx ends, and runs the
+// stuck-ticket watchdog every WatchdogInterval. The watchdog goes second and
+// whether or not the reaper failed: a lease it still finds expired is one the
+// reaper couldn't hand back.
 func (s *Server) ReapClaims(ctx context.Context) {
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
+	var watched time.Time
 	for {
 		if err := s.ReapOnce(ctx); err != nil {
 			slog.Warn("claim reaper failed", "err", err)
+		}
+		if now := time.Now(); now.Sub(watched) >= WatchdogInterval {
+			watched = now
+			if err := s.WatchOnce(ctx, now); err != nil {
+				slog.Warn("stuck-ticket watchdog failed", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():

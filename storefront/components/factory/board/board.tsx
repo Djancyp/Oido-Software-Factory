@@ -96,6 +96,7 @@ import {
   statusTotals,
   toggleSelection,
   toView,
+  unloadedFlagColumns,
   unreleasedStatusIds,
   type Action,
   type Board as BoardData,
@@ -185,12 +186,12 @@ export function Board({
         ? Object.fromEntries(
             Object.entries(allColumns).map(([sid, ts]) => [
               sid,
-              ts.filter((t) => t.id === drag?.activeId || matches(t, filters, undefined, unreleased)),
+              ts.filter((t) => t.id === drag?.activeId || matches(t, filters, undefined, unreleased, board.flags)),
             ]),
           )
         : allColumns,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [allColumns, params, drag?.activeId, unreleased],
+    [allColumns, params, drag?.activeId, unreleased, board.flags],
   );
   // The server's total, adjusted by optimistic moves in or out of the column.
   const counts = (sid: string) => remainingCount(totals[sid] ?? 0, base.columns[sid]?.length ?? 0) + (allColumns[sid]?.length ?? 0);
@@ -344,6 +345,15 @@ export function Board({
       return mergeTaskPages(base.columns[sid] ?? [], rest.tasks);
     });
 
+  // "Needs attention" must list every flagged task, also ones past a column's
+  // loaded pages. A failed column waits for its Retry.
+  useEffect(() => {
+    if (!filters.attention) return;
+    for (const sid of unloadedFlagColumns(board.flags, merged.tasks)) {
+      if (pageOf(sid).has_more && load[sid]?.state !== "error") void loadRest(sid);
+    }
+  }, [filters.attention, board.flags, merged]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // After our own write, re-read the deeper rows of the columns it touched
   // (null = every column), as deep as they were loaded: the refreshed first
   // page can't show a card that landed further down, or drop one that left.
@@ -454,7 +464,7 @@ export function Board({
     const taskId = String(active.id);
     const statusId = findColumn(d.columns, taskId);
     if (!statusId) return;
-    let ids = d.columns[statusId].filter((t) => t.id === active.id || !filtering || matches(t, filters, undefined, unreleased)).map((t) => t.id);
+    let ids = d.columns[statusId].filter((t) => t.id === active.id || !filtering || matches(t, filters, undefined, unreleased, board.flags)).map((t) => t.id);
     const overId = String(over.id);
     if (!isCol(overId) && ids.includes(overId)) ids = arrayMove(ids, ids.indexOf(taskId), ids.indexOf(overId));
     const origin = findColumn(view.columns, taskId);
@@ -494,6 +504,7 @@ export function Board({
     claim: board.claims?.[t.id],
     prs: board.prs?.[t.id],
     deploys: board.deploys?.[t.id],
+    flags: board.flags?.[t.id],
     checklist: board.checklist?.[t.id],
     projectKey: view.project.key,
     tags,
@@ -561,6 +572,7 @@ export function Board({
             filters={filters}
             tags={view.tags}
             members={members}
+            flagged={Object.keys(board.flags ?? {}).length}
             archived={params.get("archived") === "1"}
             onChange={setFilter}
             onArchived={setArchived}
@@ -587,7 +599,7 @@ export function Board({
 
       {listView ? (
         <ListView
-          groups={groupByStatus(view, filters, undefined, Object.fromEntries(view.statuses.map((s) => [s.id, counts(s.id)])))}
+          groups={groupByStatus(view, filters, undefined, Object.fromEntries(view.statuses.map((s) => [s.id, counts(s.id)])), board.flags)}
           filtering={filtering}
           label={`${view.project.name} tasks by status`}
           projectKey={view.project.key}
@@ -595,6 +607,7 @@ export function Board({
           deps={deps}
           prs={board.prs}
           deploys={board.deploys}
+          flags={board.flags}
           onOpen={(t) => cardProps(t).onOpen()}
         />
       ) : groups ? (

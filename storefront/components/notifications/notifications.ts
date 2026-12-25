@@ -16,6 +16,7 @@ const LABELS: Record<string, string> = {
   "task.approve": "Task approved",
   "agent.release": "Agent released a task",
   "pr.feedback": "Pull request feedback",
+  "task.flag": "Ticket needs attention",
 };
 
 export function kindLabel(kind: string): string {

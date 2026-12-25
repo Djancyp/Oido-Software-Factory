@@ -4,6 +4,7 @@ import { refresh } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
 
 import type { TaskPage } from "@/components/factory/board/model";
+import type { Watchdog } from "@/components/factory/flags";
 import { factory } from "@/lib/auth";
 
 // Board mutations, called from the client inside transitions (useOptimistic).
@@ -385,6 +386,17 @@ export async function setFilingCaps(projectId: Id, b: { per_token: number; per_p
   return call(`${p(projectId)}/filing-caps`, "PUT", {
     per_token: Number(b.per_token),
     per_project: Number(b.per_project),
+  });
+}
+
+// When a ticket counts as stuck (agent-queue.md ADR-Q10); owner only, the factory validates.
+export async function setWatchdog(projectId: Id, b: Watchdog) {
+  return call(`${p(projectId)}/watchdog`, "PUT", {
+    no_pr_hours: Number(b.no_pr_hours),
+    feedback_rounds: Number(b.feedback_rounds),
+    waiting_review_days: Number(b.waiting_review_days),
+    waiting_qa_days: Number(b.waiting_qa_days),
+    disabled: (b.disabled ?? []).map(String),
   });
 }
 
