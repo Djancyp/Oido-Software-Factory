@@ -78,6 +78,7 @@ exit 1
 	done := map[string]map[string]any{}
 	released := map[string]string{}
 	releasedUsage := map[string][]any{}
+	releasedRun := map[string]map[string]any{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -116,6 +117,7 @@ exit 1
 			json.NewDecoder(r.Body).Decode(&b)
 			released[parts[3]] = fmt.Sprint(b["reason"], ": ", b["note"])
 			releasedUsage[parts[3]], _ = b["usage"].([]any)
+			releasedRun[parts[3]], _ = b["run"].(map[string]any)
 			w.WriteHeader(204)
 		default:
 			http.NotFound(w, r)
@@ -149,6 +151,17 @@ exit 1
 	}
 	if u := releasedUsage["OSF-4"]; len(u) != 2 || u[1].(map[string]any)["kind"] != "not_metered" {
 		t.Fatalf("release usage: %v", u)
+	}
+	// the whole run: attempts, outcome, and $ only when a price is known
+	if r, _ := code["run"].(map[string]any); r["attempts"] != 2.0 || r["outcome"] != "done" || r["cost_usd"] != 0.42 ||
+		r["model"] != "claude-sonnet-5-5" || r["started_at"] == nil || r["duration_ms"] == nil {
+		t.Fatalf("code run report: %v", r)
+	}
+	if r, _ := done["OSF-2"]["run"].(map[string]any); r["attempts"] != 1.0 || r["cost_usd"] != nil {
+		t.Fatalf("refine run report: %v", r)
+	}
+	if releasedRun["OSF-3"]["outcome"] != "needs_info" || releasedRun["OSF-4"]["outcome"] != "failed" || releasedRun["OSF-4"]["attempts"] != 2.0 {
+		t.Fatalf("release run reports: %v", releasedRun)
 	}
 	if _, err := git(ctx, "-C", origin, "rev-parse", "--verify", "refs/heads/osf-1-x"); err != nil {
 		t.Fatal("branch not pushed")

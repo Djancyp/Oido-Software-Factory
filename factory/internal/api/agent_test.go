@@ -265,7 +265,14 @@ func TestAgentFlow(t *testing.T) {
 	// --- release → back to Ready, marked not actionable, held
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"meh"}`), 400, "bad reason")
 	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"failed","usage":[{"kind":"tokens","cost_usd":1}]}`), 400, "release: bad usage")
-	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"needs_info","note":"Which page?","usage":[{"attempt":1,"agent":"opencode","kind":"tokens","input_tokens":7}]}`), 204, "release")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"failed","run":{"started_at":"2026-12-25T10:00:00Z","outcome":"meh"}}`), 400, "release: bad run")
+	must(ag(tok.Token, "POST", "/agent/claims/"+ids[1]+"/release", `{"reason":"needs_info","note":"Which page?","usage":[{"attempt":1,"agent":"opencode","kind":"tokens","input_tokens":7}],
+		"run":{"started_at":"2026-12-25T10:00:00Z","duration_ms":60000,"attempts":1,"outcome":"needs_info"}}`), 204, "release")
+	var relRun string
+	pool.QueryRow(ctx, "SELECT detail->'run'->>'duration_ms' FROM audit_events WHERE task_id = $1 AND action = 'agent.release'", ids[1]).Scan(&relRun)
+	if relRun != "60000" {
+		t.Fatalf("release run stored: %q", relRun)
+	}
 	var relUsage string
 	pool.QueryRow(ctx, "SELECT detail->'usage'->0->>'input_tokens' FROM audit_events WHERE task_id = $1 AND action = 'agent.release'", ids[1]).Scan(&relUsage)
 	if relUsage != "7" {

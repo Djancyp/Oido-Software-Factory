@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // osf run's release: blockers reach the factory; a blocked release the
@@ -28,20 +29,20 @@ func TestReleaseBlockers(t *testing.T) {
 	cl.Task.ID, cl.Task.Key = "t", "OSF-5"
 	o := runOpts{noNotify: true}
 
-	release(c, o, cl, "blocked", "needs the API", strs([]any{"OSF-1", 2, "OSF-2"}), nil)
+	release(c, o, cl, "blocked", "needs the API", strs([]any{"OSF-1", 2, "OSF-2"}), nil, time.Now())
 	if len(got) != 1 || got[0]["reason"] != "blocked" || strings.Join(strs(got[0]["blockers"]), ",") != "OSF-1,OSF-2" {
 		t.Fatalf("blocked with blockers: %+v", got)
 	}
 
 	got = nil
-	release(c, o, cl, "blocked", "needs the API", nil, nil)
-	if len(got) != 2 || got[1]["reason"] != "needs_info" || got[1]["blockers"] != nil ||
+	release(c, o, cl, "blocked", "needs the API", nil, nil, time.Now())
+	if len(got) != 2 || got[1]["reason"] != "needs_info" || got[1]["run"].(map[string]any)["outcome"] != "needs_info" || got[1]["blockers"] != nil ||
 		!strings.Contains(got[1]["note"].(string), "needs the API") || !strings.Contains(got[1]["note"].(string), "name the blocking tickets") {
 		t.Fatalf("refused blocked → needs_info retry: %+v", got)
 	}
 
 	got = nil
-	release(c, o, cl, "failed", "x", nil, nil)
+	release(c, o, cl, "failed", "x", nil, nil, time.Now())
 	if len(got) != 1 || got[0]["blockers"] != nil {
 		t.Fatalf("no blockers → field omitted: %+v", got)
 	}

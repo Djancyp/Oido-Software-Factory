@@ -291,7 +291,7 @@ func (s *mcpServer) releaseFailed(ctx context.Context, cl claim, cause error) st
 	if r := []rune(note); len(r) > 4000 {
 		note = string(r[:4000])
 	}
-	if err := s.c.release(ctx, cl, "failed", note, nil, nil); err != nil && !isStatus(err, 410) {
+	if err := s.c.release(ctx, cl, "failed", note, nil, nil, nil); err != nil && !isStatus(err, 410) {
 		return msg + "; releasing it failed too (" + apiMsg(err) + "): its lease runs out on its own"
 	}
 	return msg + "; released as failed"

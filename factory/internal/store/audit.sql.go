@@ -454,6 +454,103 @@ func (q *Queries) ListActivityAsc(ctx context.Context, arg ListActivityAscParams
 	return items, nil
 }
 
+const metricsEvents = `-- name: MetricsEvents :many
+SELECT e.task_id, e.actor_id, e.action,
+       COALESCE(e.detail->>'role', 'code')::text AS role,
+       COALESCE(e.detail->>'reason', '')::text AS reason,
+       COALESCE((e.action = 'deploy.shipped' AND lower(e.detail->>'environment') IN ('production', 'prod'))
+         OR (e.action IN ('deploy.shipped', 'task.move') AND EXISTS (SELECT 1 FROM board_statuses s
+           WHERE s.project_id = e.project_id AND s.category = 'done' AND s.name = e.detail->>'to')), false)::bool AS released,
+       COALESCE(e.detail->'run', 'null')::jsonb AS run,
+       e.created_at
+FROM audit_events e
+WHERE e.project_id = $1
+  AND e.action IN ('agent.claim', 'agent.complete', 'agent.release', 'agent.expire', 'pr.feedback', 'pr.merged', 'deploy.shipped', 'task.move')
+  AND e.task_id IN (SELECT w.task_id FROM audit_events w
+    WHERE w.project_id = $1 AND w.created_at >= $2::timestamptz
+      AND w.action IN ('agent.claim', 'agent.complete', 'agent.release', 'agent.expire', 'pr.feedback', 'pr.merged', 'deploy.shipped', 'task.move'))
+ORDER BY e.task_id, e.id
+`
+
+type MetricsEventsParams struct {
+	ProjectID pgtype.UUID        `json:"project_id"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
+type MetricsEventsRow struct {
+	TaskID    pgtype.UUID        `json:"task_id"`
+	ActorID   pgtype.UUID        `json:"actor_id"`
+	Action    string             `json:"action"`
+	Role      string             `json:"role"`
+	Reason    string             `json:"reason"`
+	Released  bool               `json:"released"`
+	Run       json.RawMessage    `json:"run"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// Flow metrics (GET /projects/{id}/metrics): the pipeline events of every task
+// that has one in the window, oldest first per task. Earlier events of those
+// tasks come along: a stage that ended in the window may have started before
+// it. released: a production deployment, or a move into a done column.
+func (q *Queries) MetricsEvents(ctx context.Context, arg MetricsEventsParams) ([]MetricsEventsRow, error) {
+	rows, err := q.db.Query(ctx, metricsEvents, arg.ProjectID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MetricsEventsRow
+	for rows.Next() {
+		var i MetricsEventsRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.ActorID,
+			&i.Action,
+			&i.Role,
+			&i.Reason,
+			&i.Released,
+			&i.Run,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const metricsTokens = `-- name: MetricsTokens :many
+SELECT id, name FROM agent_tokens WHERE project_id = $1 ORDER BY name, id
+`
+
+type MetricsTokensRow struct {
+	ID   pgtype.UUID `json:"id"`
+	Name string      `json:"name"`
+}
+
+// Names for the per-token metrics, revoked tokens included.
+func (q *Queries) MetricsTokens(ctx context.Context, projectID pgtype.UUID) ([]MetricsTokensRow, error) {
+	rows, err := q.db.Query(ctx, metricsTokens, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MetricsTokensRow
+	for rows.Next() {
+		var i MetricsTokensRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordAudit = `-- name: RecordAudit :exec
 INSERT INTO audit_events (project_id, task_id, task_key, actor_kind, actor_id, actor_user, actor_name, action, detail)
 SELECT $1, $2,

@@ -226,7 +226,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 				keys = append(keys, k)
 			}
 		}
-		if err := c.release(ctx, cl, *reason, *note, keys, nil); err != nil {
+		if err := c.release(ctx, cl, *reason, *note, keys, nil, nil); err != nil {
 			return err
 		}
 		clearTask()

@@ -253,6 +253,21 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    no $), tokens and not-metered count over the window's hand-back `detail.usage` (`FlowUsage`), plus
    the total. Test `TestFlow` (known durations), `TestOutside`, `duration()`.
    ponytail: on-request aggregation; a daily rollup table when big projects make it slow.
+   **Metrics** ✅ (OSF-138) — `GET /projects/{id}/metrics?since=` (members; a date or RFC 3339 time in
+   the last 400 days, default 28 days), code `internal/api/metrics.go`, page
+   `/factory/projects/{id}/insights` (plain tables). `osf run` sends an optional `run` on complete and
+   release (agent-runner.md, Run telemetry), stored in the event's `detail.run`; no new table, so
+   retention is this trail's: a pruned month no longer counts. `MetricsEvents` reads the pipeline
+   events of each task with one in the window, and `computeMetrics` walks them per task. Stages count
+   where they end, p50/p90: `refine` (refining claim → hand-back), `ready` (refined → first coding
+   claim, approval included), `code` (coding claim → hand-back, each pass), `review` (last coding
+   hand-back → `pr.merged`), `release` (`pr.merged` → `deploy.shipped` to production, or a
+   `deploy.shipped`/`task.move` into a done column). Per token: runs ended, failure rate (released as
+   `failed` or expired; `needs_info` and `blocked` are not failures), `pr.feedback` rounds charged to
+   the token that last handed the code back, and attempts, run time and cost from `run`. Tokens are
+   sorted by name and shown without their owner: no ranking of people. Not measured: work done
+   without an agent claim, bulk moves (one event for many tasks), and `release` in projects that
+   close on merge (merging is the release). Tests `TestComputeMetrics`, `TestMetrics`.
 6. Retention job (drop old partitions), operator pseudonymise function. ✅
    As built (migration 000022): `audit_drop_partitions(keep_months)` drops monthly partitions that
    ended more than N months ago (never the default one; ≥ 1 month), called by the reaper when
