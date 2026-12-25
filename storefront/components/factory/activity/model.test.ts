@@ -9,6 +9,8 @@ test("describe", () => {
   assert.equal(describe({ action: "task.update", task_key: "OE-3", detail: { fields: ["archived"], archived: true } }), "archived OE-3");
   assert.equal(describe({ action: "task.delete", task_key: null }), "deleted a deleted task");
   assert.equal(describe({ action: "new.thing" }), "new.thing");
+  assert.equal(describe({ action: "deploy.shipped", task_key: "OE-4", detail: { environment: "production", to: "Released" } }), "deployed OE-4 to production; moved it to Released");
+  assert.equal(describe({ action: "deploy.failed", task_key: "OE-5", detail: { environment: "staging", state: "failure" } }), "failed to deploy OE-5 to staging (failure)");
 });
 
 test("quote: agent words only", () => {

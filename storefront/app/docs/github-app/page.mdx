@@ -33,11 +33,14 @@ On GitHub: **Settings → Developer settings → GitHub Apps → New GitHub App*
 | Repository: Issues | Read & write | Issue sync |
 | Repository: Pull requests | Read & write | Linking PRs to tasks |
 | Repository: Checks | Read | Quality stage |
+| Repository: Deployments | Read | Deploy signals: moving merged tasks to staging / released |
 | Account: Email addresses | Read | Your email on your profile |
 
 ### Subscribe to events
 
-Installation target, Issues, Label, Pull request, Check suite, Pull request review. (Installation and Installation repositories events are always sent to Apps.)
+Installation target, Issues, Label, Pull request, Check suite, Pull request review, Deployment, Deployment status. (Installation and Installation repositories events are always sent to Apps.)
+
+Deployment and Deployment status are only needed for deploy signals: give a board column a deploy environment (`staging`, `production`) and a successful GitHub deployment to it moves every merged task the deployed commit contains into that column.
 
 ### Where can it be installed
 

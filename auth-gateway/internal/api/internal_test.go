@@ -173,6 +173,14 @@ func TestWebhookPublishes(t *testing.T) {
 	if code := hook("pull_request", "d-2", body); code != http.StatusNoContent {
 		t.Fatalf("ignored event: %d", code)
 	}
+	// deploy signals (OSF-128) take the same path
+	if err := ch.QueueBind(q.Name, "deployment_status.created", events.Exchange, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	deployBody := fmt.Sprintf(`{"action":"created","installation":{"id":%d},"deployment":{"id":1,"sha":"abc","environment":"production"},"deployment_status":{"state":"success"}}`, installation)
+	if code := hook("deployment_status", "d-4", deployBody); code != http.StatusNoContent {
+		t.Fatalf("deployment_status webhook: %d", code)
+	}
 
 	// exclusive queue: only this test reads it
 	msgs, _ := ch.Consume(q.Name, "", true, true, false, false, nil)
@@ -184,6 +192,14 @@ func TestWebhookPublishes(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("no message published")
+	}
+	select {
+	case m := <-msgs:
+		if m.MessageId != "d-4" || m.RoutingKey != "deployment_status.created" || string(m.Body) != deployBody {
+			t.Fatalf("deployment message: id=%q key=%q body=%s", m.MessageId, m.RoutingKey, m.Body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("deployment_status not published")
 	}
 	select {
 	case m := <-msgs:

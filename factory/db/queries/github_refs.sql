@@ -42,10 +42,11 @@ LIMIT 1;
 SELECT state FROM task_pull_requests WHERE task_id = $1 AND github_repo_id = $2 AND number = $3;
 
 -- name: UpsertTaskPR :execrows
-INSERT INTO task_pull_requests (task_id, project_id, github_repo_id, number, title, url, state, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO task_pull_requests (task_id, project_id, github_repo_id, number, title, url, state, updated_at, merge_sha)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (task_id, github_repo_id, number) DO UPDATE
-SET title = EXCLUDED.title, url = EXCLUDED.url, state = EXCLUDED.state, updated_at = EXCLUDED.updated_at
+SET title = EXCLUDED.title, url = EXCLUDED.url, state = EXCLUDED.state, updated_at = EXCLUDED.updated_at,
+    merge_sha = COALESCE(EXCLUDED.merge_sha, task_pull_requests.merge_sha)
 WHERE task_pull_requests.updated_at <= EXCLUDED.updated_at;
 
 -- One row per open PR not re-read from GitHub for 15 minutes (never-checked

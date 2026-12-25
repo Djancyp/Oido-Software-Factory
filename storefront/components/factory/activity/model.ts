@@ -54,6 +54,8 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "pr.open": (d, t) => `reopened PR${pr(d)} for ${t}`,
   "pr.closed": (d, t) => `closed PR${pr(d)} for ${t}`,
   "pr.merged": (d, t) => `merged PR${pr(d)} for ${t}`,
+  "deploy.shipped": (d, t) => `deployed ${t} to ${d?.environment}${d?.to ? `; moved it to ${d.to}` : ""}`,
+  "deploy.failed": (d, t) => `failed to deploy ${t} to ${d?.environment} (${d?.state})`,
   "issue.imported": (d, t) => `imported issue #${d?.issue} as ${t}`,
   "issue.updated": (d, t) => `updated ${t} from its issue${fields(d)}`,
   "issue.deleted": (_, t) => `deleted the issue of ${t}`,
