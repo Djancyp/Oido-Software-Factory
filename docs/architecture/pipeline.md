@@ -82,9 +82,11 @@ result:
   `agent_events`) and sent with the code claim. The description is never rewritten, so a GitHub-linked
   issue isn't either.
 - `touches` is a list of path prefixes. It drives the overlap check (stage 3) and the blast radius.
-- `split` files child tasks through the existing `POST /agent/tasks`, each blocked-by nothing and
-  blocking the parent.
-- `blockers` become `triage`-source dependency **suggestions**, like Jev's, never applied silently.
+- `split` files child tasks the way `POST /agent/tasks` does: top of the first todo column, no
+  priority, actionability unjudged, so triage or a person must pass them. Each child blocks the parent.
+- `blockers` (task keys) are applied at once as dependency edges with source `agent`. An edge that
+  would close a cycle is skipped and counted in `skipped_blockers`; an unknown key, or the task's
+  own, rejects the whole hand-back.
 - Refinement sets `actionable = true` and `refined_at`. Editing the description afterwards clears
   `refined_at` and sends the task back to Refine.
 
