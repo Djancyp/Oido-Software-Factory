@@ -143,6 +143,22 @@ func (q *Queries) AttachTagToTasks(ctx context.Context, arg AttachTagToTasksPara
 	return err
 }
 
+const clearOnMerge = `-- name: ClearOnMerge :exec
+UPDATE board_statuses SET on_merge = false WHERE project_id = $1 AND id <> $2 AND on_merge
+`
+
+type ClearOnMergeParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	ID        pgtype.UUID `json:"id"`
+}
+
+// At most one on_merge column per project (partial unique index): setting
+// the flag on one column first clears it on the others.
+func (q *Queries) ClearOnMerge(ctx context.Context, arg ClearOnMergeParams) error {
+	_, err := q.db.Exec(ctx, clearOnMerge, arg.ProjectID, arg.ID)
+	return err
+}
+
 const countBoardTasks = `-- name: CountBoardTasks :many
 SELECT status_id, count(*)::int AS total FROM tasks
 WHERE project_id = $1 AND ($2::bool OR archived_at IS NULL)
@@ -178,22 +194,6 @@ func (q *Queries) CountBoardTasks(ctx context.Context, arg CountBoardTasksParams
 		return nil, err
 	}
 	return items, nil
-}
-
-const clearOnMerge = `-- name: ClearOnMerge :exec
-UPDATE board_statuses SET on_merge = false WHERE project_id = $1 AND id <> $2 AND on_merge
-`
-
-type ClearOnMergeParams struct {
-	ProjectID pgtype.UUID `json:"project_id"`
-	ID        pgtype.UUID `json:"id"`
-}
-
-// At most one on_merge column per project (partial unique index): setting
-// the flag on one column first clears it on the others.
-func (q *Queries) ClearOnMerge(ctx context.Context, arg ClearOnMergeParams) error {
-	_, err := q.db.Exec(ctx, clearOnMerge, arg.ProjectID, arg.ID)
-	return err
 }
 
 const countStatuses = `-- name: CountStatuses :one
