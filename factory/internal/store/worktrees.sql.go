@@ -133,6 +133,7 @@ func (q *Queries) ListTokenWorktrees(ctx context.Context, tokenID pgtype.UUID) (
 }
 
 const upsertAgentWorktree = `-- name: UpsertAgentWorktree :exec
+
 INSERT INTO agent_worktrees (token_id, task_id, project_id, path, branch, ahead, dirty, reason)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (token_id, task_id) DO UPDATE SET path = EXCLUDED.path, branch = EXCLUDED.branch,

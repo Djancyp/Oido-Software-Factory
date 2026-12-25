@@ -943,15 +943,15 @@ func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]Queu
 }
 
 const renewClaim = `-- name: RenewClaim :one
-WITH old AS (SELECT note, note_audited FROM task_claims WHERE task_id = $3 FOR UPDATE)
+WITH old AS (SELECT note, note_audited FROM task_claims WHERE task_id = $4 FOR UPDATE)
 UPDATE task_claims c SET lease_until = now() + make_interval(secs => $1::float8),
   note = COALESCE($2, c.note),
   note_at = CASE WHEN $2 IS NULL THEN c.note_at ELSE now() END,
   note_audited = CASE WHEN $2 IS NOT NULL AND $2 IS DISTINCT FROM old.note
     AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END,
-  worktree = COALESCE($4::jsonb, c.worktree)
+  worktree = COALESCE($3::jsonb, c.worktree)
 FROM old
-WHERE c.task_id = $3 AND c.token_id = $5 AND c.lease_until >= now()
+WHERE c.task_id = $4 AND c.token_id = $5 AND c.lease_until >= now()
   AND ($6::bigint IS NULL OR c.claim_id = $6)
 RETURNING c.lease_until, c.project_id, (c.note_audited IS NOT DISTINCT FROM now())::bool AS audit
 `
@@ -959,8 +959,8 @@ RETURNING c.lease_until, c.project_id, (c.note_audited IS NOT DISTINCT FROM now(
 type RenewClaimParams struct {
 	LeaseSecs float64         `json:"lease_secs"`
 	Note      pgtype.Text     `json:"note"`
-	TaskID    pgtype.UUID     `json:"task_id"`
 	Worktree  json.RawMessage `json:"worktree"`
+	TaskID    pgtype.UUID     `json:"task_id"`
 	TokenID   pgtype.UUID     `json:"token_id"`
 	ClaimID   pgtype.Int8     `json:"claim_id"`
 }
@@ -979,8 +979,8 @@ func (q *Queries) RenewClaim(ctx context.Context, arg RenewClaimParams) (RenewCl
 	row := q.db.QueryRow(ctx, renewClaim,
 		arg.LeaseSecs,
 		arg.Note,
-		arg.TaskID,
 		arg.Worktree,
+		arg.TaskID,
 		arg.TokenID,
 		arg.ClaimID,
 	)
