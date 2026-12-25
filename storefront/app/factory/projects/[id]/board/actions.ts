@@ -347,6 +347,11 @@ export async function setCheckCategories(projectId: Id, text: string) {
   return call(`${p(projectId)}/check-categories`, "PUT", { categories });
 }
 
+// Auto-approve of high-blast refinements (OSF-120); owner only, the factory validates.
+export async function setAutoApprove(projectId: Id, enabled: boolean) {
+  return call(`${p(projectId)}/auto-approve`, "PUT", { enabled: !!enabled });
+}
+
 // Auto-merge criteria (OSF-30); the factory validates.
 export async function setAutoMerge(
   projectId: Id,

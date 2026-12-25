@@ -336,6 +336,34 @@ The original decision (OSF-20) follows.
 - **Open for a person:** is auto-merge wanted at all? If so, what window and threshold count as a
   track record (proposed: 30 PRs, 14 days, zero reverts or hotfixes)?
 
+### ADR-P09: Auto-approve of high-blast refinements, opt-in, with an independent check (OSF-120)
+
+- **Context:** the approval gate is the last mandatory click between Refine and Ready. On the live
+  board 6 of 84 refinements needed it (all `blast_radius = high`), all 6 were approved, none rejected.
+  But `blast_radius` is the refiner's own prediction (ADR-P05), so the refiner can't approve itself.
+- **Decision:** `projects.auto_approve` (owner only, `PUT /projects/{id}/auto-approve`, default off).
+  The shadow check (triage.md) asks one more Noul question, `touches_sensitive`: does the work change
+  authentication, authorization, secrets, billing, data migrations or CI and deploy config? A task is
+  approved by the worker, under the project lock, only when all hold:
+  - the setting is on and the task still awaits approval;
+  - it is held for `blast_radius = high`, and its `touches` overlap no `protected_paths` entry
+    (a protected path always needs a person, whatever the setting);
+  - `touches_sensitive` ≤ 0.2 and `spec_addresses_ticket` ≥ 0.8.
+  Anything else (a sure "sensitive", an unsure answer, TypeSafe down or given up, no key) leaves the
+  Approve button as before. A re-refine while a check is in flight replaces the job, so a stale verdict
+  approves nothing.
+- **Record:** `approved_at` is set, `approved_by` stays NULL, and the audit has `task.approve` by
+  Triage with `via: auto_approve` and the check run id (the request and response are in
+  `refine_check_runs`). No notification fan-out.
+- **Alternatives:**
+  - *Let the refiner's own blast radius clear the gate:* an unverified prediction approving itself.
+  - *Drop the gate:* nothing independent would look at risky work.
+- **Consequences:**
+  - Plus: a high-blast refinement Jev judges harmless needs no click.
+  - Minus: Jev reads text, not code. It can miss a sensitive change the spec doesn't mention, so the
+    protected-path list stays the hard rule and the setting stays off until an owner chooses it. The
+    thresholds are starting points; the stored runs show what to tune.
+
 ## Risks
 
 | Risk                                             | Mitigation                                                                                      |

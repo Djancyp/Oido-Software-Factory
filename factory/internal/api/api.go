@@ -57,6 +57,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /projects/{id}/protected-paths", requireUser(s.setProtectedPaths))
 	mux.Handle("PUT /projects/{id}/check-categories", requireUser(s.setCheckCategories))
 	mux.Handle("PUT /projects/{id}/auto-merge", requireUser(s.setAutoMerge))
+	mux.Handle("PUT /projects/{id}/auto-approve", requireUser(s.setAutoApprove))
 	mux.Handle("PUT /projects/{id}/filing-caps", requireUser(s.setFilingCaps))
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.allocateRepo)))
 	mux.Handle("PATCH /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.patchRepo)))
@@ -264,6 +265,36 @@ func (s *Server) setCheckCategories(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		return record(r, q, id, noTask, "project.check_categories", map[string]any{"categories": cats})
+	})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// setAutoApprove: {"enabled"} (owner). With it on, a high-blast refinement the
+// independent Jev check finds harmless is approved without a click (OSF-120,
+// pipeline.md). Protected paths always need a person.
+func (s *Server) setAutoApprove(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		Enabled *bool `json:"enabled"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&b) != nil || b.Enabled == nil {
+		http.Error(w, "need enabled (true | false)", http.StatusBadRequest)
+		return
+	}
+	var p store.Project
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if p, err = q.SetAutoApprove(r.Context(), store.SetAutoApproveParams{ID: id, OwnerID: userID(r.Context()), AutoApprove: *b.Enabled}); err != nil {
+			return err
+		}
+		return record(r, q, id, noTask, "project.auto_approve", map[string]any{"enabled": p.AutoApprove})
 	})
 	if s.writeErr(w, r, err) {
 		return

@@ -501,6 +501,7 @@ type Project struct {
 	AutoMergeMethod          MergeMethod        `json:"auto_merge_method"`
 	FilingPerToken           int32              `json:"filing_per_token"`
 	FilingPerProject         int32              `json:"filing_per_project"`
+	AutoApprove              bool               `json:"auto_approve"`
 }
 
 type ProjectMember struct {
@@ -534,6 +535,7 @@ type RefineCheckJob struct {
 	Attempts    int32              `json:"attempts"`
 	NextAttempt pgtype.Timestamptz `json:"next_attempt"`
 	LastError   pgtype.Text        `json:"last_error"`
+	Touches     []string           `json:"touches"`
 }
 
 type RefineCheckRun struct {
@@ -547,6 +549,7 @@ type RefineCheckRun struct {
 	AcceptanceObservable float64            `json:"acceptance_observable"`
 	NoScopeCreep         float64            `json:"no_scope_creep"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	TouchesSensitive     pgtype.Float8      `json:"touches_sensitive"`
 }
 
 type Tag struct {

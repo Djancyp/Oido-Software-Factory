@@ -12,10 +12,51 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createRefineCheckRun = `-- name: CreateRefineCheckRun :exec
+const autoApproveFacts = `-- name: AutoApproveFacts :one
+SELECT p.auto_approve, p.protected_paths, t.blast_radius,
+       (t.approval_required AND t.approved_at IS NULL)::bool AS awaiting
+FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = $1
+`
+
+type AutoApproveFactsRow struct {
+	AutoApprove    bool            `json:"auto_approve"`
+	ProtectedPaths []string        `json:"protected_paths"`
+	BlastRadius    NullBlastRadius `json:"blast_radius"`
+	Awaiting       bool            `json:"awaiting"`
+}
+
+// What the auto-approve decision needs, read under the project lock.
+func (q *Queries) AutoApproveFacts(ctx context.Context, id pgtype.UUID) (AutoApproveFactsRow, error) {
+	row := q.db.QueryRow(ctx, autoApproveFacts, id)
+	var i AutoApproveFactsRow
+	err := row.Scan(
+		&i.AutoApprove,
+		&i.ProtectedPaths,
+		&i.BlastRadius,
+		&i.Awaiting,
+	)
+	return i, err
+}
+
+const autoApproveTask = `-- name: AutoApproveTask :execrows
+UPDATE tasks SET approved_at = now(), approved_by = NULL, updated_at = now()
+WHERE id = $1 AND approval_required AND approved_at IS NULL
+`
+
+// approved_by stays NULL: nobody approved, the check did (audit has the run).
+func (q *Queries) AutoApproveTask(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, autoApproveTask, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const createRefineCheckRun = `-- name: CreateRefineCheckRun :one
 INSERT INTO refine_check_runs (project_id, task_id, model, request, response,
-    spec_addresses_ticket, acceptance_observable, no_scope_creep)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    spec_addresses_ticket, acceptance_observable, no_scope_creep, touches_sensitive)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+RETURNING id
 `
 
 type CreateRefineCheckRunParams struct {
@@ -27,10 +68,11 @@ type CreateRefineCheckRunParams struct {
 	SpecAddressesTicket  float64         `json:"spec_addresses_ticket"`
 	AcceptanceObservable float64         `json:"acceptance_observable"`
 	NoScopeCreep         float64         `json:"no_scope_creep"`
+	TouchesSensitive     pgtype.Float8   `json:"touches_sensitive"`
 }
 
-func (q *Queries) CreateRefineCheckRun(ctx context.Context, arg CreateRefineCheckRunParams) error {
-	_, err := q.db.Exec(ctx, createRefineCheckRun,
+func (q *Queries) CreateRefineCheckRun(ctx context.Context, arg CreateRefineCheckRunParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, createRefineCheckRun,
 		arg.ProjectID,
 		arg.TaskID,
 		arg.Model,
@@ -39,8 +81,11 @@ func (q *Queries) CreateRefineCheckRun(ctx context.Context, arg CreateRefineChec
 		arg.SpecAddressesTicket,
 		arg.AcceptanceObservable,
 		arg.NoScopeCreep,
+		arg.TouchesSensitive,
 	)
-	return err
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const deleteRefineCheckJob = `-- name: DeleteRefineCheckJob :exec
@@ -54,10 +99,10 @@ func (q *Queries) DeleteRefineCheckJob(ctx context.Context, taskID pgtype.UUID) 
 
 const enqueueRefineCheck = `-- name: EnqueueRefineCheck :exec
 
-INSERT INTO refine_check_jobs (task_id, spec, acceptance)
-SELECT $1, $2::text, $3::text[]
-FROM project_triage WHERE project_id = $4
-ON CONFLICT (task_id) DO UPDATE SET spec = EXCLUDED.spec, acceptance = EXCLUDED.acceptance,
+INSERT INTO refine_check_jobs (task_id, spec, acceptance, touches)
+SELECT $1, $2::text, $3::text[], $4::text[]
+FROM project_triage WHERE project_id = $5
+ON CONFLICT (task_id) DO UPDATE SET spec = EXCLUDED.spec, acceptance = EXCLUDED.acceptance, touches = EXCLUDED.touches,
     next_attempt = now(), attempts = 0, last_error = NULL
 `
 
@@ -65,6 +110,7 @@ type EnqueueRefineCheckParams struct {
 	TaskID     pgtype.UUID `json:"task_id"`
 	Spec       string      `json:"spec"`
 	Acceptance []string    `json:"acceptance"`
+	Touches    []string    `json:"touches"`
 	ProjectID  pgtype.UUID `json:"project_id"`
 }
 
@@ -75,13 +121,34 @@ func (q *Queries) EnqueueRefineCheck(ctx context.Context, arg EnqueueRefineCheck
 		arg.TaskID,
 		arg.Spec,
 		arg.Acceptance,
+		arg.Touches,
 		arg.ProjectID,
 	)
 	return err
 }
 
+const finishRefineCheckJob = `-- name: FinishRefineCheckJob :execrows
+DELETE FROM refine_check_jobs WHERE task_id = $1 AND spec = $2 AND touches = $3::text[]
+`
+
+type FinishRefineCheckJobParams struct {
+	TaskID  pgtype.UUID `json:"task_id"`
+	Spec    string      `json:"spec"`
+	Column3 []string    `json:"column_3"`
+}
+
+// Done with a job only if it still holds what was judged: a re-refine meanwhile
+// replaced the row, and its own check will judge that refinement. 0 rows = stale.
+func (q *Queries) FinishRefineCheckJob(ctx context.Context, arg FinishRefineCheckJobParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishRefineCheckJob, arg.TaskID, arg.Spec, arg.Column3)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const latestRefineCheckRun = `-- name: LatestRefineCheckRun :one
-SELECT r.id, r.model, r.created_at, r.spec_addresses_ticket, r.acceptance_observable, r.no_scope_creep
+SELECT r.id, r.model, r.created_at, r.spec_addresses_ticket, r.acceptance_observable, r.no_scope_creep, r.touches_sensitive
 FROM refine_check_runs r
 WHERE r.task_id = $1 AND r.project_id = $2
   AND r.project_id IN (SELECT project_id FROM project_members WHERE user_id = $3)
@@ -101,6 +168,7 @@ type LatestRefineCheckRunRow struct {
 	SpecAddressesTicket  float64            `json:"spec_addresses_ticket"`
 	AcceptanceObservable float64            `json:"acceptance_observable"`
 	NoScopeCreep         float64            `json:"no_scope_creep"`
+	TouchesSensitive     pgtype.Float8      `json:"touches_sensitive"`
 }
 
 // Members only, like LatestTriageRun.
@@ -114,6 +182,7 @@ func (q *Queries) LatestRefineCheckRun(ctx context.Context, arg LatestRefineChec
 		&i.SpecAddressesTicket,
 		&i.AcceptanceObservable,
 		&i.NoScopeCreep,
+		&i.TouchesSensitive,
 	)
 	return i, err
 }
@@ -124,13 +193,14 @@ WHERE task_id = (
     SELECT task_id FROM refine_check_jobs WHERE next_attempt <= now()
     ORDER BY next_attempt LIMIT 1 FOR UPDATE SKIP LOCKED
 )
-RETURNING task_id, spec, acceptance, attempts
+RETURNING task_id, spec, acceptance, touches, attempts
 `
 
 type LeaseRefineCheckRow struct {
 	TaskID     pgtype.UUID `json:"task_id"`
 	Spec       string      `json:"spec"`
 	Acceptance []string    `json:"acceptance"`
+	Touches    []string    `json:"touches"`
 	Attempts   int32       `json:"attempts"`
 }
 
@@ -142,6 +212,7 @@ func (q *Queries) LeaseRefineCheck(ctx context.Context) (LeaseRefineCheckRow, er
 		&i.TaskID,
 		&i.Spec,
 		&i.Acceptance,
+		&i.Touches,
 		&i.Attempts,
 	)
 	return i, err
