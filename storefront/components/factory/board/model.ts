@@ -564,6 +564,8 @@ export type TriageAction = { kind: string; target_id?: string; value: string; fr
 export type TaskTriage = {
   run: { id: string; model: string; created_at: string; undone_at: string | null; applied: TriageAction[] | null; suggested: TriageAction[] | null } | null;
   job: { attempts: number; error: string; gave_up: boolean } | null;
+  // Jev's shadow check of the refinement (OSF-119): shown, never acted on.
+  refine_check: { model: string; created_at: string; spec_addresses_ticket: number; acceptance_observable: number; no_scope_creep: number } | null;
 };
 
 // GET /projects/{id}/tasks/{tid} (factory api/board.go taskJSON over store.Task),

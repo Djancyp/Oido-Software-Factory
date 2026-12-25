@@ -527,6 +527,28 @@ type ProjectTriage struct {
 	AutoApply bool               `json:"auto_apply"`
 }
 
+type RefineCheckJob struct {
+	TaskID      pgtype.UUID        `json:"task_id"`
+	Spec        string             `json:"spec"`
+	Acceptance  []string           `json:"acceptance"`
+	Attempts    int32              `json:"attempts"`
+	NextAttempt pgtype.Timestamptz `json:"next_attempt"`
+	LastError   pgtype.Text        `json:"last_error"`
+}
+
+type RefineCheckRun struct {
+	ID                   pgtype.UUID        `json:"id"`
+	ProjectID            pgtype.UUID        `json:"project_id"`
+	TaskID               pgtype.UUID        `json:"task_id"`
+	Model                string             `json:"model"`
+	Request              json.RawMessage    `json:"request"`
+	Response             json.RawMessage    `json:"response"`
+	SpecAddressesTicket  float64            `json:"spec_addresses_ticket"`
+	AcceptanceObservable float64            `json:"acceptance_observable"`
+	NoScopeCreep         float64            `json:"no_scope_creep"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+}
+
 type Tag struct {
 	ID         pgtype.UUID `json:"id"`
 	ProjectID  pgtype.UUID `json:"project_id"`

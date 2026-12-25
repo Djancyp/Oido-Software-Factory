@@ -1189,6 +1189,12 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 	}); err != nil {
 		return err
 	}
+	// Shadow check (OSF-119): queued, never awaited, never acted on.
+	if err := q.EnqueueRefineCheck(ctx, store.EnqueueRefineCheckParams{
+		ProjectID: c.ProjectID, TaskID: c.TaskID, Spec: summary, Acceptance: orEmpty(b.Acceptance),
+	}); err != nil {
+		return err
+	}
 	if b.Priority != "" {
 		if err := q.FillTaskPriority(ctx, store.FillTaskPriorityParams{ID: c.TaskID, Priority: b.Priority}); err != nil {
 			return err

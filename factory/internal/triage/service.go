@@ -37,6 +37,9 @@ var (
 // maxAttempts before a job gives up and shows its error in the task panel.
 const maxAttempts = 8
 
+// triageTimeout bounds one TypeSafe request.
+const triageTimeout = 60 * time.Second
+
 // Run triages due jobs until ctx ends.
 func (s *Service) Run(ctx context.Context) {
 	tick := time.NewTicker(2 * time.Second)
@@ -59,11 +62,12 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// RunOne triages one due job. ok=false when none is due.
+// RunOne triages one due job, else checks one due refinement. ok=false when
+// none is due.
 func (s *Service) RunOne(ctx context.Context) (ok bool, err error) {
 	lease, err := s.Q.LeaseTriage(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return s.runRefineCheck(ctx)
 	} else if err != nil {
 		return false, err
 	}
@@ -102,7 +106,7 @@ func (s *Service) triage(ctx context.Context, taskID pgtype.UUID) error {
 		return err
 	}
 	req := BuildRequest(in)
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, triageTimeout)
 	defer cancel()
 	res, raw, err := s.TS.Ask(ctx, key, req)
 	if err != nil {
