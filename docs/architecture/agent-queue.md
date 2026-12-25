@@ -28,7 +28,7 @@ Functional
   2. every blocker is in a `done` column;
   3. priority is not `none`;
   4. no open **blocking** triage suggestion on the task: a duplicate, a not-a-ticket, or `actionable = false`.
-     Tag, priority, column and dependency suggestions are advisory: the card shows them, nothing waits on them;
+     Tag, priority, column and dependency suggestions are advisory: the card shows them, nothing waits on them (a refine hand-back also marks open actionable, priority and dependency ones `superseded`);
   5. Jev says the ticket is *actionable* (new triage question, below), or a person overrode it;
   6. not archived, not claimed.
 - **Rank** of ready tasks, first wins: priority → overdue/due soon → number of tasks it unblocks

@@ -397,7 +397,7 @@ The original decision (OSF-20) follows.
      flagged columns became `code`. `task_claims.role` records what a claim was for.
    - `POST /agent/claim?role=refine|code` (default `code`). Ranks count per role (`queue.Rank`).
    - Refine gate: only open *blocking* triage suggestions (duplicate, not a ticket, `actionable = false`; OSF-117) hold a task back; no priority or actionable needed,
-     because producing them is the refiner's job. The code gate counts the same blocking set.
+     because producing them is the refiner's job. The code gate counts the same blocking set. A refine hand-back marks the task's open actionable, priority and dependency suggestions `superseded` (OSF-118; triage.md).
    - A refine claim doesn't move the task (reading isn't work in progress). Complete sets
      `actionable = true` and moves it to the first `code` column; the summary is the spec, kept in
      `agent_events` and sent as `refinement` with the later code claim. Release parks it in the first
