@@ -101,6 +101,7 @@ Internal port only (not routed by Traefik): `POST /internal/installations/{id}/t
 | GET | `/projects/{id}/activity` | `{events, has_more}`, newest first, 100 a page. `?before=N`, `?after=N`, `task`, `actor`, `user`, `area` |
 | GET | `/projects/{id}/releases` | `{releases}`, the newest 100 production deployments: tickets, PRs, who merged, `previous_sha`, `compare_url` |
 | GET | `/projects/{id}/flow` | `?days=7\|30`: throughput, stage times, feedback, prediction misses |
+| GET | `/projects/{id}/metrics` | `?since=` a date or RFC 3339 time in the last 400 days (default 28 days ago): `{since, stages: [{stage, count, p50_secs, p90_secs}], throughput: {total, per_week}, tokens: [{token_id, name, runs, completed, failed, expired, failure_rate, feedback_rounds, reported_runs, avg_attempts, run_p50_secs, cost_usd}], release_reasons: [{reason, count}]}` |
 
 ## Factory: agent tokens (session)
 
@@ -180,6 +181,8 @@ Refine: `{summary, blast_radius, acceptance?, touches?, blockers?, priority?, sp
 ### `POST /agent/claims/{tid}/release`
 
 `{"reason": "needs_info" | "blocked" | "failed", "note": "…"}` (note ≤ 4 000).
+
+Complete and release both take an optional `run`, the report `osf run` sends about the whole run: `{started_at, duration_ms, attempts, outcome: "done" | "needs_info" | "blocked" | "failed", model?, cost_usd?}`. It feeds the project's Insights page.
 
 ### `POST /agent/claims/{tid}/comments`
 

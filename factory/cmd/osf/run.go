@@ -325,11 +325,11 @@ func (k checkouts) rootFor(cl claim) string {
 // A worktree is removed once the ticket is handed back done, and kept for
 // inspection otherwise.
 func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
-	key := cl.Task.Key
+	key, started := cl.Task.Key, time.Now()
 	logf, err := os.OpenFile(filepath.Join(".osf/logs", key+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		log.Printf("%s %s: %v", key, cl.Role, err)
-		release(c, o, cl, "failed", "osf run: "+err.Error(), nil, nil)
+		release(c, o, cl, "failed", "osf run: "+err.Error(), nil, nil, started)
 		return
 	}
 	defer logf.Close()
@@ -367,7 +367,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 	wt, base, target, err := worktree(ctx, root, cl)
 	if err != nil {
 		say("worktree: %v", err)
-		release(c, o, cl, "failed", "osf run couldn't make a worktree: "+err.Error(), nil, nil)
+		release(c, o, cl, "failed", "osf run couldn't make a worktree: "+err.Error(), nil, nil, started)
 		return
 	}
 	where.Store(&[2]string{wt, target})
@@ -393,11 +393,11 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 			return
 		case ctx.Err() != nil:
 			say("stopped; worktree kept: %s", wt)
-			release(c, o, cl, "failed", "osf run was stopped", nil, used)
+			release(c, o, cl, "failed", "osf run was stopped", nil, used, started)
 			return
 		case errors.Is(agentCtx.Err(), context.DeadlineExceeded): // no retry: it would spend another timeout
 			say("timed out after %s; worktree kept: %s", o.timeout, wt)
-			release(c, o, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout), nil, used)
+			release(c, o, cl, "failed", fmt.Sprintf("agent timed out after %s", o.timeout), nil, used, started)
 			return
 		}
 		stage := "agent: "
@@ -405,10 +405,10 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 			if reason, _ := res["release"].(string); reason != "" {
 				note, _ := res["note"].(string)
 				say("agent gives it back (%s): %s; worktree kept: %s", reason, note, wt)
-				release(c, o, cl, reason, note, strs(res["blockers"]), used)
+				release(c, o, cl, reason, note, strs(res["blockers"]), used, started)
 				return
 			}
-			res, stage, err = handBack(ctx, c, wt, base, cl, res, used)
+			res, stage, err = handBack(ctx, c, wt, base, cl, res, used, started)
 		}
 		if err == nil {
 			if url, _ := res["pr_url"].(string); url != "" {
@@ -433,7 +433,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 		}
 		if attempt > o.retries || ctx.Err() != nil {
 			say("%s%v; worktree kept: %s", stage, err, wt)
-			release(c, o, cl, "failed", stage+oneLine(err.Error()), nil, used)
+			release(c, o, cl, "failed", stage+oneLine(err.Error()), nil, used, started)
 			return
 		}
 		say("retrying, attempt %d of %d; previous error: %s%v", attempt+1, o.retries+1, stage, err)
@@ -444,7 +444,7 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 // handBack completes the claim with the agent's answer, for code after
 // pushing it as a PR. It runs on its own clock, and Ctrl-C doesn't cut it
 // short. On an error, stage prefixes it in the release note.
-func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map[string]any, used []runUsage) (body map[string]any, stage string, err error) {
+func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map[string]any, used []runUsage, started time.Time) (body map[string]any, stage string, err error) {
 	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 	if cl.Role == "code" {
@@ -467,6 +467,7 @@ func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map
 		res["checks"] = out
 	}
 	res["usage"] = used
+	res["run"] = newRunReport(started, used, "done")
 	return res, "hand-back rejected: ", c.complete(hctx, cl, res)
 }
 
@@ -570,14 +571,14 @@ func rebaseOnDefault(ctx context.Context, wt, branch, target string) (base, leas
 // A blocked release the factory refuses (no or bad blockers) is retried once
 // as needs_info with its answer in the note: else the claim stays held until
 // the lease runs out.
-func release(c *client, o runOpts, cl claim, reason, note string, blockers []string, used []runUsage) {
+func release(c *client, o runOpts, cl claim, reason, note string, blockers []string, used []runUsage, started time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	err := c.release(ctx, cl, reason, note, blockers, used)
+	err := c.release(ctx, cl, reason, note, blockers, used, newRunReport(started, used, reason))
 	var refused *apiError
 	if reason == "blocked" && errors.As(err, &refused) && refused.Status == 400 {
 		reason, note = "needs_info", strings.TrimSpace(note+"\n\nosf run: released as needs_info, the factory refused blocked: "+refused.Msg)
-		err = c.release(ctx, cl, reason, note, nil, used)
+		err = c.release(ctx, cl, reason, note, nil, used, newRunReport(started, used, reason))
 	}
 	if err != nil && !isStatus(err, 410) {
 		log.Printf("%s: release: %v", cl.Task.Key, err)
@@ -770,6 +771,35 @@ type runUsage struct {
 	CacheWriteTokens int64    `json:"cache_write_tokens"`
 	DurationMS       int64    `json:"duration_ms"`
 	NumTurns         int      `json:"num_turns"`
+}
+
+// runReport: the whole run of a ticket, from the claim to this hand-back
+// (agent-runner.md, Run telemetry).
+type runReport struct {
+	StartedAt  time.Time `json:"started_at"`
+	DurationMS int64     `json:"duration_ms"`
+	Attempts   int       `json:"attempts"`
+	Outcome    string    `json:"outcome"` // done, or the release reason
+	Model      string    `json:"model,omitempty"`
+	CostUSD    *float64  `json:"cost_usd,omitempty"`
+}
+
+// newRunReport sums up used: the last model named, and the known cost (left
+// out when no attempt had a price, never $0).
+func newRunReport(started time.Time, used []runUsage, outcome string) *runReport {
+	r := &runReport{StartedAt: started.UTC(), DurationMS: time.Since(started).Milliseconds(), Attempts: len(used), Outcome: outcome}
+	for _, u := range used {
+		if u.Model != "" {
+			r.Model = u.Model
+		}
+		if u.CostUSD != nil {
+			if r.CostUSD == nil {
+				r.CostUSD = new(float64)
+			}
+			*r.CostUSD += *u.CostUSD
+		}
+	}
+	return r
 }
 
 // String: the log line, e.g. "$0.42, 120k in / 8k out (95k cached), 14 turns, 6m0s".

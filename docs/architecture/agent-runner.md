@@ -115,6 +115,12 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
   as `usage`, and osf logs `usage: $0.42, 120k in / 8k out (95k cached), 14 turns, 6m0s` per run. A
   lost lease (410) sends nothing: that usage is only in the log. Metering only: no caps or budgets.
   Shown in the task panel (one line per run, a task total) and as a per-day project total in Flow.
+- **Run telemetry.** Every hand-back (complete and each release path) also sends one `run`:
+  `{started_at, duration_ms, attempts, outcome, model?, cost_usd?}`, from the claim to the hand-back.
+  `attempts` counts agent runs (0: no worktree could be made), `outcome` is `done` or the release
+  reason, `cost_usd` sums the attempts with a known price and is left out when there are none. The
+  factory treats it as optional (older daemons, MCP and `osf done` send none), but a factory older
+  than OSF-138 rejects the unknown field: deploy the factory before updating `osf`.
 - **Logs.** `.osf/logs/{KEY}.log`: the agent's stream-json transcript plus osf's own lines; one
   status line per event on stderr.
 

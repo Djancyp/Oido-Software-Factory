@@ -9,6 +9,7 @@ package api
 // (ADR-Q04), so N agents get N distinct tasks in rank order.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -920,13 +921,14 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Summary string   `json:"summary"`
-		Branch  string   `json:"branch"`
-		PRURL   string   `json:"pr_url"`
-		Touched []string `json:"touched"` // code claims: files actually changed, shown against the refiner's touches
-		Commits []string `json:"commits"` // code claims: SHAs pushed, oldest first
-		Checks  []string `json:"checks"`  // code claims: checks the agent ran, e.g. "npm test: pass" (agent-reported)
-		Usage   []usage  `json:"usage"`   // osf run: one per agent run (agent-reported)
+		Summary string     `json:"summary"`
+		Branch  string     `json:"branch"`
+		PRURL   string     `json:"pr_url"`
+		Touched []string   `json:"touched"` // code claims: files actually changed, shown against the refiner's touches
+		Commits []string   `json:"commits"` // code claims: SHAs pushed, oldest first
+		Checks  []string   `json:"checks"`  // code claims: checks the agent ran, e.g. "npm test: pass" (agent-reported)
+		Usage   []usage    `json:"usage"`   // osf run: one per agent run (agent-reported)
+		Run     *runReport `json:"run"`     // osf run: the whole run (metrics.go); old daemons send none
 		refineBody
 	}
 	if !decode(w, r, &b) {
@@ -946,10 +948,13 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 	case validUsage(b.Usage) != "":
 		badRequest(w, validUsage(b.Usage))
 		return
+	case b.Run.validate() != "":
+		badRequest(w, b.Run.validate())
+		return
 	}
 	s.withClaim(w, r, tid, func(ctx context.Context, q *store.Queries, c store.TaskClaim) error {
 		if c.Role == store.AgentRoleRefine {
-			return refine(ctx, q, c, b.Summary, b.refineBody, b.Usage)
+			return refine(ctx, q, c, b.Summary, b.refineBody, b.Usage, b.Run)
 		}
 		if !b.refineBody.empty() {
 			return invalidErr("blast_radius, touches, blockers, priority, acceptance and split are for refining claims")
@@ -975,8 +980,8 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return event(ctx, q, c.ProjectID, tid, c.TokenID, "complete", map[string]any{"role": c.Role, "summary": b.Summary, "branch": b.Branch, "pr_url": b.PRURL, "touched": orEmpty(b.Touched),
-			"commits": orEmpty(b.Commits), "checks": orEmpty(b.Checks), "usage": orEmpty(b.Usage)})
+		return event(ctx, q, c.ProjectID, tid, c.TokenID, "complete", withRun(map[string]any{"role": c.Role, "summary": b.Summary, "branch": b.Branch, "pr_url": b.PRURL, "touched": orEmpty(b.Touched),
+			"commits": orEmpty(b.Commits), "checks": orEmpty(b.Checks), "usage": orEmpty(b.Usage)}, b.Run))
 	})
 }
 
@@ -1148,7 +1153,7 @@ func addBlockers(ctx context.Context, q *store.Queries, c store.TaskClaim, ids [
 	return skipped, nil
 }
 
-func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary string, b refineBody, u []usage) error {
+func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary string, b refineBody, u []usage, run *runReport) error {
 	if msg := b.validate(); msg != "" {
 		return invalidErr(msg)
 	}
@@ -1227,14 +1232,14 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 	if len(b.Acceptance) > 0 {
 		spec += "\n\nDone when:\n- " + strings.Join(b.Acceptance, "\n- ")
 	}
-	return event(ctx, q, c.ProjectID, c.TaskID, c.TokenID, "complete", map[string]any{
+	return event(ctx, q, c.ProjectID, c.TaskID, c.TokenID, "complete", withRun(map[string]any{
 		"role": c.Role, "summary": spec, "blast_radius": b.BlastRadius, "touches": orEmpty(b.Touches),
 		"approval_required": approval, "split": orEmpty(split), "skipped_blockers": skipped, "usage": orEmpty(u),
 		"superseded_suggestions": superseded,
-	})
+	}, run))
 }
 
-// release: {reason, note, blockers?, usage?}. The task goes back where it
+// release: {reason, note, blockers?, usage?, run?}. The task goes back where it
 // was. blocked names the tasks it waits on (blockers, task keys): they become
 // dependency edges and the queue gate holds it until every one is done, then
 // hands it out again by itself. Any other reason, or a blocked release that
@@ -1247,10 +1252,11 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Reason   string   `json:"reason"`
-		Note     string   `json:"note"`
-		Blockers []string `json:"blockers"`
-		Usage    []usage  `json:"usage"`
+		Reason   string     `json:"reason"`
+		Note     string     `json:"note"`
+		Blockers []string   `json:"blockers"`
+		Usage    []usage    `json:"usage"`
+		Run      *runReport `json:"run"`
 	}
 	if !decode(w, r, &b) {
 		return
@@ -1271,7 +1277,7 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "note must be at most 4000 characters")
 		return
 	}
-	if msg := validUsage(b.Usage); msg != "" {
+	if msg := cmp.Or(validUsage(b.Usage), b.Run.validate()); msg != "" {
 		badRequest(w, msg)
 		return
 	}
@@ -1314,10 +1320,10 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		return event(ctx, q, c.ProjectID, tid, c.TokenID, "release", map[string]any{
+		return event(ctx, q, c.ProjectID, tid, c.TokenID, "release", withRun(map[string]any{
 			"role": c.Role, "reason": b.Reason, "note": b.Note, "blockers": orEmpty(b.Blockers),
 			"skipped_blockers": skipped, "usage": orEmpty(b.Usage),
-		})
+		}, b.Run))
 	})
 }
 

@@ -115,5 +115,30 @@ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.detail->'usage'
 WHERE e.project_id = $1 AND e.action IN ('agent.complete', 'agent.release') AND e.created_at >= sqlc.arg(since)::timestamptz
 GROUP BY 1 ORDER BY 1;
 
+-- Flow metrics (GET /projects/{id}/metrics): the pipeline events of every task
+-- that has one in the window, oldest first per task. Earlier events of those
+-- tasks come along: a stage that ended in the window may have started before
+-- it. released: a production deployment, or a move into a done column.
+-- name: MetricsEvents :many
+SELECT e.task_id, e.actor_id, e.action,
+       COALESCE(e.detail->>'role', 'code')::text AS role,
+       COALESCE(e.detail->>'reason', '')::text AS reason,
+       COALESCE((e.action = 'deploy.shipped' AND lower(e.detail->>'environment') IN ('production', 'prod'))
+         OR (e.action IN ('deploy.shipped', 'task.move') AND EXISTS (SELECT 1 FROM board_statuses s
+           WHERE s.project_id = e.project_id AND s.category = 'done' AND s.name = e.detail->>'to')), false)::bool AS released,
+       COALESCE(e.detail->'run', 'null')::jsonb AS run,
+       e.created_at
+FROM audit_events e
+WHERE e.project_id = $1
+  AND e.action IN ('agent.claim', 'agent.complete', 'agent.release', 'agent.expire', 'pr.feedback', 'pr.merged', 'deploy.shipped', 'task.move')
+  AND e.task_id IN (SELECT w.task_id FROM audit_events w
+    WHERE w.project_id = $1 AND w.created_at >= sqlc.arg(since)::timestamptz
+      AND w.action IN ('agent.claim', 'agent.complete', 'agent.release', 'agent.expire', 'pr.feedback', 'pr.merged', 'deploy.shipped', 'task.move'))
+ORDER BY e.task_id, e.id;
+
+-- Names for the per-token metrics, revoked tokens included.
+-- name: MetricsTokens :many
+SELECT id, name FROM agent_tokens WHERE project_id = $1 ORDER BY name, id;
+
 -- name: DropOldAuditPartitions :many
 SELECT audit_drop_partitions(sqlc.arg(keep_months)::int)::text AS dropped;
