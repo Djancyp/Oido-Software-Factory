@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Djancyp/Oido-Software-Factory/factory/internal/store"
@@ -92,13 +94,16 @@ func TestProjectsFlow(t *testing.T) {
 	expect(do(alice, "POST", "/projects", `{"name":"Shop"}`), 409, "duplicate name")
 
 	// Board schema (migration 000002): seeded workflow, key, cross-project FKs.
-	var key, statuses string
-	if err := pool.QueryRow(ctx, `SELECT p.key, string_agg(s.name || ':' || s.category || ':' || coalesce(s.agent_role::text, '-'), ',' ORDER BY s.position)
-		FROM projects p JOIN board_statuses s ON s.project_id = p.id WHERE p.id = $1 GROUP BY p.key`, p.ID).Scan(&key, &statuses); err != nil {
+	// Release lifecycle seed (OSF-127): Merged is the on_merge column, close_on = deploy.
+	var key, statuses, closeOn string
+	if err := pool.QueryRow(ctx, `SELECT p.key, p.close_on, string_agg(s.name || ':' || s.category || ':' || coalesce(s.agent_role::text, '-')
+			|| CASE WHEN s.on_merge THEN ':on_merge' ELSE '' END, ',' ORDER BY s.position)
+		FROM projects p JOIN board_statuses s ON s.project_id = p.id WHERE p.id = $1 GROUP BY p.key, p.close_on`, p.ID).Scan(&key, &closeOn, &statuses); err != nil {
 		t.Fatal(err)
 	}
-	if key != "SHO" || statuses != "To do:todo:-,Refine:todo:refine,Ready for agents:todo:code,In progress:active:-,Review:active:-,Done:done:-" {
-		t.Fatalf("board seed: key %q statuses %q", key, statuses)
+	if key != "SHO" || closeOn != "deploy" || statuses != "To do:todo:-,Refine:todo:refine,Ready for agents:todo:code,In progress:active:-,Review:active:-,"+
+		"Merged:active:-:on_merge,On staging:active:-,QA passed:active:-,Released:done:-" {
+		t.Fatalf("board seed: key %q close_on %q statuses %q", key, closeOn, statuses)
 	}
 	var other string
 	if err := pool.QueryRow(ctx, "INSERT INTO projects (owner_id, name, key) VALUES ($1, 'o', 'OO') RETURNING id::text", bob).Scan(&other); err != nil {
@@ -111,6 +116,90 @@ func TestProjectsFlow(t *testing.T) {
 	}
 
 	proj := "/projects/" + p.ID
+
+	// Release lifecycle (OSF-127): close_on and on_merge.
+	var otherCloseOn string
+	pool.QueryRow(ctx, "SELECT close_on FROM projects WHERE id = $1", other).Scan(&otherCloseOn)
+	if otherCloseOn != "merge" {
+		t.Fatalf("project made outside the seed: close_on %q, want merge (old behaviour)", otherCloseOn)
+	}
+	sqlState := func(sql string, args ...any) string {
+		t.Helper()
+		_, err := pool.Exec(ctx, sql, args...)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			return pe.Code
+		}
+		return fmt.Sprint(err)
+	}
+	if got := sqlState(`INSERT INTO board_statuses (project_id, name, color, category, position, on_merge) VALUES ($1, 'Merged 2', '#000000', 'active', 'b1', true)`, p.ID); got != "23505" {
+		t.Fatalf("second on_merge column: %s, want unique violation 23505", got)
+	}
+	if got := sqlState(`UPDATE board_statuses SET on_merge = true WHERE project_id = $1 AND name = 'Released'`, p.ID); got != "23514" && got != "23505" {
+		t.Fatalf("on_merge on a done column: %s, want a constraint violation", got)
+	}
+	if got := sqlState(`UPDATE projects SET close_on = 'never' WHERE id = $1`, p.ID); got != "23514" {
+		t.Fatalf("close_on outside merge|deploy|manual: %s, want check violation 23514", got)
+	}
+	closeOnOf := func() (c string) {
+		pool.QueryRow(ctx, "SELECT close_on FROM projects WHERE id = $1", p.ID).Scan(&c)
+		return
+	}
+	for _, bad := range []string{`{"close_on":"never"}`, `{"close_on":""}`, `{"close_on":1}`, `{}`, `{"close_on":"merge","x":1}`} {
+		expect(do(alice, "PATCH", proj, bad), 400, "close_on "+bad)
+	}
+	expect(do(bob, "PATCH", proj, `{"close_on":"merge"}`), 404, "close_on on someone else's project")
+	expect(do(alice, "PATCH", "/projects/"+other, `{"close_on":"merge"}`), 404, "close_on on a foreign project id")
+	if closeOnOf() != "deploy" {
+		t.Fatalf("rejected PATCHes changed close_on: %q", closeOnOf())
+	}
+	if rec := do(alice, "PATCH", proj, `{"close_on":"manual"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"close_on":"manual"`) {
+		t.Fatalf("set close_on: %d %s", rec.Code, rec.Body)
+	}
+	var closeOnAudit string
+	pool.QueryRow(ctx, "SELECT detail::text FROM audit_events WHERE project_id = $1 AND action = 'project.close_on'", p.ID).Scan(&closeOnAudit)
+	if !strings.Contains(closeOnAudit, `"old": "deploy"`) || !strings.Contains(closeOnAudit, `"new": "manual"`) {
+		t.Fatalf("project.close_on audit: %q", closeOnAudit)
+	}
+	expect(do(alice, "PATCH", proj, `{"name":"Shop","close_on":"deploy"}`), 200, "rename and close_on together")
+	if closeOnOf() != "deploy" {
+		t.Fatalf("close_on after combined PATCH: %q", closeOnOf())
+	}
+
+	// status PATCH on_merge: moves the flag, active columns only
+	statusID := func(name string) (id string) {
+		pool.QueryRow(ctx, "SELECT id::text FROM board_statuses WHERE project_id = $1 AND name = $2", p.ID, name).Scan(&id)
+		return
+	}
+	onMergeCol := func() (name string) {
+		pool.QueryRow(ctx, "SELECT COALESCE(string_agg(name, ','), '') FROM board_statuses WHERE project_id = $1 AND on_merge", p.ID).Scan(&name)
+		return
+	}
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("Released"), `{"on_merge":true}`), 400, "on_merge on a done column")
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("Review"), `{"on_merge":"yes"}`), 400, "on_merge not a bool")
+	expect(do(bob, "PATCH", proj+"/statuses/"+statusID("Review"), `{"on_merge":true}`), 404, "on_merge on someone else's project")
+	expect(do(alice, "PATCH", "/projects/"+other+"/statuses/"+statusID("Review"), `{"on_merge":true}`), 404, "on_merge via a foreign project id")
+	expect(do(alice, "POST", proj+"/statuses", `{"name":"Shipped","on_merge":true}`), 400, "on_merge on create")
+	if rec := do(alice, "PATCH", proj+"/statuses/"+statusID("On staging"), `{"on_merge":true}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"on_merge":true`) {
+		t.Fatalf("move on_merge: %d %s", rec.Code, rec.Body)
+	}
+	if got := onMergeCol(); got != "On staging" {
+		t.Fatalf("on_merge after move: %q", got)
+	}
+	var onMergeAudit int
+	pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE project_id = $1 AND action = 'status.update' AND detail->>'on_merge' = 'true'", p.ID).Scan(&onMergeAudit)
+	if onMergeAudit != 1 {
+		t.Fatalf("on_merge audit events: %d", onMergeAudit)
+	}
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("On staging"), `{"category":"done"}`), 200, "on_merge column turned done")
+	if got := onMergeCol(); got != "" {
+		t.Fatalf("a done column kept on_merge: %q", got)
+	}
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("On staging"), `{"category":"active"}`), 200, "back to active")
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("Merged"), `{"on_merge":true}`), 200, "flag back on Merged")
+	if got := onMergeCol(); got != "Merged" {
+		t.Fatalf("on_merge restored: %q", got)
+	}
 	repo := func(id int64) string { return fmt.Sprintf("%s/repos/%d", proj, id) }
 
 	expect(do(alice, "PUT", repo(myRepo), ""), 204, "allocate granted repo")

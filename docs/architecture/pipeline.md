@@ -41,7 +41,8 @@ graph LR
     CD -- "PR OSF-42" --> QA["5 Quality<br/>static + dynamic"]
     QA -- "fail / changes requested" --> CD
     QA -- "pass" --> RV["Review → person merges"]
-    RV -- "merged" --> DN["Done, issue closed"]
+    RV -- "merged, close_on=merge" --> DN["Done, issue closed"]
+    RV -- "merged, close_on=deploy" --> MG["Merged → On staging → QA passed"] --> RL["Released, issue closed<br/>(board.md ADR-B09)"]
 ```
 
 | Stage     | Who                                               | Where it runs          | Today                                              |

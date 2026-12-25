@@ -35,20 +35,25 @@ WHERE p.id IN (SELECT project_id FROM project_members WHERE user_id = $1)
 ORDER BY p.created_at DESC;
 
 -- Seeds the default board workflow in the same statement (atomic, no tx).
+-- Release lifecycle (OSF-127, board.md ADR-B09): a merged PR lands in Merged;
+-- the issue closes only once the task reaches Released (close_on = deploy).
 -- name: CreateProject :one
 WITH p AS (
-    INSERT INTO projects (owner_id, name, key) VALUES ($1, $2, $3) RETURNING *
+    INSERT INTO projects (owner_id, name, key, close_on) VALUES ($1, $2, $3, 'deploy') RETURNING *
 ), s AS (
-    INSERT INTO board_statuses (project_id, name, color, category, position, agent_role, triage_hint)
-    SELECT p.id, d.name, d.color, d.category::status_category, d.position, d.agent_role::agent_role, d.triage_hint
+    INSERT INTO board_statuses (project_id, name, color, category, position, agent_role, triage_hint, on_merge)
+    SELECT p.id, d.name, d.color, d.category::status_category, d.position, d.agent_role::agent_role, d.triage_hint, d.on_merge
     FROM p CROSS JOIN (VALUES
-        ('To do',            '#87909e', 'todo',   'a1', NULL,     NULL),
-        ('Refine',           '#a855f7', 'todo',   'a2', 'refine', 'Work items that are not refined yet'),
-        ('Ready for agents', '#06b6d4', 'todo',   'a3', 'code',   NULL),
-        ('In progress',      '#5b8def', 'active', 'a4', NULL,     NULL),
-        ('Review',           '#f59e0b', 'active', 'a5', NULL,     NULL),
-        ('Done',             '#22c55e', 'done',   'a6', NULL,     NULL)
-    ) AS d(name, color, category, position, agent_role, triage_hint)
+        ('To do',            '#87909e', 'todo',   'a1', NULL,     NULL,                                  false),
+        ('Refine',           '#a855f7', 'todo',   'a2', 'refine', 'Work items that are not refined yet', false),
+        ('Ready for agents', '#06b6d4', 'todo',   'a3', 'code',   NULL,                                  false),
+        ('In progress',      '#5b8def', 'active', 'a4', NULL,     NULL,                                  false),
+        ('Review',           '#f59e0b', 'active', 'a5', NULL,     NULL,                                  false),
+        ('Merged',           '#8b5cf6', 'active', 'a6', NULL,     NULL,                                  true),
+        ('On staging',       '#0ea5e9', 'active', 'a7', NULL,     NULL,                                  false),
+        ('QA passed',        '#14b8a6', 'active', 'a8', NULL,     NULL,                                  false),
+        ('Released',         '#22c55e', 'done',   'a9', NULL,     NULL,                                  false)
+    ) AS d(name, color, category, position, agent_role, triage_hint, on_merge)
 )
 SELECT * FROM p;
 
@@ -61,6 +66,11 @@ SELECT id FROM projects WHERE id = $1 AND owner_id = $2;
 
 -- name: RenameProject :one
 UPDATE projects SET name = $3, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING *;
+
+-- name: SetCloseOn :one
+UPDATE projects SET close_on = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 RETURNING *;
 

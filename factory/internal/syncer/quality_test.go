@@ -143,9 +143,9 @@ func TestQuality(t *testing.T) {
 	}
 
 	// done tasks are left alone
-	exec("UPDATE tasks SET status_id = (SELECT id FROM board_statuses WHERE project_id = $1 AND name = 'Done') WHERE id = $2", p.ID, task)
+	exec("UPDATE tasks SET status_id = (SELECT id FROM board_statuses WHERE project_id = $1 AND name = 'Released') WHERE id = $2", p.ID, task)
 	ev("check_suite.completed", suite("failure", t0.Add(5*time.Minute)))
-	if column() != "Done" || feedbacks() != 4 {
+	if column() != "Released" || feedbacks() != 4 {
 		t.Fatalf("done: %q %d", column(), feedbacks())
 	}
 

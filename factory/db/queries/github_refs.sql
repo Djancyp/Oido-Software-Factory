@@ -16,6 +16,27 @@ WHERE pr.github_repo_id = $1;
 SELECT t.id, s.category FROM tasks t JOIN board_statuses s ON s.id = t.status_id
 WHERE t.project_id = $1 AND t.number = $2;
 
+-- Where a merged PR moves its task (OSF-127, board.md ADR-B09). close_on =
+-- 'merge', or no on_merge column: the first done column. Otherwise the
+-- on_merge column, unless the task already sits in it or in a later active
+-- column (On staging, QA passed). No row: nothing to move.
+-- name: MergeTarget :one
+WITH cur AS (
+    SELECT t.project_id, ts.position, ts.category
+    FROM tasks t JOIN board_statuses ts ON ts.id = t.status_id
+    WHERE t.id = sqlc.arg(task_id)
+)
+SELECT s.id, s.category
+FROM cur
+JOIN projects p ON p.id = cur.project_id
+JOIN board_statuses s ON s.project_id = cur.project_id
+WHERE cur.category <> 'done'
+  AND CASE WHEN p.close_on <> 'merge' AND EXISTS (SELECT 1 FROM board_statuses o WHERE o.project_id = p.id AND o.on_merge)
+      THEN s.on_merge AND NOT (cur.category = 'active' AND cur.position >= s.position)
+      ELSE s.category = 'done' END
+ORDER BY s.position
+LIMIT 1;
+
 -- Upsert unless the stored row is newer (out-of-order delivery).
 -- name: TaskPRState :one
 SELECT state FROM task_pull_requests WHERE task_id = $1 AND github_repo_id = $2 AND number = $3;

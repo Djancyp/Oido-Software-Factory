@@ -401,6 +401,7 @@ type BoardStatus struct {
 	Position   string         `json:"position"`
 	TriageHint pgtype.Text    `json:"triage_hint"`
 	AgentRole  NullAgentRole  `json:"agent_role"`
+	OnMerge    bool           `json:"on_merge"`
 }
 
 type ChecklistItem struct {
@@ -502,6 +503,7 @@ type Project struct {
 	FilingPerToken           int32              `json:"filing_per_token"`
 	FilingPerProject         int32              `json:"filing_per_project"`
 	AutoApprove              bool               `json:"auto_approve"`
+	CloseOn                  string             `json:"close_on"`
 }
 
 type ProjectMember struct {
