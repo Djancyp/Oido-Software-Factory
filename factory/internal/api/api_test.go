@@ -200,6 +200,33 @@ func TestProjectsFlow(t *testing.T) {
 	if got := onMergeCol(); got != "Merged" {
 		t.Fatalf("on_merge restored: %q", got)
 	}
+
+	// status PATCH deploy_env (OSF-128): one column per environment, never todo
+	envOf := func(env string) (name string) {
+		pool.QueryRow(ctx, "SELECT COALESCE(string_agg(name, ','), '') FROM board_statuses WHERE project_id = $1 AND lower(deploy_env) = lower($2)", p.ID, env).Scan(&name)
+		return
+	}
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("To do"), `{"deploy_env":"staging"}`), 400, "deploy_env on a todo column")
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("Released"), `{"deploy_env":"`+strings.Repeat("x", 101)+`"}`), 400, "deploy_env too long")
+	expect(do(alice, "POST", proj+"/statuses", `{"name":"Shipped","deploy_env":"prod"}`), 400, "deploy_env on create")
+	expect(do(bob, "PATCH", proj+"/statuses/"+statusID("Released"), `{"deploy_env":"production"}`), 404, "deploy_env on someone else's project")
+	if rec := do(alice, "PATCH", proj+"/statuses/"+statusID("QA passed"), `{"deploy_env":" production "}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"deploy_env":"production"`) {
+		t.Fatalf("set deploy_env: %d %s", rec.Code, rec.Body)
+	}
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("Released"), `{"deploy_env":"Production"}`), 200, "deploy_env moves to Released")
+	if got := envOf("production"); got != "Released" {
+		t.Fatalf("production column: %q", got)
+	}
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("On staging"), `{"deploy_env":"staging"}`), 200, "staging")
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("On staging"), `{"category":"todo"}`), 200, "staging column turned todo")
+	if got := envOf("staging"); got != "" {
+		t.Fatalf("a todo column kept deploy_env: %q", got)
+	}
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("On staging"), `{"category":"active","deploy_env":"staging"}`), 200, "back to active, mapped")
+	expect(do(alice, "PATCH", proj+"/statuses/"+statusID("On staging"), `{"deploy_env":null}`), 200, "unmap staging")
+	if got := envOf("staging"); got != "" {
+		t.Fatalf("staging after unmap: %q", got)
+	}
 	repo := func(id int64) string { return fmt.Sprintf("%s/repos/%d", proj, id) }
 
 	expect(do(alice, "PUT", repo(myRepo), ""), 204, "allocate granted repo")

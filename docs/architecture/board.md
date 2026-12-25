@@ -23,6 +23,8 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
   `close_on` is `deploy` or `manual`. With `close_on = merge`, or no `on_merge` column, a merged PR
   moves the task to the first done column as before. A linked GitHub issue closes only when its task
   enters a done column, whatever moved it.
+- Deploy signals (OSF-128, ADR-B10): a status may carry `deploy_env` (`staging`, `production`): a
+  successful GitHub deployment to that environment moves the merged tasks it contains there.
 - Optional WIP limit per status (shown as `3/5`, column turns warning colour when over; not enforced).
 - Collapse a column (per-user UI state, localStorage).
 - Tasks: title, markdown description, priority (`urgent | high | normal | low | none`), start date,
@@ -111,7 +113,7 @@ sequenceDiagram
 | GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[], task_counts, task_pages, …}` — tasks without description, ordered by status, position; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `tasks` holds the first page of every status (`?limit=`, default 25, max 50; ADR-B08); `task_counts[status_id] = {total}`, `task_pages[status_id] = {next_cursor, has_more}` for every status. `?archived=1` includes archived. |
 | GET | `/projects/{id}/tasks` | One status' next page: `?status_id=` (required), `cursor`, `limit` (default 25, max 50), `archived=1` → `{tasks, next_cursor, has_more}`, same task rows as `/board`. Missing/bad `status_id`, `limit` or `cursor`, or a cursor from another status or archive mode → 400; a status of another project → 404. |
 | POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
-| PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit / triage_hint / agent_role / `on_merge` (bool; active columns only, else 400; setting it moves the flag off any other column; a column leaving `active` drops it). Audited as `status.update` (with `on_merge` when set) |
+| PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit / triage_hint / agent_role / `on_merge` (bool; active columns only, else 400; setting it moves the flag off any other column; a column leaving `active` drops it) / `deploy_env` (string, trimmed, 1-100 chars; `""`/null clears; not on todo columns, else 400; one column per environment, case-insensitive: setting it unmaps the other column; a column turned todo drops it, ADR-B10). Audited as `status.update` (with `on_merge` / `deploy_env` when set) |
 | PATCH | `/projects/{id}` | `{name?, close_on?}` (owner; at least one). `close_on`: `merge \| deploy \| manual`, anything else → 400; foreign project → 404. Audited as `project.rename` / `project.close_on {old, new}` (ADR-B09) |
 | POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (null = first); server finds the next neighbour |
 | DELETE | `/projects/{id}/statuses/{sid}` | 204; 409 if it still holds tasks or is the last status |
@@ -389,7 +391,46 @@ CREATE TABLE task_tags (
 - **Consequences**: + the board shows where a change really is; the issue tracks release, not merge.
   − a PR body with `Closes #N` still makes GitHub close the issue on merge, and the sync then moves the
   task to done (GitHub wins on issue state, ADR-I03); keep closing keywords out of PR bodies in
-  `deploy` projects. − until deploy webhooks exist, someone must move tasks past Merged by hand.
+  `deploy` projects. − until deploy webhooks exist, someone must move tasks past Merged by hand
+  (ADR-B10 adds them).
+
+### ADR-B10: Deploy signals — `deploy_env` columns and the `deployments` table (OSF-128)
+- **Context**: With `close_on = deploy` (ADR-B09) a merged task waits in Merged until someone moves
+  it. GitHub already knows when a commit reaches an environment: `deployment` / `deployment_status`
+  webhooks, sent by any CD that uses the Deployments API (Actions environments, most hosts).
+- **Decision**: Migration 000047.
+  - `board_statuses.deploy_env` (text, optional, not on todo columns, unique per project
+    case-insensitively): "a successful deployment to this environment moves matched tasks here". The
+    owner maps environments with `PATCH …/statuses/{sid}`; mapping one column unmaps the other.
+  - `task_pull_requests.merge_sha`: the merge commit, stored when the PR merges (PRs merged before are
+    read once from GitHub when first needed).
+  - `deployments(project_id, github_repo_id, deployment_id, repo, environment, sha, state, url,
+    delivery_id, created_at)`, unique on `(project_id, github_repo_id, deployment_id, state)`: one row
+    per state of a deployment per project. A replayed delivery hits the row and changes nothing (it
+    doesn't even call GitHub).
+  - Matching is commit ancestry, never names or titles: a task matches when its merge commit is the
+    deployed SHA or an ancestor of it, by `GET /compare/{merge_sha}...{deployed_sha}` = `identical` or
+    `ahead`. One compare per distinct merge commit, at most 100 per deployment; the calls run outside
+    the project lock.
+  - Moves are forward only: candidates are tasks in an active column positioned before the target,
+    re-checked under the lock. A task in a todo or done column, or already at or past the target, is
+    left alone. The move is `syncer.moveTask`, so a done target (Released) queues the issue push and
+    the issue closes once (ADR-B09).
+  - `failure` / `error`: no move; a `deploy.failed` activity event on each task the deployment
+    contained. `success`: `deploy.shipped`. Other states (`pending`, `in_progress`, `inactive`) and
+    `deployment.created` are only recorded.
+  - `close_on = manual`: events are recorded, nothing moves. `close_on = merge`: tasks are already
+    done after the merge, so nothing matches.
+  - Rate limits: a compare answered 403/429 with a reset drops the event for that project (logged,
+    not recorded); the next deployment to the environment contains everything the dropped one did,
+    so the task catches up then. Other GitHub errors retry through the queue.
+- **Alternatives**: *Match by PR title / task key in the deployment payload* — deploy payloads carry
+  no reliable key and a key can be named by an unrelated commit. *Walk the commit list ourselves* —
+  the compare API answers ancestry in one call. *A per-project env → column map in `projects`* — the
+  column is where the meaning lives, like `on_merge`.
+- **Consequences**: + On staging / Released follow CD without anyone dragging cards. − needs the App's
+  Deployments + Deployment statuses events and Deployments / Contents read permissions. − CD that
+  doesn't create GitHub deployments sends nothing; the manual path (a later ticket) covers that.
 
 ## Risks
 

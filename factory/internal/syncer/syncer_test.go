@@ -31,6 +31,36 @@ type fakeGitHub struct {
 	patches []string
 	fail    int // next N issue PATCHes answer 500
 	clock   time.Time
+
+	parents  map[string]string // commit → parent, for the compare API (deploy signals)
+	compares int
+}
+
+// compare answers GET /compare/{base}...{head} from parents: identical,
+// ahead (base is an ancestor of head), behind, diverged; ok=false when a
+// commit is unknown.
+func (f *fakeGitHub) compare(base, head string) (status string, ok bool) {
+	known := func(c string) bool { _, ok := f.parents[c]; return ok }
+	if !known(base) || !known(head) {
+		return "", false
+	}
+	reaches := func(from, to string) bool {
+		for c := from; c != ""; c = f.parents[c] {
+			if c == to {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case base == head:
+		return "identical", true
+	case reaches(head, base):
+		return "ahead", true
+	case reaches(base, head):
+		return "behind", true
+	}
+	return "diverged", true
 }
 
 func (f *fakeGitHub) tick() time.Time { f.clock = f.clock.Add(time.Second); return f.clock }
@@ -47,6 +77,15 @@ func (f *fakeGitHub) handler(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	var num int
 	switch {
+	case r.Method == "GET" && strings.HasPrefix(p, base+"/compare/"):
+		f.compares++
+		b, h, _ := strings.Cut(strings.TrimPrefix(p, base+"/compare/"), "...")
+		st, ok := f.compare(b, h)
+		if !ok {
+			http.Error(w, `{"message":"Not Found"}`, 404)
+			return
+		}
+		fmt.Fprintf(w, `{"status":%q}`, st)
 	case r.Method == "GET" && p == base+"/issues":
 		var out []github.Issue
 		for _, is := range f.issues {

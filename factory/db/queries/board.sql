@@ -31,7 +31,7 @@ VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
 -- name: UpdateStatus :one
-UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7, on_merge = $8
+UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7, on_merge = $8, deploy_env = $9
 WHERE id = $1 AND project_id = $2
 RETURNING *;
 
@@ -39,6 +39,12 @@ RETURNING *;
 -- the flag on one column first clears it on the others.
 -- name: ClearOnMerge :exec
 UPDATE board_statuses SET on_merge = false WHERE project_id = $1 AND id <> $2 AND on_merge;
+
+-- At most one column per deploy environment (OSF-128): mapping an
+-- environment to one column first unmaps it from the others.
+-- name: ClearDeployEnv :exec
+UPDATE board_statuses SET deploy_env = NULL
+WHERE project_id = $1 AND id <> $2 AND lower(deploy_env) = lower(sqlc.arg(env)::text);
 
 -- name: MoveStatus :one
 UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING *;

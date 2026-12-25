@@ -61,7 +61,7 @@ func Declare(ch *amqp.Channel) error {
 	if _, err := ch.QueueDeclare(ParkedQueue, true, false, false, false, nil); err != nil {
 		return err
 	}
-	for _, key := range []string{"issues.*", "label.*", "pull_request.*", "check_suite.*", "check_run.*", "pull_request_review.*"} {
+	for _, key := range []string{"issues.*", "label.*", "pull_request.*", "check_suite.*", "check_run.*", "pull_request_review.*", "deployment.*", "deployment_status.*"} {
 		if err := ch.QueueBind(Queue, key, Exchange, false, nil); err != nil {
 			return err
 		}
@@ -151,16 +151,21 @@ func deaths(d amqp.Delivery) int {
 // non-idempotent effect is feedback() (check failures and change requests:
 // an audit row, notifications, a round counted); it dedupes by delivery
 // through MarkDelivery. A handler that adds audits or notifications must too.
+// deployment / deployment_status dedupe through the deployments table
+// (unique per project, deployment and state; deploy.go).
 func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte, delivery string) error {
 	event, action, _ := strings.Cut(routingKey, ".")
 	var p struct {
-		Issue       *github.Issue       `json:"issue"`
-		PullRequest *github.PullRequest `json:"pull_request"`
-		CheckSuite  *github.CheckSuite  `json:"check_suite"`
-		CheckRun    *github.CheckRun    `json:"check_run"`
-		Review      *github.Review      `json:"review"`
+		Issue       *github.Issue            `json:"issue"`
+		PullRequest *github.PullRequest      `json:"pull_request"`
+		CheckSuite  *github.CheckSuite       `json:"check_suite"`
+		CheckRun    *github.CheckRun         `json:"check_run"`
+		Review      *github.Review           `json:"review"`
+		Deployment  *github.Deployment       `json:"deployment"`
+		DeployState *github.DeploymentStatus `json:"deployment_status"`
 		Repository  struct {
-			ID int64 `json:"id"`
+			ID       int64  `json:"id"`
+			FullName string `json:"full_name"`
 		} `json:"repository"`
 	}
 	if err := json.Unmarshal(body, &p); err != nil {
@@ -219,6 +224,28 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 		if action == "submitted" || action == "dismissed" {
 			s.tryMerge(ctx, p.Repository.ID, p.PullRequest.Number)
 		}
+	case "deployment":
+		// recorded only: a new deployment ships nothing until a status says so
+		if p.Deployment == nil || action != "created" {
+			return nil
+		}
+		return s.ApplyDeployment(ctx, p.Repository.ID, p.Repository.FullName, *p.Deployment, "created", "", delivery)
+	case "deployment_status":
+		if p.Deployment == nil || p.DeployState == nil || action != "created" {
+			return nil
+		}
+		d, st := *p.Deployment, *p.DeployState
+		if st.Environment != "" { // the status may name the environment it reached
+			d.Environment = st.Environment
+		}
+		url := st.EnvironmentURL
+		if url == "" {
+			url = st.TargetURL
+		}
+		if url == "" {
+			url = st.LogURL
+		}
+		return s.ApplyDeployment(ctx, p.Repository.ID, p.Repository.FullName, d, st.State, url, delivery)
 	case "label":
 		// renamed/recoloured/deleted label: issues aren't re-sent, so
 		// reconcile the repo (cheap; merge handles the rename as remove+add)

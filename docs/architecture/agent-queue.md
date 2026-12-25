@@ -435,3 +435,19 @@ tasks not claimed).
      → Traefik → gateway → RabbitMQ → factory → task linked and moved to Done.
    - **User on GitHub:** App settings → subscribe to the **Pull request** event, and give the App
      **Pull requests: Read** permission; installation owners accept it.
+   - Follow-up, deploy signals (OSF-128, board.md ADR-B10): the gateway also forwards `deployment`
+     and `deployment_status`; factory binds `deployment.*` and `deployment_status.*`. A merged PR now
+     stores its merge commit (`task_pull_requests.merge_sha`, migration 000047; PRs merged earlier
+     are read once when first needed). A column's `deploy_env` (`PATCH /statuses/{sid}`, e.g. On
+     staging = `staging`, Released = `production`) maps an environment to it. A `success` status on
+     that environment moves every task of the project whose merge commit the deployed SHA contains
+     (compare API `/compare/{merge_sha}...{deployed_sha}` is `ahead` or `identical`; never by name)
+     into the column, forward only and only out of an active column before it; Released is a done
+     column, so with `close_on = deploy` the issue closes. `failure` / `error`: no move, a
+     `deploy.failed` event on those tasks. `close_on = manual`: the event is recorded, nothing moves.
+     Each state of a deployment is stored once per project (`deployments`), so a replay is a no-op. A
+     rate-limited compare drops the event for that project; the next deployment to the environment
+     contains everything the dropped one did. No `deploy_env` anywhere: nothing happens.
+   - **User on GitHub (deploy signals):** App settings → subscribe to the **Deployment** and
+     **Deployment status** events, and give the App **Deployments: Read** and **Contents: Read**
+     (for the compare API); installation owners accept it. Then map environments to columns.

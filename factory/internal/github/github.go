@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"sync"
@@ -22,15 +23,19 @@ import (
 // Merge set: the token gets the auto-merge permissions instead of the issue
 // sync ones, so an installation that hasn't accepted them only loses
 // auto-merge. Part of the token cache key.
+// Deploy set: read-only contents, for the compare API (deploy signals,
+// OSF-128).
 type Repo struct {
 	InstallationID int64
 	ID             int64
 	Merge          bool
+	Deploy         bool
 }
 
 var (
-	issuePerms = map[string]string{"issues": "write", "metadata": "read"}
-	mergePerms = map[string]string{"contents": "write", "pull_requests": "write", "checks": "read", "metadata": "read"}
+	issuePerms  = map[string]string{"issues": "write", "metadata": "read"}
+	mergePerms  = map[string]string{"contents": "write", "pull_requests": "write", "checks": "read", "metadata": "read"}
+	deployPerms = map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read"}
 )
 
 // ---- tokens
@@ -66,8 +71,11 @@ func (t *Tokens) Token(ctx context.Context, r Repo) (string, error) {
 		return c.Token, nil
 	}
 	perms := issuePerms
-	if r.Merge {
+	switch {
+	case r.Merge:
 		perms = mergePerms
+	case r.Deploy:
+		perms = deployPerms
 	}
 	body, _ := json.Marshal(map[string]any{
 		"repository_ids": []int64{r.ID},
@@ -161,9 +169,31 @@ type PullRequest struct {
 	State     string    `json:"state"` // open | closed
 	Merged    bool      `json:"merged"`
 	UpdatedAt time.Time `json:"updated_at"`
-	Head      struct {
+	// MergeCommitSHA is the merge (or squash/rebase) commit once merged;
+	// before that GitHub fills it with a test merge, so read it only when
+	// Merged.
+	MergeCommitSHA string `json:"merge_commit_sha"`
+	Head           struct {
 		Ref string `json:"ref"`
 	} `json:"head"`
+}
+
+// Deployment is the part of a deployment / deployment_status webhook the
+// release lifecycle uses (OSF-128).
+type Deployment struct {
+	ID          int64  `json:"id"`
+	SHA         string `json:"sha"`
+	Environment string `json:"environment"`
+}
+
+// DeploymentStatus: state is success | failure | error | inactive | pending
+// | queued | in_progress.
+type DeploymentStatus struct {
+	State          string `json:"state"`
+	Environment    string `json:"environment"`
+	EnvironmentURL string `json:"environment_url"`
+	TargetURL      string `json:"target_url"`
+	LogURL         string `json:"log_url"`
 }
 
 // CheckSuite is the part of a check_suite webhook the quality stage uses.
@@ -377,6 +407,17 @@ func (c *Client) ListReviews(ctx context.Context, r Repo, number int) ([]PullRev
 		url = next
 	}
 	return all, nil
+}
+
+// Compare returns how head relates to base: "identical", "ahead" (base is an
+// ancestor of head), "behind" or "diverged". per_page=1 keeps the commit
+// list (and the answer) small; the status covers the whole range anyway.
+func (c *Client) Compare(ctx context.Context, r Repo, base, head string) (string, error) {
+	var out struct {
+		Status string `json:"status"`
+	}
+	err := c.do(ctx, r, http.MethodGet, fmt.Sprintf("/repositories/%d/compare/%s...%s?per_page=1", r.ID, url.PathEscape(base), url.PathEscape(head)), nil, &out)
+	return out.Status, err
 }
 
 // MergePull merges the PR if its head is still sha (else GitHub answers 409).

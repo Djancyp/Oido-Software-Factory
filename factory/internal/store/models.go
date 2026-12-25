@@ -402,6 +402,7 @@ type BoardStatus struct {
 	TriageHint pgtype.Text    `json:"triage_hint"`
 	AgentRole  NullAgentRole  `json:"agent_role"`
 	OnMerge    bool           `json:"on_merge"`
+	DeployEnv  pgtype.Text    `json:"deploy_env"`
 }
 
 type ChecklistItem struct {
@@ -413,6 +414,20 @@ type ChecklistItem struct {
 	Position  string             `json:"position"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type Deployment struct {
+	ID           int64              `json:"id"`
+	ProjectID    pgtype.UUID        `json:"project_id"`
+	GithubRepoID int64              `json:"github_repo_id"`
+	DeploymentID int64              `json:"deployment_id"`
+	Repo         string             `json:"repo"`
+	Environment  string             `json:"environment"`
+	Sha          string             `json:"sha"`
+	State        string             `json:"state"`
+	Url          string             `json:"url"`
+	DeliveryID   string             `json:"delivery_id"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 type GithubIgnoredIssue struct {
@@ -659,6 +674,7 @@ type TaskPullRequest struct {
 	ReviewState      pgtype.Text        `json:"review_state"`
 	CheckedAt        pgtype.Timestamptz `json:"checked_at"`
 	AutoMergeBlocker pgtype.Text        `json:"auto_merge_blocker"`
+	MergeSha         pgtype.Text        `json:"merge_sha"`
 }
 
 type TaskTag struct {
