@@ -369,6 +369,21 @@ func (q *Queries) RemoveTaskTag(ctx context.Context, arg RemoveTaskTagParams) er
 	return err
 }
 
+const removeTriageDependency = `-- name: RemoveTriageDependency :exec
+DELETE FROM task_dependencies WHERE task_id = $1 AND blocker_id = $2 AND source = 'triage'
+`
+
+type RemoveTriageDependencyParams struct {
+	TaskID    pgtype.UUID `json:"task_id"`
+	BlockerID pgtype.UUID `json:"blocker_id"`
+}
+
+// Undo of an applied dependency: only an edge triage itself made.
+func (q *Queries) RemoveTriageDependency(ctx context.Context, arg RemoveTriageDependencyParams) error {
+	_, err := q.db.Exec(ctx, removeTriageDependency, arg.TaskID, arg.BlockerID)
+	return err
+}
+
 const setStatusHint = `-- name: SetStatusHint :execrows
 
 UPDATE board_statuses s SET triage_hint = $1
@@ -527,6 +542,27 @@ func (q *Queries) StatusCategory(ctx context.Context, arg StatusCategoryParams) 
 	var category StatusCategory
 	err := row.Scan(&category)
 	return category, err
+}
+
+const supersedeTriageSuggestions = `-- name: SupersedeTriageSuggestions :execrows
+UPDATE triage_runs SET suggested = (
+    SELECT jsonb_agg(CASE WHEN e->>'state' = 'open' AND e->>'kind' IN ('actionable', 'priority', 'dependency')
+                          THEN jsonb_set(e, '{state}', '"superseded"') ELSE e END ORDER BY ord)
+    FROM jsonb_array_elements(suggested) WITH ORDINALITY AS x(e, ord))
+WHERE id = (SELECT r.id FROM triage_runs r WHERE r.task_id = $1 ORDER BY r.created_at DESC LIMIT 1)
+  AND EXISTS (SELECT 1 FROM jsonb_array_elements(suggested) e
+              WHERE e->>'state' = 'open' AND e->>'kind' IN ('actionable', 'priority', 'dependency'))
+`
+
+// A refiner reads the repo and settles actionable, priority and blockers
+// itself, so triage's open guesses on those are superseded (pipeline.md).
+// Only the newest run matters to the gate. Rows touched = 0 when none was open.
+func (q *Queries) SupersedeTriageSuggestions(ctx context.Context, taskID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeTriageSuggestions, taskID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taskHasTag = `-- name: TaskHasTag :one

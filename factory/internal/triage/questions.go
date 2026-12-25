@@ -35,10 +35,15 @@ const (
 	NotTicketSuggest = 0.3 // below: suggest archiving
 
 	// Ready for an agent (agent-queue.md). Only fills a blank actionable.
-	ActionableYes = 0.8 // at or above: actionable
-	ActionableNo  = 0.2 // at or below: not actionable; between: suggest the nearer side
+	// Tuned on 2026-12-25 from 39 suggestions: none was ever dismissed, and the 11
+	// resolved between 0.7 and 0.8 were all accepted (triage.md).
+	ActionableYes = 0.7 // at or above: actionable
+	ActionableNo  = 0.3 // at or below: not actionable; between: suggest the nearer side
 
-	DepSuggest = 0.7 // dependencies are only ever suggested
+	// A wrong edge only delays work and Undo removes it. Past dependency
+	// answers ran 0.77-0.99; 18 accepted, 1 dismissed (at 0.76).
+	DepSuggest = 0.7
+	DepApply   = 0.85
 )
 
 // Priority levels, least to most urgent; index = Score level.

@@ -20,13 +20,14 @@ const (
 	KindDuplicate  = "duplicate"
 	KindNotTicket  = "not_ticket" // archive: a placeholder, not a work item
 	KindActionable = "actionable" // Value "true" | "false"; From "" = was not judged
-	KindDependency = "dependency" // blocked by TargetID; only ever suggested
+	KindDependency = "dependency" // blocked by TargetID; applied only when sure (DepApply)
 
-	StateApplied   = "applied"
-	StateUndone    = "undone"
-	StateOpen      = "open"
-	StateAccepted  = "accepted"
-	StateDismissed = "dismissed"
+	StateApplied    = "applied"
+	StateUndone     = "undone"
+	StateOpen       = "open"
+	StateAccepted   = "accepted"
+	StateDismissed  = "dismissed"
+	StateSuperseded = "superseded" // a refiner settled it (SupersedeTriageSuggestions)
 )
 
 // Action is one change triage made or suggests. TargetID: status, tag or
@@ -174,7 +175,7 @@ func Decide(in Input, cur Current, ans map[string]Answer, dismissed map[string]b
 			return nil, nil, err
 		}
 		if p >= DepSuggest && !cur.BlockerIDs[c.ID] && (best == nil || best.ID != c.ID || bestP < DupSuggest) {
-			add(Action{Kind: KindDependency, TargetID: c.ID, Value: c.Key, P: p}, false)
+			add(Action{Kind: KindDependency, TargetID: c.ID, Value: c.Key, P: p}, p >= DepApply)
 		}
 	}
 

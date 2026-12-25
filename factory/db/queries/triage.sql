@@ -207,3 +207,19 @@ ORDER BY r.task_id, r.created_at DESC;
 -- Every suggestion made for a task so far (dismissals are remembered).
 -- name: PastSuggestions :many
 SELECT suggested FROM triage_runs WHERE task_id = $1;
+
+-- A refiner reads the repo and settles actionable, priority and blockers
+-- itself, so triage's open guesses on those are superseded (pipeline.md).
+-- Only the newest run matters to the gate. Rows touched = 0 when none was open.
+-- name: SupersedeTriageSuggestions :execrows
+UPDATE triage_runs SET suggested = (
+    SELECT jsonb_agg(CASE WHEN e->>'state' = 'open' AND e->>'kind' IN ('actionable', 'priority', 'dependency')
+                          THEN jsonb_set(e, '{state}', '"superseded"') ELSE e END ORDER BY ord)
+    FROM jsonb_array_elements(suggested) WITH ORDINALITY AS x(e, ord))
+WHERE id = (SELECT r.id FROM triage_runs r WHERE r.task_id = $1 ORDER BY r.created_at DESC LIMIT 1)
+  AND EXISTS (SELECT 1 FROM jsonb_array_elements(suggested) e
+              WHERE e->>'state' = 'open' AND e->>'kind' IN ('actionable', 'priority', 'dependency'));
+
+-- Undo of an applied dependency: only an edge triage itself made.
+-- name: RemoveTriageDependency :exec
+DELETE FROM task_dependencies WHERE task_id = $1 AND blocker_id = $2 AND source = 'triage';

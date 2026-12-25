@@ -1189,6 +1189,10 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 	}); err != nil {
 		return err
 	}
+	superseded, err := q.SupersedeTriageSuggestions(ctx, c.TaskID)
+	if err != nil {
+		return err
+	}
 	// Shadow check (OSF-119): queued, never awaited, never acted on.
 	if err := q.EnqueueRefineCheck(ctx, store.EnqueueRefineCheckParams{
 		ProjectID: c.ProjectID, TaskID: c.TaskID, Spec: summary, Acceptance: orEmpty(b.Acceptance),
@@ -1214,6 +1218,7 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 	return event(ctx, q, c.ProjectID, c.TaskID, c.TokenID, "complete", map[string]any{
 		"role": c.Role, "summary": spec, "blast_radius": b.BlastRadius, "touches": orEmpty(b.Touches),
 		"approval_required": approval, "split": orEmpty(split), "skipped_blockers": skipped, "usage": orEmpty(u),
+		"superseded_suggestions": superseded,
 	})
 }
 
