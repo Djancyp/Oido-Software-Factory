@@ -156,7 +156,7 @@
 }
 .run-step {
   animation: stamp 200ms ease-out both;
-  animation-delay: calc(var(--step) * 450ms + 300ms);
+  animation-delay: calc(var(--step) * 150ms + 200ms);
 }
 @media (prefers-reduced-motion: reduce) {
   .run-step { animation: none; }
