@@ -211,3 +211,45 @@ func (q *Queries) TaskColumn(ctx context.Context, arg TaskColumnParams) (TaskCol
 	err := row.Scan(&i.Category, &i.Position)
 	return i, err
 }
+
+const taskDeploys = `-- name: TaskDeploys :many
+SELECT DISTINCT ON (task_id, detail->>'environment')
+       task_id, COALESCE(detail->>'environment', '')::text AS environment, action, created_at
+FROM audit_events
+WHERE project_id = $1 AND task_id IS NOT NULL AND action IN ('deploy.shipped', 'deploy.failed')
+ORDER BY task_id, detail->>'environment', created_at DESC, id DESC
+`
+
+type TaskDeploysRow struct {
+	TaskID      pgtype.UUID        `json:"task_id"`
+	Environment string             `json:"environment"`
+	Action      string             `json:"action"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+// The board's release chips (OSF-130): per task and environment, the
+// newest deploy event (deploy.shipped or deploy.failed).
+func (q *Queries) TaskDeploys(ctx context.Context, projectID pgtype.UUID) ([]TaskDeploysRow, error) {
+	rows, err := q.db.Query(ctx, taskDeploys, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskDeploysRow
+	for rows.Next() {
+		var i TaskDeploysRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.Environment,
+			&i.Action,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

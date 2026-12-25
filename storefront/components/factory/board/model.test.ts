@@ -413,3 +413,87 @@ test("loadStatusText per state", () => {
   assert.equal(loadStatusText("To do", { state: "idle", cursor: "c", loaded: true }, end, 40), "All 40 To do tasks loaded.");
   assert.equal(loadStatusText("To do", { state: "idle", cursor: "c", loaded: true }, more, 40), "");
 });
+
+import { envLabel, groupByStatus, releaseChips, unreleasedStatusIds, type Deploy } from "./model.ts";
+
+test("releaseChips: PR state, then deploys per environment", () => {
+  const labels = (prs: { state: string }[] | undefined, deploys?: Deploy[], done = false) => releaseChips(prs, deploys, done).map((c) => c.label);
+  const d = (environment: string, state: Deploy["state"], at: string): Deploy => ({ environment, state, at });
+  assert.deepEqual(labels(undefined), []);
+  assert.deepEqual(labels([{ state: "closed" }]), []);
+  assert.deepEqual(labels([{ state: "open" }]), ["PR open"]);
+  assert.deepEqual(labels([{ state: "merged" }, { state: "open" }]), ["PR open"]); // still work in review
+  // merged, not deployed: "merged", not done
+  assert.deepEqual(releaseChips([{ state: "merged" }], []).map((c) => c.kind), ["merged"]);
+  assert.deepEqual(labels([{ state: "merged" }], [], true), ["released"]);
+  // one chip per environment, prod last, newest event per environment wins
+  const deploys = [
+    d("production", "success", "2026-01-03T00:00:00Z"),
+    d("staging", "failure", "2026-01-01T00:00:00Z"),
+    d("Staging", "success", "2026-01-02T00:00:00Z"),
+  ];
+  assert.deepEqual(labels([{ state: "merged" }], deploys), ["merged", "staging ✓", "prod ✓"]);
+  // a failure after a success: no ✓ for that environment, "deploy failed" instead
+  const failed = releaseChips([{ state: "merged" }], [d("staging", "success", "2026-01-01T00:00:00Z"), d("prod", "failure", "2026-01-02T00:00:00Z")]);
+  assert.deepEqual(failed.map((c) => c.label), ["merged", "staging ✓", "deploy failed"]);
+  assert.equal(failed.at(-1)!.title, "Last deploy failed: prod");
+  assert.equal(envLabel(" Production "), "prod");
+  assert.equal(envLabel("qa"), "qa");
+});
+
+test("filter: merged, not released, round-trips via the URL", () => {
+  const statuses = [
+    { id: "todo", position: "a0", category: "todo" as const },
+    { id: "prog", position: "a1", category: "active" as const },
+    { id: "merged", position: "a2", category: "active" as const, on_merge: true },
+    { id: "staging", position: "a3", category: "active" as const, deploy_env: "staging" },
+    { id: "released", position: "a4", category: "done" as const, deploy_env: "production" },
+  ];
+  const unreleased = unreleasedStatusIds(statuses);
+  assert.deepEqual([...unreleased].sort(), ["merged", "staging"]);
+  // no on_merge column: from the first active column with a deploy env
+  assert.deepEqual([...unreleasedStatusIds(statuses.map((s) => ({ ...s, on_merge: false })))], ["staging"]);
+  assert.equal(unreleasedStatusIds(statuses.slice(0, 2)).size, 0);
+
+  const params = new URLSearchParams("release=unreleased&priority=high");
+  const f = parseFilters(params);
+  assert.equal(f.release, "unreleased");
+  assert.equal(hasFilters(f), true);
+  assert.equal(parseFilters(new URLSearchParams("release=bogus")).release, "");
+  const t = { title: "Ship it", number: 7, priority: "high" as const, tag_ids: [], due_at: null };
+  assert.equal(matches({ ...t, status_id: "merged" }, f, "2026-01-01", unreleased), true);
+  assert.equal(matches({ ...t, status_id: "staging" }, f, "2026-01-01", unreleased), true);
+  assert.equal(matches({ ...t, status_id: "released" }, f, "2026-01-01", unreleased), false);
+  assert.equal(matches({ ...t, status_id: "prog" }, f, "2026-01-01", unreleased), false);
+  assert.equal(matches({ ...t, status_id: "merged", priority: "low" }, f, "2026-01-01", unreleased), false); // composes
+
+  // groupByStatus (list view) applies it from the view's own statuses
+  const view = toView({
+    project: { id: "p", name: "P", key: "OSF" },
+    tags: [],
+    statuses: statuses.map((s) => ({ ...s, name: s.id })) as unknown as Status[],
+    tasks: [
+      { ...t, id: "a", status_id: "merged", position: "a0" },
+      { ...t, id: "b", status_id: "released", position: "a0" },
+    ] as unknown as Task[],
+  });
+  const groups = groupByStatus(view, parseFilters(new URLSearchParams("release=unreleased")));
+  assert.deepEqual(groups.flatMap((g) => g.tasks.map((x) => x.id)), ["a"]);
+});
+
+test("reduce updateStatus: one on_merge column, one column per env", () => {
+  const view = toView({
+    project: { id: "p", name: "P", key: "OSF" },
+    tags: [],
+    statuses: [
+      { id: "a", position: "a0", category: "active", on_merge: true, deploy_env: "staging" },
+      { id: "b", position: "a1", category: "active", on_merge: false, deploy_env: null },
+    ] as unknown as Status[],
+    tasks: [],
+  });
+  const next = reduce(view, { type: "updateStatus", statusId: "b", patch: { on_merge: true, deploy_env: "Staging" } });
+  assert.deepEqual(next.statuses.map((s) => [s.id, s.on_merge, s.deploy_env]), [
+    ["a", false, null],
+    ["b", true, "Staging"],
+  ]);
+});

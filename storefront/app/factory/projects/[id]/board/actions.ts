@@ -205,7 +205,7 @@ export async function deleteTag(projectId: Id, tagId: Id) {
 // patch: any of name, color, category, wip_limit (null clears the limit).
 export async function updateStatus(projectId: Id, statusId: Id, patch: Record<string, unknown> | null | undefined) {
   const body = Object.fromEntries(
-    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_role"].includes(k)),
+    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_role", "on_merge", "deploy_env"].includes(k)),
   );
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", body);
 }
@@ -363,6 +363,21 @@ export async function setAutoMerge(
     require_approval: !!b.require_approval,
     method: String(b.method),
   });
+}
+
+// What closes a task's GitHub issue (board.md ADR-B09): merge | deploy | manual; owner only, the factory validates.
+export async function setCloseOn(projectId: Id, closeOn: string) {
+  return call(p(projectId), "PATCH", { close_on: String(closeOn) });
+}
+
+// Maps deploy environments to columns (board.md ADR-B10): env per status id,
+// "" unmaps. Only changed columns are sent; the first error stops.
+export async function setDeployEnvs(projectId: Id, envs: Record<string, string>) {
+  for (const [statusId, env] of Object.entries(envs ?? {})) {
+    const res = await call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", { deploy_env: String(env ?? "").trim() });
+    if (res.error) return res;
+  }
+  return { error: null };
 }
 
 // Follow-up filing caps per 24 h (agent-queue.md ADR-Q06); the factory validates.

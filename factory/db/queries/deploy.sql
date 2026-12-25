@@ -40,3 +40,12 @@ UPDATE task_pull_requests SET merge_sha = $3 WHERE github_repo_id = $1 AND numbe
 -- name: TaskColumn :one
 SELECT s.category, s.position FROM tasks t JOIN board_statuses s ON s.id = t.status_id
 WHERE t.id = $1 AND t.project_id = $2 AND t.archived_at IS NULL;
+
+-- The board's release chips (OSF-130): per task and environment, the
+-- newest deploy event (deploy.shipped or deploy.failed).
+-- name: TaskDeploys :many
+SELECT DISTINCT ON (task_id, detail->>'environment')
+       task_id, COALESCE(detail->>'environment', '')::text AS environment, action, created_at
+FROM audit_events
+WHERE project_id = $1 AND task_id IS NOT NULL AND action IN ('deploy.shipped', 'deploy.failed')
+ORDER BY task_id, detail->>'environment', created_at DESC, id DESC;

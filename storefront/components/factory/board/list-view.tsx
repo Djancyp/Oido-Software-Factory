@@ -7,10 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "cn";
 
-import { PRIORITY, isOverdue, type DepInfo, type StatusGroup, type Tag, type Task } from "./model";
-import { TaskKey, fmtDate, fmtEstimate } from "./task-card";
+import { PRIORITY, isOverdue, type Deploy, type DepInfo, type PullRequest, type StatusGroup, type Tag, type Task } from "./model";
+import { ColumnMarks, ReleaseChips, TaskKey, fmtDate, fmtEstimate } from "./task-card";
 
-const COLUMNS = ["Key", "Title", "Priority", "Tags", "Start", "Due", "Estimate"];
+const COLUMNS = ["Key", "Title", "Release", "Priority", "Tags", "Start", "Due", "Estimate"];
 
 // Read-only table of the board, one <tbody> per status. Changes happen in the task sheet.
 export function ListView({
@@ -20,6 +20,8 @@ export function ListView({
   projectKey,
   tags,
   deps,
+  prs,
+  deploys,
   onOpen,
 }: {
   groups: StatusGroup[];
@@ -28,6 +30,8 @@ export function ListView({
   projectKey: string;
   tags: Record<string, Tag>; // id →
   deps: Record<string, DepInfo>; // task id →
+  prs?: Record<string, PullRequest[]>; // task id →
+  deploys?: Record<string, Deploy[]>; // task id →
   onOpen: (task: Task) => void;
 }) {
   return (
@@ -49,6 +53,7 @@ export function ListView({
                 <span className="inline-flex items-center gap-2">
                   <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: status.color }} aria-hidden />
                   {status.name}
+                  <ColumnMarks status={status} />
                   <span className="text-xs font-normal text-muted-foreground tabular-nums">
                     {filtering ? `${tasks.length} of ${total}` : total}
                     <span className="sr-only"> {total === 1 ? "task" : "tasks"}</span>
@@ -57,7 +62,16 @@ export function ListView({
               </TableHead>
             </TableRow>
             {tasks.map((t) => (
-              <TaskRow key={t.id} task={t} projectKey={projectKey} tags={tags} blocked={deps[t.id]?.open ?? 0} onOpen={() => onOpen(t)} />
+              <TaskRow
+                key={t.id}
+                task={t}
+                projectKey={projectKey}
+                tags={tags}
+                blocked={deps[t.id]?.open ?? 0}
+                prs={prs?.[t.id]}
+                deploys={deploys?.[t.id]}
+                onOpen={() => onOpen(t)}
+              />
             ))}
           </TableBody>
         ))}
@@ -71,12 +85,16 @@ function TaskRow({
   projectKey,
   tags,
   blocked,
+  prs,
+  deploys,
   onOpen,
 }: {
   task: Task;
   projectKey: string;
   tags: Record<string, Tag>;
   blocked: number;
+  prs?: PullRequest[];
+  deploys?: Deploy[];
   onOpen: () => void;
 }) {
   const prio = PRIORITY[task.priority];
@@ -106,6 +124,9 @@ function TaskRow({
             </span>
           </span>
         )}
+      </TableCell>
+      <TableCell className="whitespace-normal">
+        <ReleaseChips prs={prs} deploys={deploys} done={Boolean(task.completed_at)} />
       </TableCell>
       <TableCell>
         {prio && (

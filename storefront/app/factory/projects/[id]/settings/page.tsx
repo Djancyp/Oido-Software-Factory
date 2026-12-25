@@ -11,6 +11,7 @@ import { AutoMerge } from "@/components/factory/auto-merge";
 import { FilingCaps } from "@/components/factory/filing-caps";
 import { CheckCategories } from "@/components/factory/check-categories";
 import { ProtectedPaths } from "@/components/factory/protected-paths";
+import { ReleaseSettings } from "@/components/factory/release-settings";
 import { TriageHints, TriageKey } from "@/components/factory/triage-settings";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -58,6 +59,19 @@ export default async function SettingsPage({ params }: PageProps<"/factory/proje
             <AccordionTrigger className="text-lg font-semibold">Repositories</AccordionTrigger>
             <AccordionContent className="pt-2 pb-6">
               <ProjectRepos project={project} repos={repos} installations={installations} isOwner={isOwner} />
+            </AccordionContent>
+          </AccordionItem>
+        )}
+
+        {isOwner && (
+          <AccordionItem value="release" className="px-4">
+            <AccordionTrigger className="text-lg font-semibold">Release</AccordionTrigger>
+            <AccordionContent className="flex flex-col gap-4 pt-2 pb-6">
+              <p className="text-sm text-muted-foreground">
+                Merged isn&apos;t released. Choose when a task&apos;s GitHub issue closes, and which column each deploy
+                environment moves tasks to. Mark the column merged PRs land in from its column settings on the board.
+              </p>
+              <ReleaseSettings projectId={id} closeOn={project.close_on ?? "merge"} statuses={statuses} />
             </AccordionContent>
           </AccordionItem>
         )}
