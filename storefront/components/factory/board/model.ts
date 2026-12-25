@@ -110,7 +110,10 @@ export type PullRequest = {
 // board.deploys: the newest deploy event of a task per environment (OSF-130).
 export type Deploy = { environment: string; state: "success" | "failure"; at: string };
 
-export type ChecklistCount = { done: number; total: number };
+// board.main_red: a repo whose base branch fails CI (pipeline.md ADR-P10); url = the failing run.
+export type MainRed = { repo: string; branch: string; sha: string; url: string; since: string };
+
+export type ChecklistCount ={ done: number; total: number };
 
 export type Board = {
   project: { id: string; name: string; key: string; close_on?: CloseOn };
@@ -125,6 +128,8 @@ export type Board = {
   deploys?: Record<string, Deploy[]>; // task id →; absent on older servers
   flags?: Record<string, TaskFlag[]>; // task id →, stuck tasks only; absent on older servers
   checklist: Record<string, ChecklistCount>; // task id →, tasks with items only
+  main_gate?: boolean; // code claims pause while main_red isn't empty; absent on older servers
+  main_red?: MainRed[];
   triage: { enabled: boolean; tasks: Record<string, number> }; // task id → open suggestions
   // tasks holds the first page of every status (board.md ADR-B08). Absent on older servers.
   task_counts: Record<string, TaskCount>; // status id →
@@ -633,6 +638,7 @@ export const HOLD_REASONS: Record<string, string> = {
   suggestions: "triage suggestions to review",
   approval: "needs approval",
   overlap: "changes files another agent is working on",
+  main_red: "main is red",
 };
 
 export const holdText = (reasons: string[] | null | undefined) => (reasons ?? []).map((r) => HOLD_REASONS[r] ?? r).join(", ");

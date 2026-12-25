@@ -158,6 +158,9 @@ func (c *client) send(ctx context.Context, method, path string, body, out any) e
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
 	switch {
 	case res.StatusCode == http.StatusNoContent && out != nil:
+		if repos, ok := strings.CutPrefix(res.Header.Get("X-Claim-Reason"), "main_red: "); ok {
+			return mainRedErr{oneLine(repos)}
+		}
 		return errNothing
 	case res.StatusCode >= 300:
 		return &apiError{res.StatusCode, strings.TrimSpace(string(data))}
@@ -168,6 +171,13 @@ func (c *client) send(ctx context.Context, method, path string, body, out any) e
 }
 
 var errNothing = errors.New("nothing ready")
+
+// mainRedErr is an errNothing with a cause: coding tickets wait because CI is
+// red on the branch they'd start from (pipeline.md ADR-P10).
+type mainRedErr struct{ repos string } // "x/y" or "x/y, x/z"
+
+func (e mainRedErr) Error() string        { return "main red in " + e.repos }
+func (e mainRedErr) Is(target error) bool { return target == errNothing }
 
 // claim is the factory's claim response (internal/api/agent.go).
 type claim struct {
@@ -280,11 +290,15 @@ func oneLine(s string) string {
 // claim: repos nil = any task; else only board tasks and issues of these
 // repos (osf run's checkouts; empty = board tasks only).
 func (c *client) claim(ctx context.Context, role string, info map[string]string, repos []string) (claim, error) {
-	var cl claim
 	q := url.Values{"role": {role}}
 	if repos != nil {
 		q.Set("repos", strings.Join(repos, ","))
 	}
+	return c.claimQuery(ctx, q, info)
+}
+
+func (c *client) claimQuery(ctx context.Context, q url.Values, info map[string]string) (claim, error) {
+	var cl claim
 	err := c.do(ctx, "/agent/claim?"+q.Encode(), map[string]any{"client": info}, &cl)
 	return cl, err
 }
@@ -293,10 +307,7 @@ func (c *client) claim(ctx context.Context, role string, info map[string]string,
 // factory answers 404 (not a ticket of this project), 409 (already claimed)
 // or 422 (not ready for refining) when it can't.
 func (c *client) claimKey(ctx context.Context, key string, info map[string]string) (claim, error) {
-	var cl claim
-	q := url.Values{"role": {"refine"}, "key": {key}}
-	err := c.do(ctx, "/agent/claim?"+q.Encode(), map[string]any{"client": info}, &cl)
-	return cl, err
+	return c.claimQuery(ctx, url.Values{"role": {"refine"}, "key": {key}}, info)
 }
 
 // heldClaims: the ticket keys this token holds a live claim on, anywhere.

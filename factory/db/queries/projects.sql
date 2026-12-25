@@ -95,6 +95,11 @@ UPDATE projects SET auto_approve = $3, updated_at = now()
 WHERE id = $1 AND owner_id = $2
 RETURNING *;
 
+-- name: SetMainGate :one
+UPDATE projects SET main_gate = $3, updated_at = now()
+WHERE id = $1 AND owner_id = $2
+RETURNING *;
+
 -- name: SetFilingCaps :one
 UPDATE projects SET filing_per_token = $3, filing_per_project = $4, updated_at = now()
 WHERE id = $1 AND owner_id = $2

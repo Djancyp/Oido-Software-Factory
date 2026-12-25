@@ -25,17 +25,21 @@ import (
 // auto-merge. Part of the token cache key.
 // Deploy set: read-only contents, for the compare API (deploy signals,
 // OSF-128).
+// Checks set: read-only contents and checks, for the base branch's CI state
+// (main-green gate, OSF-134).
 type Repo struct {
 	InstallationID int64
 	ID             int64
 	Merge          bool
 	Deploy         bool
+	Checks         bool
 }
 
 var (
 	issuePerms  = map[string]string{"issues": "write", "metadata": "read"}
 	mergePerms  = map[string]string{"contents": "write", "pull_requests": "write", "checks": "read", "metadata": "read"}
 	deployPerms = map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read"}
+	checksPerms = map[string]string{"contents": "read", "checks": "read", "metadata": "read"}
 )
 
 // ---- tokens
@@ -76,6 +80,8 @@ func (t *Tokens) Token(ctx context.Context, r Repo) (string, error) {
 		perms = mergePerms
 	case r.Deploy:
 		perms = deployPerms
+	case r.Checks:
+		perms = checksPerms
 	}
 	body, _ := json.Marshal(map[string]any{
 		"repository_ids": []int64{r.ID},
@@ -210,6 +216,7 @@ type DeploymentStatus struct {
 // CheckSuite is the part of a check_suite webhook the quality stage uses.
 // PullRequests lists PRs in the same repo whose head is this suite's SHA.
 type CheckSuite struct {
+	HeadBranch   string    `json:"head_branch"` // "" when GitHub sends null; a fork's branch can share a name with ours
 	HeadSHA      string    `json:"head_sha"`
 	Status       string    `json:"status"`     // queued | in_progress | completed
 	Conclusion   *string   `json:"conclusion"` // success | failure | … ; null until completed
@@ -231,6 +238,9 @@ type CheckRun struct {
 	CompletedAt  *time.Time `json:"completed_at"`
 	App          CheckApp   `json:"app"`
 	PullRequests []CheckPR  `json:"pull_requests"`
+	CheckSuite   struct {
+		HeadBranch string `json:"head_branch"` // webhooks only
+	} `json:"check_suite"`
 }
 
 type CheckApp struct {
@@ -403,6 +413,26 @@ func (c *Client) ListCheckRuns(ctx context.Context, r Repo, sha string) ([]Check
 		url = next
 	}
 	return all, nil
+}
+
+// DefaultBranch reads the name of the repo's default branch.
+func (c *Client) DefaultBranch(ctx context.Context, r Repo) (string, error) {
+	var out struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	err := c.do(ctx, r, http.MethodGet, fmt.Sprintf("/repositories/%d", r.ID), nil, &out)
+	return out.DefaultBranch, err
+}
+
+// BranchSHA reads the commit a branch points at.
+func (c *Client) BranchSHA(ctx context.Context, r Repo, branch string) (string, error) {
+	var out struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	err := c.do(ctx, r, http.MethodGet, fmt.Sprintf("/repositories/%d/branches/%s", r.ID, url.PathEscape(branch)), nil, &out)
+	return out.Commit.SHA, err
 }
 
 // ListReviews returns a PR's reviews, oldest first.

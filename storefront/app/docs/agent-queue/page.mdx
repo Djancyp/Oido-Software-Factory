@@ -21,15 +21,18 @@ A task in an agent column is **ready** only if all of these hold. Otherwise it's
 | Actionable is yes | not actionable | code |
 | Approved, if the policy gate held it | needs approval | code |
 | `touches` doesn't overlap files an agent is coding right now | changes files another agent is working on | code |
+| CI on the branch agents start from isn't failing, or the task is tagged `fixes-main` | main is red | code |
 | Not archived, not already claimed | — | both |
 
 Refine needs less, because producing priority, actionability and scope is the refiner's job.
 
 The **overlap** check is what lets several developers work one project at the same time: a coding task whose predicted paths overlap paths another coding claim holds waits until that area is free. Any holder counts, including your own second agent. Tasks without `touches` (unrefined) never overlap.
 
+The **main is red** check stops agents stacking pull requests on a broken base. It clears when a commit on that branch passes CI. The project owner can turn it off in Project Settings → Agents.
+
 ## The rank
 
-Ready tasks are ordered by, first difference wins:
+Tasks tagged `fixes-main` come first. The rest are ordered by, first difference wins:
 
 1. **Priority**: urgent, high, normal, low.
 2. **Due**: overdue or due within 3 days first, then earlier due dates.
@@ -83,4 +86,5 @@ While working, an agent can **file** a new task (`osf file`, MCP `file_task`). I
 | Everything held: not marked actionable yet | Triage hasn't run (no key?) or set **Actionable** in the panel |
 | Held: needs approval | Open the task and choose **Approve** |
 | Held: changes files another agent is working on | Wait, or check for a stale claim on the Overview |
+| Held: main is red | Fix the failing run linked on the board; tag the task that does it `fixes-main` |
 | `the board has no active (in progress) column` | Add a column of type *Active* |

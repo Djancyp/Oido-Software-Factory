@@ -114,6 +114,12 @@ from the old main would conflict once the first merges. The skipped task stays r
 frees the area. `touches` is a prefix list, so the check is
 prefix overlap in Go, not SQL.
 
+Claim also has a **main-green gate** (ADR-P10): a coding task isn't handed out while CI fails on the
+branch its repo's agents start from (hold reason `main_red`). A task tagged `fixes-main` is exempt and
+ranks before everything else, since it is what turns main green. A claim that finds nothing for this
+reason alone answers 204 with the header `X-Claim-Reason: main_red: owner/name`, and `osf run` logs
+"paused: main red in owner/name" once. Refining goes on.
+
 ### 4 Code (on the developer's machine)
 
 A small CLI, `osf`, that a developer runs next to their agent:
@@ -369,6 +375,33 @@ The original decision (OSF-20) follows.
   - Minus: Jev reads text, not code. It can miss a sensitive change the spec doesn't mention, so the
     protected-path list stays the hard rule and the setting stays off until an owner chooses it. The
     thresholds are starting points; the stored runs show what to tune.
+
+### ADR-P10: Code claims pause while main is red (OSF-134)
+
+- **Context:** agents branch from the default branch. When it is broken, every PR started from it fails
+  the same check, burns feedback rounds and has to be rebased after the fix.
+- **Decision:** `queue.Gate` holds a coding task (`main_red`) while CI fails on its repo's base branch:
+  `project_repos.base_branch`, else the default branch. `projects.main_gate` (owner,
+  `PUT /projects/{id}/main-gate`, default on) turns it off for a project; `osf next --ignore-main-red`
+  (`?main_gate=off`) for one claim, recorded in the claim event. `osf run` and MCP never send it.
+  - _State:_ `repo_main_status` (migration 000049), one row per project and repo: branch, sha, state,
+    failing run's URL, since, updated_at. A completed `check_suite` or `check_run` on that branch only
+    triggers a read of the branch head's check runs from GitHub (one suite isn't the whole commit, events
+    arrive out of order, and a fork's branch may share the name). A poll re-reads each repo every 15 min.
+  - _Red_ as soon as one run fails; _green_ once all finished and none did. Red is sticky: a new push
+    whose checks still run, were cancelled, or don't exist doesn't clear it, only a green commit does.
+  - _Which repo:_ an issue task has its issue's. A board task names none, so it waits only when every
+    repo of the project is red (with one repo, the usual case, when that one is).
+  - _Exempt:_ the tag `fixes-main` (any case; on synced tasks, a GitHub label), ranked first.
+  - _Shown:_ a banner on the board with the failing run, also while the gate is off.
+- **Alternatives:** warn only (agents don't read warnings); block merges instead (GitHub's branch
+  protection does that, and the PRs still pile up); let claims start from the last green commit (the
+  PR would still merge into a broken base).
+- **Consequences:** + no PRs stacked on a broken base, and the fix goes first. − **throughput stops while
+  main is red. That is intentional**, but a flaky check on main pauses everyone until it is re-run. −
+  if CI is removed while red, only the owner's switch clears it. − needs the App's Checks: Read and
+  Contents: Read permissions; without them the state stays unknown and nothing is held. − commit
+  statuses (the older API) aren't read. Work already claimed is not stopped.
 
 ## Risks
 

@@ -372,6 +372,11 @@ export async function setAutoApprove(projectId: Id, enabled: boolean) {
   return call(`${p(projectId)}/auto-approve`, "PUT", { enabled: !!enabled });
 }
 
+// Main-green gate (OSF-134); owner only, the factory validates.
+export async function setMainGate(projectId: Id, enabled: boolean) {
+  return call(`${p(projectId)}/main-gate`, "PUT", { enabled: !!enabled });
+}
+
 // Auto-merge criteria (OSF-30); the factory validates.
 export async function setAutoMerge(
   projectId: Id,

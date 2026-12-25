@@ -98,6 +98,7 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 	var wg sync.WaitGroup // nosemgrep: trailofbits.go.waitgroup-wait-inside-loop.waitgroup-wait-inside-loop
 	defer wg.Wait()       // nosemgrep: trailofbits.go.waitgroup-wait-inside-loop.waitgroup-wait-inside-loop
 	started, paused := 0, false
+	var red mainRedErr // the last empty claim's reason, zero = none
 	checkPause := func() bool {
 		if p := isPaused(); p != paused {
 			paused = p
@@ -121,6 +122,14 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 			}
 			cl, err := k.claim(ctx, c, clientInfo(agentLabel(agent)))
 			if errors.Is(err, errNothing) {
+				var now mainRedErr
+				errors.As(err, &now)
+				if now != red && now.repos != "" { // once per change, not every poll
+					log.Printf("paused: %v (coding tickets wait for green CI, except those tagged fixes-main)", now)
+				} else if now != red {
+					log.Printf("no longer paused by %v", red)
+				}
+				red = now
 				break
 			} else if err != nil {
 				log.Printf("claim: %v", err)

@@ -164,8 +164,9 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 		Deployment  *github.Deployment       `json:"deployment"`
 		DeployState *github.DeploymentStatus `json:"deployment_status"`
 		Repository  struct {
-			ID       int64  `json:"id"`
-			FullName string `json:"full_name"`
+			ID            int64  `json:"id"`
+			FullName      string `json:"full_name"`
+			DefaultBranch string `json:"default_branch"`
 		} `json:"repository"`
 	}
 	if err := json.Unmarshal(body, &p); err != nil {
@@ -199,6 +200,7 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 			for _, pr := range p.CheckSuite.PullRequests {
 				s.tryMerge(ctx, p.Repository.ID, pr.Number)
 			}
+			s.mainChecked(ctx, p.Repository.ID, p.CheckSuite.HeadBranch, p.Repository.DefaultBranch)
 		}
 	case "check_run":
 		if p.CheckRun == nil || action != "created" && action != "completed" && action != "rerequested" {
@@ -211,6 +213,7 @@ func (s *Syncer) HandleEvent(ctx context.Context, routingKey string, body []byte
 			for _, pr := range p.CheckRun.PullRequests {
 				s.tryMerge(ctx, p.Repository.ID, pr.Number)
 			}
+			s.mainChecked(ctx, p.Repository.ID, p.CheckRun.CheckSuite.HeadBranch, p.Repository.DefaultBranch)
 		}
 	case "pull_request_review":
 		if p.Review == nil || p.PullRequest == nil {
