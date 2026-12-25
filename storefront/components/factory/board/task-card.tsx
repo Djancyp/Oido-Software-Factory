@@ -48,14 +48,20 @@ const CHIP_TONE: Record<ReleaseChip["kind"], string> = {
 };
 
 // Column header marks: the on_merge column and the deploy environment a column receives.
-export function ColumnMarks({ status }: { status: Pick<Status, "on_merge" | "deploy_env"> }) {
-  if (!status.on_merge && !status.deploy_env) return null;
+export function ColumnMarks({ status }: { status: Pick<Status, "on_merge" | "qa" | "deploy_env"> }) {
+  if (!status.on_merge && !status.qa && !status.deploy_env) return null;
   return (
     <span className="inline-flex items-center gap-1">
       {status.on_merge && (
         <Badge variant="outline" className="font-normal text-purple-700 dark:text-purple-400" title="Merged PRs move their task here">
           <GitMergeIcon aria-hidden />
           on merge
+        </Badge>
+      )}
+      {status.qa && (
+        <Badge variant="outline" className="font-normal text-teal-700 dark:text-teal-400" title="Tasks that pass QA move here">
+          <CheckIcon aria-hidden />
+          QA
         </Badge>
       )}
       {status.deploy_env && (

@@ -734,6 +734,7 @@ export function Board({
         task={openTask}
         projectId={pid}
         projectKey={view.project.key}
+        closeOn={view.project.close_on ?? "merge"}
         statuses={view.statuses}
         tags={view.tags}
         members={members}

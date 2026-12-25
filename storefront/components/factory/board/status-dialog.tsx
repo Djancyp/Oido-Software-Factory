@@ -32,7 +32,7 @@ const CATEGORIES = {
   done: "Done (marks tasks complete)",
 };
 
-export type StatusPatch = Pick<Status, "color" | "category" | "wip_limit" | "agent_role" | "on_merge" | "deploy_env">;
+export type StatusPatch = Pick<Status, "color" | "category" | "wip_limit" | "agent_role" | "on_merge" | "qa" | "deploy_env">;
 
 type Props = { status: Status | null; onClose: () => void; onSave: (status: Status, patch: StatusPatch) => void };
 
@@ -49,6 +49,7 @@ function StatusForm({ status, onClose, onSave }: Props & { status: Status }) {
   const [category, setCategory] = useState<StatusCategory>(status.category);
   const [agentRole, setAgentRole] = useState<AgentRole | "">(status.agent_role ?? "");
   const [onMerge, setOnMerge] = useState(Boolean(status.on_merge));
+  const [qa, setQA] = useState(Boolean(status.qa));
   return (
     <form
       className="contents"
@@ -62,6 +63,7 @@ function StatusForm({ status, onClose, onSave }: Props & { status: Status }) {
           wip_limit: wip > 0 ? wip : null,
           agent_role: category === "todo" && agentRole ? agentRole : null,
           on_merge: category === "active" && onMerge,
+          qa: category === "active" && qa,
           deploy_env: category !== "todo" ? String(f.get("deploy_env") ?? "").trim() || null : null,
         });
       }}
@@ -145,6 +147,25 @@ function StatusForm({ status, onClose, onSave }: Props & { status: Status }) {
             {category !== "active"
               ? "Only for “Active” columns."
               : "When the project closes issues on deploy or by hand, a merged PR moves its task here instead of to done. One column per project: turning it on here turns it off elsewhere."}
+          </FieldDescription>
+        </Field>
+        <Field>
+          <div className="flex items-center gap-2">
+            <Switch
+              id="status-qa"
+              checked={category === "active" && qa}
+              disabled={category !== "active"}
+              onCheckedChange={setQA}
+              aria-describedby="status-qa-desc"
+            />
+            <FieldLabel htmlFor="status-qa" className="font-normal">
+              Tasks that pass QA land here
+            </FieldLabel>
+          </div>
+          <FieldDescription id="status-qa-desc">
+            {category !== "active"
+              ? "Only for “Active” columns."
+              : "Where “QA approve” in the task panel moves a merged task. One column per project; without one it moves to the next active column."}
           </FieldDescription>
         </Field>
         <Field>

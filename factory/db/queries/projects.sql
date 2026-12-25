@@ -41,8 +41,8 @@ ORDER BY p.created_at DESC;
 WITH p AS (
     INSERT INTO projects (owner_id, name, key, close_on) VALUES ($1, $2, $3, 'deploy') RETURNING *
 ), s AS (
-    INSERT INTO board_statuses (project_id, name, color, category, position, agent_role, triage_hint, on_merge)
-    SELECT p.id, d.name, d.color, d.category::status_category, d.position, d.agent_role::agent_role, d.triage_hint, d.on_merge
+    INSERT INTO board_statuses (project_id, name, color, category, position, agent_role, triage_hint, on_merge, qa)
+    SELECT p.id, d.name, d.color, d.category::status_category, d.position, d.agent_role::agent_role, d.triage_hint, d.on_merge, d.name = 'QA passed'
     FROM p CROSS JOIN (VALUES
         ('To do',            '#87909e', 'todo',   'a1', NULL,     NULL,                                  false),
         ('Refine',           '#a855f7', 'todo',   'a2', 'refine', 'Work items that are not refined yet', false),

@@ -49,7 +49,7 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "agent.expire": (_, t) => `stopped responding; ${t} went back to the queue`,
   "agent.file": (_, t) => `filed ${t} as a follow-up`,
   "agent.progress": (_, t) => `is working on ${t}`,
-  "pr.feedback": (d, t) => `sent ${t} back to coding agents (${d?.source === "review" ? "review" : "CI"})`,
+  "pr.feedback": (d, t) => `sent ${t} back to coding agents (${d?.source === "review" ? "review" : d?.source === "qa" ? "QA" : "CI"})`,
   "pr.linked": (d, t) => `linked PR${pr(d)} to ${t}`,
   "pr.open": (d, t) => `reopened PR${pr(d)} for ${t}`,
   "pr.closed": (d, t) => `closed PR${pr(d)} for ${t}`,
@@ -66,7 +66,11 @@ const TEXT: Record<string, (d: Detail, t: string) => string> = {
   "task.move": (d, t) => `moved ${t} from ${d?.from} to ${d?.to}`,
   "task.delete": (_, t) => `deleted ${t}`,
   "task.approve": (_, t) => `approved ${t} for coding agents`,
-  "task.requeue": (_, t) => `sent ${t} back to refining: it was edited after refinement`,
+  "task.qa": (d, t) =>
+    d?.result === "fail" ? `failed the QA of ${t}` : `passed the QA of ${t}${d?.override ? `, overriding ${d.unticked} unticked criteria: ${d.override}` : ""}`,
+  "task.release": (_, t) => `marked ${t} as released`,
+  "task.acceptance": (d, t) => `${d?.done ? "ticked" : "unticked"} an acceptance criterion of ${t}`,
+  "task.requeue":(_, t) => `sent ${t} back to refining: it was edited after refinement`,
   "task.flag": (d, t) => `flagged ${t} as stuck (${String(d?.flag).replaceAll("_", " ")})`,
   "task.unflag": (d, t) => `cleared a stuck flag on ${t} (${String(d?.flag).replaceAll("_", " ")})`,
   "task.bulk_move": (d) => `moved ${tickets(d)} to ${d?.to}`,
@@ -128,7 +132,7 @@ export function describe(e: Described) {
 export const quote = (e: Described) =>
   e.action === "task.comment"
     ? String(e.detail?.excerpt ?? "")
-    : e.action.startsWith("agent.") || e.action === "pr.feedback"
+    : e.action.startsWith("agent.") || e.action === "pr.feedback" || (e.action === "task.qa" && e.detail?.result === "pass") // a fail's note is on its pr.feedback
       ? e.detail?.note || e.detail?.summary || ""
       : "";
 

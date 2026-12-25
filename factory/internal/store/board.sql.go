@@ -177,6 +177,21 @@ func (q *Queries) ClearOnMerge(ctx context.Context, arg ClearOnMergeParams) erro
 	return err
 }
 
+const clearQA = `-- name: ClearQA :exec
+UPDATE board_statuses SET qa = false WHERE project_id = $1 AND id <> $2 AND qa
+`
+
+type ClearQAParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	ID        pgtype.UUID `json:"id"`
+}
+
+// At most one qa column per project (OSF-129), like on_merge.
+func (q *Queries) ClearQA(ctx context.Context, arg ClearQAParams) error {
+	_, err := q.db.Exec(ctx, clearQA, arg.ProjectID, arg.ID)
+	return err
+}
+
 const countBoardTasks = `-- name: CountBoardTasks :many
 SELECT status_id, count(*)::int AS total FROM tasks
 WHERE project_id = $1 AND ($2::bool OR archived_at IS NULL)
@@ -228,7 +243,7 @@ func (q *Queries) CountStatuses(ctx context.Context, projectID pgtype.UUID) (int
 const createStatus = `-- name: CreateStatus :one
 INSERT INTO board_statuses (project_id, name, color, category, wip_limit, position)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge, deploy_env
+RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge, deploy_env, qa
 `
 
 type CreateStatusParams struct {
@@ -262,6 +277,7 @@ func (q *Queries) CreateStatus(ctx context.Context, arg CreateStatusParams) (Boa
 		&i.AgentRole,
 		&i.OnMerge,
 		&i.DeployEnv,
+		&i.Qa,
 	)
 	return i, err
 }
@@ -473,7 +489,7 @@ func (q *Queries) GetAgentTokenOwner(ctx context.Context, arg GetAgentTokenOwner
 }
 
 const getStatus = `-- name: GetStatus :one
-SELECT id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge, deploy_env FROM board_statuses WHERE id = $1 AND project_id = $2
+SELECT id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge, deploy_env, qa FROM board_statuses WHERE id = $1 AND project_id = $2
 `
 
 type GetStatusParams struct {
@@ -496,6 +512,7 @@ func (q *Queries) GetStatus(ctx context.Context, arg GetStatusParams) (BoardStat
 		&i.AgentRole,
 		&i.OnMerge,
 		&i.DeployEnv,
+		&i.Qa,
 	)
 	return i, err
 }
@@ -829,7 +846,7 @@ func (q *Queries) ListStatusTaskPage(ctx context.Context, arg ListStatusTaskPage
 
 const listStatuses = `-- name: ListStatuses :many
 
-SELECT s.id, s.project_id, s.name, s.color, s.category, s.wip_limit, s.position, s.triage_hint, s.agent_role, s.on_merge, s.deploy_env FROM board_statuses s
+SELECT s.id, s.project_id, s.name, s.color, s.category, s.wip_limit, s.position, s.triage_hint, s.agent_role, s.on_merge, s.deploy_env, s.qa FROM board_statuses s
 JOIN projects p ON p.id = s.project_id
 WHERE s.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 ORDER BY s.position
@@ -862,6 +879,7 @@ func (q *Queries) ListStatuses(ctx context.Context, arg ListStatusesParams) ([]B
 			&i.AgentRole,
 			&i.OnMerge,
 			&i.DeployEnv,
+			&i.Qa,
 		); err != nil {
 			return nil, err
 		}
@@ -1058,7 +1076,7 @@ func (q *Queries) LockProject(ctx context.Context, arg LockProjectParams) (LockP
 }
 
 const moveStatus = `-- name: MoveStatus :one
-UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge, deploy_env
+UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge, deploy_env, qa
 `
 
 type MoveStatusParams struct {
@@ -1082,6 +1100,7 @@ func (q *Queries) MoveStatus(ctx context.Context, arg MoveStatusParams) (BoardSt
 		&i.AgentRole,
 		&i.OnMerge,
 		&i.DeployEnv,
+		&i.Qa,
 	)
 	return i, err
 }
@@ -1315,9 +1334,9 @@ func (q *Queries) TaskPosition(ctx context.Context, arg TaskPositionParams) (str
 }
 
 const updateStatus = `-- name: UpdateStatus :one
-UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7, on_merge = $8, deploy_env = $9
+UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7, on_merge = $8, deploy_env = $9, qa = $10
 WHERE id = $1 AND project_id = $2
-RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge, deploy_env
+RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge, deploy_env, qa
 `
 
 type UpdateStatusParams struct {
@@ -1330,6 +1349,7 @@ type UpdateStatusParams struct {
 	AgentRole NullAgentRole  `json:"agent_role"`
 	OnMerge   bool           `json:"on_merge"`
 	DeployEnv pgtype.Text    `json:"deploy_env"`
+	Qa        bool           `json:"qa"`
 }
 
 func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (BoardStatus, error) {
@@ -1343,6 +1363,7 @@ func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (Boa
 		arg.AgentRole,
 		arg.OnMerge,
 		arg.DeployEnv,
+		arg.Qa,
 	)
 	var i BoardStatus
 	err := row.Scan(
@@ -1357,6 +1378,7 @@ func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (Boa
 		&i.AgentRole,
 		&i.OnMerge,
 		&i.DeployEnv,
+		&i.Qa,
 	)
 	return i, err
 }

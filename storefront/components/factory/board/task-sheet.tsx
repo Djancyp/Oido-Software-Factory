@@ -68,9 +68,11 @@ import { markdown } from "./markdown";
 import {
   PRIORITY,
   holdText,
+  releaseStep,
   subtaskProgress,
   unpredicted,
   type AgentEvent,
+  type CloseOn,
   type DepInfo,
   type DepRef,
   type IssueLink,
@@ -86,11 +88,13 @@ import {
   type TaskTriage,
   type TriageAction,
 } from "./model";
+import { Acceptance, QAGate } from "./qa-gate";
 import { TaskChecklist } from "./task-checklist";
 
 type SheetProps = {
   projectId: string;
   projectKey: string;
+  closeOn: CloseOn;
   statuses: Status[];
   tags: Tag[];
   members: Member[];
@@ -113,7 +117,7 @@ const RELEASE_DATE: Intl.DateTimeFormatOptions = { dateStyle: "medium" };
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
 // refresh(). Inputs are uncontrolled, so a save never overwrites typing in another field.
-export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
+export function TaskSheet({ open, task, projectId, projectKey, closeOn, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, onMove, onClose }: SheetProps & { open: boolean; task: OpenTask }) {
   // focus the panel, not the title: opening a task is for reading first
   const panel = useRef<HTMLDivElement>(null);
   return (
@@ -131,6 +135,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, m
               task={task}
               projectId={projectId}
               projectKey={projectKey}
+              closeOn={closeOn}
               statuses={statuses}
               tags={tags}
               members={members}
@@ -152,7 +157,7 @@ export function TaskSheet({ open, task, projectId, projectKey, statuses, tags, m
   );
 }
 
-function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, onMove, onClose }: SheetProps & { task: TaskDetail }) {
+function TaskForm({ task, projectId, projectKey, closeOn, statuses, tags, members, me, syncedRepos, triageEnabled, deps, queue, prs, allTasks, taskHref, onMove, onClose }: SheetProps & { task: TaskDetail }) {
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const run = (fn: () => Promise<Result | undefined>) =>
@@ -383,6 +388,18 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
           onClearParent={() => run(() => updateTask(projectId, task.id, { parent_id: null }))}
         />
 
+        <Acceptance projectId={projectId} taskId={task.id} items={task.acceptance ?? []} disabled={pending} run={run} />
+        <QAGate
+          projectId={projectId}
+          taskId={task.id}
+          step={archived ? null : releaseStep(statuses, task.status_id, closeOn)}
+          unticked={(task.acceptance ?? []).filter((a) => !a.done).length}
+          owner={members.some((m) => m.id === me && m.owner)}
+          statusName={statusName}
+          disabled={pending}
+          run={run}
+        />
+
         <TaskChecklist projectId={projectId} taskId={task.id} items={task.checklist ?? []} disabled={pending} run={run} />
 
         {task.attachments && (
@@ -501,7 +518,8 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
                   </li>
                 ))}
               </ul>
-              <FieldDescription>Linked because the title or branch names {projectKey}-{task.number}. Merging moves the task to Done.</FieldDescription>
+              <FieldDescription>Linked because the title or branch names {projectKey}-{task.number}. Merging moves the task to{" "}
+                {(closeOn !== "merge" && statuses.find((s) => s.on_merge)?.name) || "Done"}.</FieldDescription>
             </Field>
           )}
 
@@ -888,7 +906,7 @@ function AgentActivity({ events }: { events: AgentEvent[] }) {
             <div className="flex items-baseline justify-between gap-3">
               <span>
                 <span className="font-medium">
-                  {e.kind === "feedback" ? (e.detail?.source === "review" ? "Review" : "CI") : e.agent || "A revoked agent"}
+                  {e.kind === "feedback" && e.detail?.source !== "qa" ? (e.detail?.source === "review" ? "Review" : "CI") : e.agent || "A revoked agent"}
                 </span>{" "}
                 {AGENT_EVENT[e.kind] ?? e.kind}
                 {e.kind === "release" && e.detail?.reason && `: ${RELEASE_REASON[e.detail.reason] ?? e.detail.reason}`}

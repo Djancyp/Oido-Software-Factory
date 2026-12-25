@@ -415,6 +415,7 @@ type BoardStatus struct {
 	AgentRole  NullAgentRole  `json:"agent_role"`
 	OnMerge    bool           `json:"on_merge"`
 	DeployEnv  pgtype.Text    `json:"deploy_env"`
+	Qa         bool           `json:"qa"`
 }
 
 type ChecklistItem struct {
@@ -632,6 +633,14 @@ type Task struct {
 	ApprovedAt       pgtype.Timestamptz `json:"approved_at"`
 	ApprovedBy       pgtype.UUID        `json:"approved_by"`
 	ParentID         pgtype.UUID        `json:"parent_id"`
+}
+
+type TaskAcceptance struct {
+	TaskID    pgtype.UUID `json:"task_id"`
+	ProjectID pgtype.UUID `json:"project_id"`
+	Ord       int32       `json:"ord"`
+	Text      string      `json:"text"`
+	Done      bool        `json:"done"`
 }
 
 type TaskAssignee struct {

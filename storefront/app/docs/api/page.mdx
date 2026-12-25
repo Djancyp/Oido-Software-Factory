@@ -60,7 +60,7 @@ Internal port only (not routed by Traefik): `POST /internal/installations/{id}/t
 | GET | `/projects/{id}/board` | `{statuses, tags, tasks, task_counts, task_pages, deps, ready, claims, github, triage, …}`. `tasks` is the first page of each status (`?limit=`, default 25, max 50); `task_counts[status_id].total`, `task_pages[status_id]` = `{next_cursor, has_more}`. `?archived=1` includes archived |
 | GET | `/projects/{id}/tasks` | Next page of one status: `?status_id=` (required), `cursor`, `limit` (default 25, max 50), `archived=1` → `{tasks, next_cursor, has_more}`. Bad status_id, limit or cursor → 400, foreign status → 404 |
 | POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
-| PATCH | `/projects/{id}/statuses/{sid}` | `name, color, category, wip_limit, triage_hint, agent_role` |
+| PATCH | `/projects/{id}/statuses/{sid}` | `name, color, category, wip_limit, triage_hint, agent_role, on_merge, qa, deploy_env` |
 | POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (`null` = first) |
 | DELETE | `/projects/{id}/statuses/{sid}` | 409 if not empty or last |
 | POST | `/projects/{id}/tasks` | `{title, status_id, …}` → 201, on top of its column |
@@ -70,6 +70,9 @@ Internal port only (not routed by Traefik): `POST /internal/installations/{id}/t
 | POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` |
 | DELETE | `/projects/{id}/tasks/{tid}` | 409 if linked to an issue |
 | POST | `/projects/{id}/tasks/{tid}/approve` | Approve a held task |
+| POST | `/projects/{id}/tasks/{tid}/qa` | `{result: "pass"\|"fail", note?, override?}` on a merged task. `fail` needs `note`. `pass` with unticked acceptance criteria → 422, unless the owner sends `override` (a reason; others 403). 409 if not merged or already passed |
+| POST | `/projects/{id}/tasks/{tid}/release` | Move a task that passed QA to the first done column. 409 before QA, or when the project closes issues on merge |
+| PUT | `/projects/{id}/tasks/{tid}/acceptance/{ord}` | `{done}`: tick an acceptance criterion (`acceptance[]` of the task) → 204 |
 | POST | `/projects/{id}/tasks/{tid}/issue` | `{repo_id}`: create a GitHub issue from the task |
 | PUT / DELETE | `/projects/{id}/tasks/{tid}/blockers/{bid}` | Add / remove a dependency. 409 on a cycle |
 | POST | `/projects/{id}/tags` | `{name, color}` |

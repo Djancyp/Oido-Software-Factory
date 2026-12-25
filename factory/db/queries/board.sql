@@ -31,7 +31,7 @@ VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
 -- name: UpdateStatus :one
-UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7, on_merge = $8, deploy_env = $9
+UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7, on_merge = $8, deploy_env = $9, qa = $10
 WHERE id = $1 AND project_id = $2
 RETURNING *;
 
@@ -39,6 +39,10 @@ RETURNING *;
 -- the flag on one column first clears it on the others.
 -- name: ClearOnMerge :exec
 UPDATE board_statuses SET on_merge = false WHERE project_id = $1 AND id <> $2 AND on_merge;
+
+-- At most one qa column per project (OSF-129), like on_merge.
+-- name: ClearQA :exec
+UPDATE board_statuses SET qa = false WHERE project_id = $1 AND id <> $2 AND qa;
 
 -- At most one column per deploy environment (OSF-128): mapping an
 -- environment to one column first unmaps it from the others.

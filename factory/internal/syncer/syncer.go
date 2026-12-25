@@ -800,6 +800,10 @@ func (s *Syncer) ApplyPullRequest(ctx context.Context, repoID int64, pr github.P
 				if state != "merged" || t.Category == store.StatusCategoryDone {
 					return nil
 				}
+				// a replayed event of the merge a person failed in QA (OSF-129)
+				if failed, err := q.QAFailed(ctx, t.ID); err != nil || failed {
+					return err
+				}
 				target, err := q.MergeTarget(ctx, t.ID)
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil // no done / on_merge column, or already past it

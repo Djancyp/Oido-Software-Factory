@@ -1206,6 +1206,9 @@ func refine(ctx context.Context, q *store.Queries, c store.TaskClaim, summary st
 	}); err != nil {
 		return err
 	}
+	if err := setAcceptance(ctx, q, c.ProjectID, c.TaskID, b.Acceptance); err != nil {
+		return err
+	}
 	superseded, err := q.SupersedeTriageSuggestions(ctx, c.TaskID)
 	if err != nil {
 		return err
