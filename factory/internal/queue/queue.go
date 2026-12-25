@@ -23,7 +23,36 @@ const (
 	Suggestions   = "suggestions" // open disposition suggestions (not a ticket, duplicate, not actionable) to review
 	Approval      = "approval"    // refined as risky: a person must approve
 	Overlap       = "overlap"     // touches paths a coding agent is changing now
+	MainRed       = "main_red"    // CI fails on the branch it would start from
 )
+
+// RedMain names the red repo that holds t back (ADR-P10), "" when none does.
+// An issue task belongs to its issue's repo. A board task names no repo: it
+// waits only when every repo of the project is red (with one repo, the usual
+// case, when that one is). A fixes-main task is what turns main green, so it
+// always passes, as does everything when the project's gate is off.
+func RedMain(t store.QueueFactsRow, mains []store.ProjectMainsRow) string {
+	if t.Role != store.AgentRoleCode || t.FixesMain {
+		return ""
+	}
+	red := ""
+	for _, m := range mains {
+		isRed := m.MainGate && m.State == "failure"
+		switch {
+		case t.IssueRepo == m.FullName:
+			if isRed {
+				return m.FullName
+			}
+			return ""
+		case t.IssueRepo != "":
+		case !isRed:
+			return ""
+		case red == "":
+			red = m.FullName
+		}
+	}
+	return red
+}
 
 // NeedsApproval is the policy gate after refining (pipeline.md): high blast
 // radius, or a touched path overlapping a protected one, needs a person's OK;
@@ -71,14 +100,16 @@ type Entry struct {
 	store.QueueFactsRow
 	Rank    int      `json:"rank,omitempty"` // 1 = next; 0 = held back
 	Reasons []string `json:"reasons"`
+	MainRed string   `json:"main_red,omitempty"` // the red repo behind reason main_red
 }
 
 // Gate lists why t can't be handed out; empty = ready. busy: paths coding
 // agents hold right now; a coding task touching them waits, so two
 // developers don't land in the same files (pipeline.md step 5). Refine columns feed
 // refining agents, which make a ticket actionable and find its blockers, so
-// they only wait for a person to review triage's suggestions.
-func Gate(t store.QueueFactsRow, busy []string) []string {
+// they only wait for a person to review triage's suggestions. mains: the CI
+// state of the project's repos (RedMain); nil skips that check.
+func Gate(t store.QueueFactsRow, busy []string, mains []store.ProjectMainsRow) []string {
 	r := []string{}
 	if t.Role == store.AgentRoleRefine {
 		if t.OpenSuggestions > 0 {
@@ -107,22 +138,25 @@ func Gate(t store.QueueFactsRow, busy []string) []string {
 	if Overlaps(t.Touches, busy) {
 		r = append(r, Overlap)
 	}
+	if RedMain(t, mains) != "" {
+		r = append(r, MainRed)
+	}
 	return r
 }
 
 // Rank returns ready tasks first, best first, then held-back ones by board
-// order. Ranks count per role: each role has its own rank 1. Order: priority,
-// due within DueSoon (earliest first), how many open tasks it unblocks, lower
+// order. Ranks count per role: each role has its own rank 1. Order: tasks
+// tagged fixes-main (a broken base stops everyone), priority, due within DueSoon (earliest first), how many open tasks it unblocks, lower
 // blast radius (unrefined counts as medium), column position, card position.
 // Card position last means dragging a card up is the human override.
-func Rank(facts []store.QueueFactsRow, busy []string, today time.Time) []Entry {
+func Rank(facts []store.QueueFactsRow, busy []string, mains []store.ProjectMainsRow, today time.Time) []Entry {
 	soon := today.AddDate(0, 0, DueSoon)
 	due := func(t store.QueueFactsRow) (bool, time.Time) {
 		return t.DueAt.Valid && !t.DueAt.Time.After(soon), t.DueAt.Time
 	}
 	out := make([]Entry, len(facts))
 	for i, f := range facts {
-		out[i] = Entry{QueueFactsRow: f, Reasons: Gate(f, busy)}
+		out[i] = Entry{QueueFactsRow: f, Reasons: Gate(f, busy, mains), MainRed: RedMain(f, mains)}
 	}
 	slices.SortStableFunc(out, func(a, b Entry) int {
 		if ra, rb := len(a.Reasons) == 0, len(b.Reasons) == 0; ra != rb {
@@ -131,6 +165,12 @@ func Rank(facts []store.QueueFactsRow, busy []string, today time.Time) []Entry {
 			}
 			return 1
 		} else if ra {
+			if a.FixesMain != b.FixesMain {
+				if a.FixesMain {
+					return -1
+				}
+				return 1
+			}
 			if c := prio(a.Priority) - prio(b.Priority); c != 0 {
 				return c
 			}

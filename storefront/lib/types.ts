@@ -16,6 +16,7 @@ export type Project = {
   protected_paths: string[];
   check_categories: Record<string, "static" | "dynamic" | "other">; // check run name (lower case) →
   auto_approve: boolean;
+  main_gate?: boolean; // code claims pause while the base branch's CI is red (pipeline.md ADR-P10)
   auto_merge_enabled: boolean;
   auto_merge_max_blast: "low" | "medium" | "high";
   auto_merge_require_approval: boolean;

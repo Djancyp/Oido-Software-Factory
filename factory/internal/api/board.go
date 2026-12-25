@@ -199,8 +199,18 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
+	mains, err := s.Q.ProjectMains(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	mainRed := []map[string]any{} // the banner: repos whose base branch CI is red
+	for _, m := range mains {
+		if m.State == "failure" {
+			mainRed = append(mainRed, map[string]any{"repo": m.FullName, "branch": m.Branch, "sha": m.Sha, "url": m.Url, "since": m.Since})
+		}
+	}
 	ready := map[string]any{} // task id → {role, rank, reasons}, tasks in agent columns only
-	for _, e := range queue.Rank(facts, busy, today()) {
+	for _, e := range queue.Rank(facts, busy, mains, today()) {
 		ready[e.ID.String()] = map[string]any{"role": e.Role, "rank": e.Rank, "reasons": e.Reasons}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -219,6 +229,8 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"deploys":     deploys, // task id → [{environment, state, at}]
 		"flags":       flags,   // task id → [{task_id, kind, since, status_id}]
 		"checklist":   checklist,
+		"main_gate":   p.MainGate,
+		"main_red":    mainRed, // [{repo, branch, sha, url, since}], shown whether or not the gate is on
 		"triage":      map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})
 }
@@ -1156,7 +1168,11 @@ func (s *Server) getReady(w http.ResponseWriter, r *http.Request) {
 	if s.boardErr(w, r, err, "") {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": orEmpty(queue.Rank(facts, busy, today()))})
+	mains, err := s.Q.ProjectMains(ctx, pid)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": orEmpty(queue.Rank(facts, busy, mains, today()))})
 }
 
 // today in UTC, like due_at dates.

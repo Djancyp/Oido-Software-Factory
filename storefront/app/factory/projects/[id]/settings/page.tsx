@@ -10,6 +10,7 @@ import { AutoApprove } from "@/components/factory/auto-approve";
 import { AutoMerge } from "@/components/factory/auto-merge";
 import { FilingCaps } from "@/components/factory/filing-caps";
 import { CheckCategories } from "@/components/factory/check-categories";
+import { MainGate } from "@/components/factory/main-gate";
 import { ProtectedPaths } from "@/components/factory/protected-paths";
 import { ReleaseSettings } from "@/components/factory/release-settings";
 import { TriageHints, TriageKey } from "@/components/factory/triage-settings";
@@ -166,6 +167,7 @@ export default async function SettingsPage({ params }: PageProps<"/factory/proje
             <AgentTokens projectId={id} tokens={(tokens.status === 200 && tokens.data) || []} isOwner={isOwner} />
             {isOwner && <ProtectedPaths projectId={id} paths={project.protected_paths ?? []} />}
             {isOwner && <AutoApprove projectId={id} enabled={project.auto_approve} />}
+            {isOwner && <MainGate projectId={id} enabled={project.main_gate ?? true} />}
             {isOwner && <CheckCategories projectId={id} categories={project.check_categories ?? {}} />}
             {isOwner && <AutoMerge projectId={id} project={project} />}
             {isOwner && <FilingCaps projectId={id} project={project} />}

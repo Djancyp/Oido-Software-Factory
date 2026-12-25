@@ -612,6 +612,40 @@ func TestConfigPerRepo(t *testing.T) {
 	}
 }
 
+// An empty claim's X-Claim-Reason (main-green gate, OSF-134) reaches the
+// person or agent, and still counts as "nothing ready".
+func TestClaimMainRed(t *testing.T) {
+	reason := "main_red: acme/a, acme/b"
+	var query string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		if reason != "" {
+			w.Header().Set("X-Claim-Reason", reason)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	c := newClient(config{URL: srv.URL, Token: "osf_x"})
+	_, err := c.claim(context.Background(), "any", nil, nil)
+	if !errors.Is(err, errNothing) || err.Error() != "main red in acme/a, acme/b" {
+		t.Fatalf("red claim: %v", err)
+	}
+	s := &mcpServer{ctx: context.Background(), c: c}
+	if out, err := s.call("claim_next", nil); err != nil || !strings.Contains(out, "main red in acme/a, acme/b") {
+		t.Fatalf("claim_next while red: %q %v", out, err)
+	}
+	t.Setenv("OSF_URL", srv.URL)
+	t.Setenv("OSF_TOKEN", "osf_x")
+	if err := run(context.Background(), "next", []string{"--ignore-main-red"}); err != nil || query != "main_gate=off&role=code" {
+		t.Fatalf("next --ignore-main-red: %q %v", query, err)
+	}
+	reason = ""
+	var red mainRedErr
+	if _, err := c.claim(context.Background(), "any", nil, nil); !errors.Is(err, errNothing) || errors.As(err, &red) {
+		t.Fatalf("green, empty claim: %v", err)
+	}
+}
+
 // osf mcp picks up a login made while it runs: no ticket held → the login
 // for its directory is read again before each call (ADR-Q07).
 func TestMCPReloadsLogin(t *testing.T) {

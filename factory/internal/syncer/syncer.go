@@ -32,7 +32,7 @@ type Syncer struct {
 
 	kick chan struct{}
 
-	prPausedUntil time.Time // PR reconcile waits out a GitHub rate limit; only Run's goroutine touches it
+	prPausedUntil time.Time // PR reconcile and the main status poll wait out a GitHub rate limit; only Run's goroutine touches it
 }
 
 func New(db *pgxpool.Pool, gh *github.Client) *Syncer {
@@ -66,6 +66,7 @@ func (s *Syncer) Run(ctx context.Context) {
 			lastReconcile = time.Now()
 			s.ReconcileDue(ctx)
 			s.ReconcilePRsDue(ctx)
+			s.ReadMainsDue(ctx)
 			if n, err := s.Q.PruneDeliveries(ctx); err != nil {
 				slog.Warn("prune processed deliveries", "err", err)
 			} else if n > 0 {

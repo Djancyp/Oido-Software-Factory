@@ -818,6 +818,145 @@ func TestClaimRepos(t *testing.T) {
 	}
 }
 
+// Main-green gate (OSF-134, ADR-P10): with main red a code claim gets nothing
+// and says why, a fixes-main ticket still goes out, green resumes, and the
+// owner (per project) or a person (per claim) can override.
+func TestClaimMainGate(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	logToTest(t)
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var alice, bob string
+	for _, u := range []*string{&alice, &bob} {
+		pool.QueryRow(ctx, "INSERT INTO users (name) VALUES ('t') RETURNING id::text").Scan(u)
+		defer pool.Exec(ctx, "DELETE FROM users WHERE id = $1", *u)
+	}
+	n := time.Now().UnixNano()
+	inst, repo := n, n+1
+	defer pool.Exec(ctx, "DELETE FROM github_installations WHERE id = $1", inst)
+	exec("INSERT INTO github_installations (id, account_login, account_type) VALUES ($1, 'a', 'User')", inst)
+	exec("INSERT INTO installation_repos (installation_id, repo_id, full_name, private) VALUES ($1, $2, 'a/x', false)", inst, repo)
+
+	srv := &Server{Q: store.New(pool), DB: pool}
+	owner, agentAPI := srv.Routes(), srv.AgentRoutes()
+	do := func(user, method, path, body string, want int, out any) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-User-Id", user)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		owner.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s: %d %q, want %d", method, path, rec.Code, rec.Body, want)
+		}
+		if out != nil {
+			if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var proj, tok struct{ ID, Token string }
+	do(alice, "POST", "/projects", `{"name":"Gate"}`, 201, &proj)
+	P := "/projects/" + proj.ID
+	exec("INSERT INTO project_repos (project_id, installation_id, github_repo_id) VALUES ($1, $2, $3)", proj.ID, inst, repo)
+	do(alice, "POST", P+"/agent-tokens", `{"name":"d"}`, 201, &tok)
+	type board struct {
+		Statuses []struct{ ID string }
+		MainGate bool                                        `json:"main_gate"`
+		MainRed  []struct{ Repo, Branch, URL, Since string } `json:"main_red"`
+		Ready    map[string]struct{ Reasons []string }
+	}
+	var b board
+	do(alice, "GET", P+"/board", "", 200, &b)
+	if !b.MainGate || len(b.MainRed) != 0 {
+		t.Fatalf("new project: gate %v, red %v", b.MainGate, b.MainRed)
+	}
+	mk := func(title string) string {
+		var x struct{ ID string }
+		do(alice, "POST", P+"/tasks", fmt.Sprintf(`{"title":"%s","status_id":"%s","priority":"normal"}`, title, b.Statuses[2].ID), 201, &x)
+		do(alice, "PATCH", P+"/tasks/"+x.ID, `{"actionable":true}`, 200, nil)
+		return x.ID
+	}
+	claim := func(what, q, wantID, wantReason string) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/agent/claim"+q, nil)
+		req.Header.Set("Authorization", "Bearer "+tok.Token)
+		rec := httptest.NewRecorder()
+		agentAPI.ServeHTTP(rec, req)
+		var c struct{ Task struct{ ID string } }
+		json.Unmarshal(rec.Body.Bytes(), &c)
+		wantCode := 200
+		if wantID == "" {
+			wantCode = 204
+		}
+		if got := rec.Header().Get("X-Claim-Reason"); rec.Code != wantCode || c.Task.ID != wantID || got != wantReason {
+			t.Fatalf("%s: %d task %q reason %q, want %d %q %q", what, rec.Code, c.Task.ID, got, wantCode, wantID, wantReason)
+		}
+	}
+	main := func(state string) {
+		t.Helper()
+		exec(`INSERT INTO repo_main_status (project_id, github_repo_id, branch, state, url) VALUES ($1, $2, 'main', $3, 'https://ci/1')
+			ON CONFLICT (project_id, github_repo_id) DO UPDATE SET
+				branch = EXCLUDED.branch, state = EXCLUDED.state, url = EXCLUDED.url, updated_at = now()`, proj.ID, repo, state)
+	}
+
+	claim("empty queue", "", "", "")
+	main("failure")
+	claim("red, but nothing waits", "", "", "")
+	one := mk("one")
+	claim("red", "", "", "main_red: a/x")
+	claim("red, osf run", "?role=any&repos=a/x", "", "main_red: a/x")
+	claim("red, refining", "?role=refine", "", "")
+	do(alice, "GET", P+"/board", "", 200, &b)
+	if len(b.MainRed) != 1 || b.MainRed[0].Repo != "a/x" || b.MainRed[0].Branch != "main" || b.MainRed[0].URL != "https://ci/1" || b.MainRed[0].Since == "" ||
+		!slices.Equal(b.Ready[one].Reasons, []string{"main_red"}) {
+		t.Fatalf("board while red: %+v, ready %v", b.MainRed, b.Ready[one])
+	}
+
+	fix := mk("fix the build")
+	exec("INSERT INTO tags (project_id, name, color) VALUES ($1, 'Fixes-Main', '#87909e')", proj.ID)
+	exec("INSERT INTO task_tags (project_id, task_id, tag_id) SELECT project_id, $2, id FROM tags WHERE project_id = $1", proj.ID, fix)
+	claim("fixes-main", "", fix, "")
+	claim("still red", "", "", "main_red: a/x")
+
+	main("success")
+	claim("green", "", one, "")
+
+	main("failure")
+	two := mk("two")
+	claim("red again", "", "", "main_red: a/x")
+	claim("a person's override", "?main_gate=off", two, "")
+	var gate string
+	pool.QueryRow(ctx, "SELECT detail->>'main_gate' FROM audit_events WHERE task_id = $1 AND action = 'agent.claim'", two).Scan(&gate)
+	if gate != "off" {
+		t.Fatalf("override not in the claim event: %q", gate)
+	}
+
+	three := mk("three")
+	do(bob, "PUT", P+"/main-gate", `{"enabled":false}`, 404, nil)
+	do(alice, "PUT", P+"/main-gate", `{}`, 400, nil)
+	claim("refused writes left the gate on", "", "", "main_red: a/x")
+	do(alice, "PUT", P+"/main-gate", `{"enabled":false}`, 200, nil)
+	do(alice, "GET", P+"/board", "", 200, &b)
+	if b.MainGate || len(b.MainRed) != 1 {
+		t.Fatalf("gate off: gate %v, banner %v", b.MainGate, b.MainRed)
+	}
+	claim("gate off", "", three, "")
+}
+
 // ?role=refine&key= (MCP refine_bulk, OSF-44): exactly that ticket, only if
 // it is ready for refining in the token's project; the unkeyed claim is
 // unchanged.

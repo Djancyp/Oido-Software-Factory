@@ -58,6 +58,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("PUT /projects/{id}/check-categories", requireUser(s.setCheckCategories))
 	mux.Handle("PUT /projects/{id}/auto-merge", requireUser(s.setAutoMerge))
 	mux.Handle("PUT /projects/{id}/auto-approve", requireUser(s.setAutoApprove))
+	mux.Handle("PUT /projects/{id}/main-gate", requireUser(s.setMainGate))
 	mux.Handle("PUT /projects/{id}/filing-caps", requireUser(s.setFilingCaps))
 	mux.Handle("PUT /projects/{id}/watchdog", requireUser(s.setWatchdog)) // watchdog.go
 	mux.Handle("PUT /projects/{id}/repos/{repo_id}", requireUser(s.freshLogin(s.allocateRepo)))
@@ -342,6 +343,35 @@ func (s *Server) setAutoApprove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
+// setMainGate: {"enabled"} (owner). On by default: code claims pause while
+// CI is red on the branch agents start from (OSF-134, pipeline.md ADR-P10).
+func (s *Server) setMainGate(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathUUID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		Enabled *bool `json:"enabled"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&b) != nil || b.Enabled == nil {
+		http.Error(w, "need enabled (true | false)", http.StatusBadRequest)
+		return
+	}
+	var p store.Project
+	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
+		if p, err = q.SetMainGate(r.Context(), store.SetMainGateParams{ID: id, OwnerID: userID(r.Context()), MainGate: *b.Enabled}); err != nil {
+			return err
+		}
+		return record(r, q, id, noTask, "project.main_gate", map[string]any{"enabled": p.MainGate})
+	})
+	if s.writeErr(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
 // setAutoMerge: {"enabled", "max_blast_radius", "require_approval", "method"}
 // (owner). With it on, the factory merges a task's PR once every criterion
 // holds (OSF-30, pipeline.md ADR-P05). All four fields are required.
@@ -520,9 +550,13 @@ func (s *Server) setBaseBranch(w http.ResponseWriter, r *http.Request, pid pgtyp
 		audited = branch.String
 	}
 	n, err := s.recordedRows(r, pid, noTask, "repo.base_branch", map[string]any{"repo_id": repoID, "base_branch": audited}, func(q *store.Queries) (int64, error) {
-		return q.SetProjectRepoBaseBranch(r.Context(), store.SetProjectRepoBaseBranchParams{
+		n, err := q.SetProjectRepoBaseBranch(r.Context(), store.SetProjectRepoBaseBranchParams{
 			BaseBranch: branch, ProjectID: pid, OwnerID: userID(r.Context()), RepoID: repoID,
 		})
+		if err != nil || n == 0 {
+			return n, err
+		}
+		return n, q.ForgetMainStatus(r.Context(), store.ForgetMainStatusParams{ProjectID: pid, GithubRepoID: repoID})
 	})
 	if s.writeErr(w, r, err) {
 		return

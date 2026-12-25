@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -24,7 +25,8 @@ const usage = `osf: claim and work factory tickets
 
   osf login --url https://<domain>/api/factory [--no-browser]   approve this machine in the browser
   osf login --url https://<domain>/api/factory --token osf_…    or paste a token (CI, headless)
-  osf next [--role code|refine] [--no-git]   claim a ticket, write .osf/task.md, check out its branch
+  osf next [--role code|refine] [--no-git] [--ignore-main-red]
+                                             claim a ticket, write .osf/task.md, check out its branch
   osf heartbeat [--note "running tests"]     keep the claim alive (runs until Ctrl-C); --note: report progress once and exit
   osf done --summary "…" [--pr-url URL] [--no-push] [--check "npm test: pass"]…
   osf done --refine refinement.json          hand back a refinement
@@ -119,11 +121,20 @@ func run(ctx context.Context, cmd string, args []string) error {
 	case "next":
 		role := fs.String("role", "code", "code or refine")
 		noGit := fs.Bool("no-git", false, "don't check out the branch")
+		ignoreRed := fs.Bool("ignore-main-red", false, "claim even while the default branch's CI is red (your call; recorded on the ticket)")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		cl, err := c.claim(ctx, *role, clientInfo(""), nil)
-		if errors.Is(err, errNothing) {
+		q := url.Values{"role": {*role}}
+		if *ignoreRed {
+			q.Set("main_gate", "off")
+		}
+		cl, err := c.claimQuery(ctx, q, clientInfo(""))
+		var red mainRedErr
+		if errors.As(err, &red) {
+			fmt.Printf("paused: %v (only tickets tagged fixes-main are handed out; --ignore-main-red claims anyway)\n", red)
+			return nil
+		} else if errors.Is(err, errNothing) {
 			fmt.Println("nothing ready for", *role)
 			return nil
 		} else if err != nil {

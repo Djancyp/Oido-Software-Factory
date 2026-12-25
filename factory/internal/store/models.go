@@ -533,6 +533,7 @@ type Project struct {
 	AutoApprove              bool               `json:"auto_approve"`
 	CloseOn                  string             `json:"close_on"`
 	Watchdog                 json.RawMessage    `json:"watchdog"`
+	MainGate                 bool               `json:"main_gate"`
 }
 
 type ProjectMember struct {
@@ -599,6 +600,17 @@ type ReleaseTask struct {
 	TaskID    pgtype.UUID `json:"task_id"`
 	ReleaseID pgtype.UUID `json:"release_id"`
 	Prs       []int32     `json:"prs"`
+}
+
+type RepoMainStatus struct {
+	ProjectID    pgtype.UUID        `json:"project_id"`
+	GithubRepoID int64              `json:"github_repo_id"`
+	Branch       string             `json:"branch"`
+	Sha          string             `json:"sha"`
+	State        string             `json:"state"`
+	Url          string             `json:"url"`
+	Since        pgtype.Timestamptz `json:"since"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Tag struct {

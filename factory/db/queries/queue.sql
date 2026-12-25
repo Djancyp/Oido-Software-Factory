@@ -7,6 +7,7 @@
 -- GitHub issue's full_name, '' for a board task (claim's ?repos= filter).
 -- open_suggestions counts only blocking ones (disposition: not_ticket, duplicate,
 -- actionable=false); tag, priority, status and dependency suggestions are advisory.
+-- fixes_main: tagged fixes-main, so the main-green gate lets it through.
 -- name: QueueFacts :many
 WITH RECURSIVE down AS (
     SELECT d.blocker_id AS root, d.task_id FROM task_dependencies d WHERE d.project_id = $1
@@ -27,7 +28,9 @@ SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role
        COALESCE((SELECT ir.full_name FROM task_github l
         JOIN project_repos pr ON pr.project_id = l.project_id AND pr.github_repo_id = l.github_repo_id
         JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
-        WHERE l.task_id = t.id), '')::text AS issue_repo
+        WHERE l.task_id = t.id), '')::text AS issue_repo,
+       EXISTS (SELECT 1 FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
+               WHERE tt.task_id = t.id AND lower(g.name) = 'fixes-main')::bool AS fixes_main
 FROM tasks t
 JOIN board_statuses s ON s.id = t.status_id
 LEFT JOIN LATERAL (SELECT suggested FROM triage_runs WHERE task_id = t.id ORDER BY created_at DESC LIMIT 1) r ON true

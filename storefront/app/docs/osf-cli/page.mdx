@@ -7,7 +7,7 @@ export const metadata = { title: "osf CLI reference" };
 ```text
 osf login --url https://<domain>/api/factory [--no-browser]
 osf login --url https://<domain>/api/factory --token osf_…
-osf next [--role code|refine] [--no-git]
+osf next [--role code|refine] [--no-git] [--ignore-main-red]
 osf heartbeat [--note "running tests"]
 osf done --summary "…" [--pr-url URL] [--no-push] [--check "npm test: pass"]…
 osf done --refine refinement.json
@@ -44,6 +44,7 @@ Claims the top ready task for a role.
 |---|---|---|
 | `--role` | `code` | `code` or `refine` |
 | `--no-git` | false | Don't check out the branch (code) |
+| `--ignore-main-red` | false | Claim even while CI fails on the branch you'd start from. Recorded on the ticket |
 
 For `code`: refuses a dirty tree, checks out the suggested branch (e.g. `osf-42-rate-limit-search`) from `HEAD`, and records where it forked. Writes `.osf/task.json` and `.osf/task.md`. Prints `nothing ready for code` and exits 0 when the queue is empty.
 

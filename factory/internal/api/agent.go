@@ -212,7 +212,11 @@ type issueRefJSON struct {
 // first active column; a refining claim leaves it where it is (refining is
 // reading, not work in progress). ?repos=owner/a,owner/b (the claimer's
 // checkouts) skips GitHub-issue tasks of other repos; board tasks always
-// pass (?repos= empty: board tasks only). 204 when nothing is ready.
+// pass (?repos= empty: board tasks only). 204 when nothing is ready; when the
+// main-green gate (ADR-P10) is all that holds back a coding task the caller
+// could have had, header X-Claim-Reason says "main_red: owner/a, owner/b".
+// ?main_gate=off is a person's override for this one claim (osf next
+// --ignore-main-red); the claim event records it.
 // ?role=refine&key=OSF-9 claims exactly that ticket instead of the rank-1 one
 // (MCP refine_bulk), if it is ready for refining; else 404/409/422 (keyedEntry).
 func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
@@ -231,6 +235,10 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "key: only refining claims (role=refine) can name a ticket")
 		return
 	}
+	gate := r.URL.Query().Get("main_gate")
+	if badRequest(w, map[bool]string{true: "main_gate must be off or left out"}[gate != "" && gate != "off"]) {
+		return
+	}
 	var b struct {
 		Client clientInfo `json:"client"`
 	}
@@ -246,6 +254,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	var badRepos string
 	var keyErr *keyClaimErr
 	var atts []string
+	var redRepos []string // nothing handed out, and these red mains are why
 	err := s.tx(ctx, func(q *store.Queries) error {
 		if _, err := q.LockProjectByID(ctx, ag.ProjectID); err != nil {
 			return err
@@ -273,7 +282,17 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 				only = append(only, n)
 			}
 		}
-		ranked := queue.Rank(facts, busy, today())
+		var mains []store.ProjectMainsRow
+		if gate != "off" {
+			if mains, err = q.ProjectMains(ctx, ag.ProjectID); err != nil {
+				return err
+			}
+		}
+		ranked := queue.Rank(facts, busy, mains, today())
+		eligible := func(e queue.Entry) bool { // of the caller's role and checkouts
+			return (anyRole || e.Role == role) &&
+				(only == nil || e.IssueRepo == "" || slices.ContainsFunc(only, func(n string) bool { return strings.EqualFold(n, e.IssueRepo) }))
+		}
 		var i int
 		if r.URL.Query().Has("key") { // exactly this ticket, if it is ready for refining
 			if i, err = keyedEntry(ctx, q, ag.ProjectID, key, ranked); errors.As(err, &keyErr) {
@@ -282,13 +301,16 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		} else {
-			i = slices.IndexFunc(ranked, func(e queue.Entry) bool {
-				// first ready one in rank order: its role's rank 1, unless the repo filter skipped better ones
-				return (anyRole || e.Role == role) && e.Rank > 0 &&
-					(only == nil || e.IssueRepo == "" || slices.ContainsFunc(only, func(n string) bool { return strings.EqualFold(n, e.IssueRepo) }))
-			})
+			// first ready one in rank order: its role's rank 1, unless the repo filter skipped better ones
+			i = slices.IndexFunc(ranked, func(e queue.Entry) bool { return e.Rank > 0 && eligible(e) })
 		}
 		if i < 0 {
+			for _, e := range ranked {
+				if eligible(e) && slices.Equal(e.Reasons, []string{queue.MainRed}) && !slices.Contains(redRepos, e.MainRed) {
+					redRepos = append(redRepos, e.MainRed)
+				}
+			}
+			slices.Sort(redRepos)
 			return nil
 		}
 		top := ranked[i]
@@ -381,7 +403,11 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			"branch": strings.ToLower(ct.Key) + "-" + slug(t.Title),
 			"note":   ticketDataNote,
 		}
-		return event(ctx, q, ag.ProjectID, t.ID, ag.ID, "claim", map[string]any{"role": role, "priority": top.Priority, "unblocks": top.Unblocks, "client": b.Client})
+		detail := map[string]any{"role": role, "priority": top.Priority, "unblocks": top.Unblocks, "client": b.Client}
+		if gate == "off" {
+			detail["main_gate"] = "off"
+		}
+		return event(ctx, q, ag.ProjectID, t.ID, ag.ID, "claim", detail)
 	})
 	switch {
 	case badRepos != "":
@@ -393,6 +419,9 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, r, err)
 	case out == nil:
+		if len(redRepos) > 0 { // a 204 has no body
+			w.Header().Set("X-Claim-Reason", queue.MainRed+": "+strings.Join(redRepos, ", "))
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		// [{path,size,missing}]; GET /agent/claims/{id}/attachments/content?path=

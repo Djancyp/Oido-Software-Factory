@@ -70,6 +70,7 @@ import type { Member } from "@/lib/types";
 import { BulkBar } from "./bulk-bar";
 import { FilterBar, type FilterPatch } from "./filter-bar";
 import { ListView } from "./list-view";
+import { MainRedBanner } from "./main-red-banner";
 import {
   afterIdOf,
   applyTaskPage,
@@ -579,6 +580,8 @@ export function Board({
           />
         </div>
       </div>
+
+      <MainRedBanner repos={board.main_red ?? []} paused={board.main_gate ?? true} />
 
       {/* default variant: some themes (e.g. solitude) set --destructive to a low-contrast grey */}
       {error && (
