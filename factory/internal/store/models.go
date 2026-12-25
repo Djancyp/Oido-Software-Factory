@@ -532,8 +532,8 @@ type Project struct {
 	FilingPerProject         int32              `json:"filing_per_project"`
 	AutoApprove              bool               `json:"auto_approve"`
 	CloseOn                  string             `json:"close_on"`
-	MainGate                 bool               `json:"main_gate"`
 	Watchdog                 json.RawMessage    `json:"watchdog"`
+	MainGate                 bool               `json:"main_gate"`
 }
 
 type ProjectMember struct {
