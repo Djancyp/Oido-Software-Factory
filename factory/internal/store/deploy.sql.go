@@ -17,14 +17,17 @@ FROM task_pull_requests tp
 JOIN tasks t ON t.id = tp.task_id
 JOIN board_statuses s ON s.id = t.status_id
 WHERE tp.project_id = $1 AND tp.github_repo_id = $2 AND tp.state = 'merged'
-  AND t.archived_at IS NULL AND s.category = 'active' AND s.position < $3::text
-ORDER BY t.id, tp.number
+  AND ((t.archived_at IS NULL AND s.category = 'active' AND s.position < $3::text)
+    OR ($4::bool AND tp.merge_sha IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM release_tasks rt WHERE rt.task_id = t.id)))
+ORDER BY (t.archived_at IS NULL AND s.category = 'active' AND s.position < $3::text) DESC, tp.updated_at DESC, t.id, tp.number
 `
 
 type DeployCandidatesParams struct {
 	ProjectID    pgtype.UUID `json:"project_id"`
 	GithubRepoID int64       `json:"github_repo_id"`
 	Before       string      `json:"before"`
+	Release      bool        `json:"release"`
 }
 
 type DeployCandidatesRow struct {
@@ -34,9 +37,18 @@ type DeployCandidatesRow struct {
 }
 
 // Tasks a deployment may ship: in an active column before the target
-// (forward only), not archived, with a PR merged in this repo.
+// (forward only), not archived, with a PR merged in this repo. For a release
+// also the tasks no release has yet, wherever they sit (moved to done by hand
+// or by the merge, archived); only with a stored merge_sha, so the first
+// release doesn't claim the project's whole history. Movable ones first, then
+// the newest merges: what the compare cap should reach.
 func (q *Queries) DeployCandidates(ctx context.Context, arg DeployCandidatesParams) ([]DeployCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, deployCandidates, arg.ProjectID, arg.GithubRepoID, arg.Before)
+	rows, err := q.db.Query(ctx, deployCandidates,
+		arg.ProjectID,
+		arg.GithubRepoID,
+		arg.Before,
+		arg.Release,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -174,18 +186,25 @@ func (q *Queries) RecordDeployment(ctx context.Context, arg RecordDeploymentPara
 }
 
 const setMergeSha = `-- name: SetMergeSha :exec
-UPDATE task_pull_requests SET merge_sha = $3 WHERE github_repo_id = $1 AND number = $2 AND state = 'merged'
+UPDATE task_pull_requests SET merge_sha = $3, merged_by = COALESCE($4, merged_by)
+WHERE github_repo_id = $1 AND number = $2 AND state = 'merged'
 `
 
 type SetMergeShaParams struct {
 	GithubRepoID int64       `json:"github_repo_id"`
 	Number       int32       `json:"number"`
 	MergeSha     pgtype.Text `json:"merge_sha"`
+	MergedBy     pgtype.Text `json:"merged_by"`
 }
 
 // Backfill for PRs merged before merge_sha was stored.
 func (q *Queries) SetMergeSha(ctx context.Context, arg SetMergeShaParams) error {
-	_, err := q.db.Exec(ctx, setMergeSha, arg.GithubRepoID, arg.Number, arg.MergeSha)
+	_, err := q.db.Exec(ctx, setMergeSha,
+		arg.GithubRepoID,
+		arg.Number,
+		arg.MergeSha,
+		arg.MergedBy,
+	)
 	return err
 }
 

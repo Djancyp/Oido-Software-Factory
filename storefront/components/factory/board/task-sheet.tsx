@@ -38,6 +38,7 @@ import {
 import { Said, When } from "@/components/factory/activity/activity-row";
 import { sumUsage, usageLine, usageTotal } from "@/components/factory/activity/model";
 import { TaskAttachments } from "@/components/factory/files/task-attachments";
+import { shortSha } from "@/components/factory/releases/model";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -106,6 +107,8 @@ type SheetProps = {
 };
 
 export const TAG_COLORS = ["#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899", "#87909e"];
+
+const RELEASE_DATE: Intl.DateTimeFormatOptions = { dateStyle: "medium" };
 
 // Detail panel for ?task=KEY. Each field saves on its own (blur / change), so
 // there is no Save button; the server answer replaces the shown values via
@@ -271,6 +274,14 @@ function TaskForm({ task, projectId, projectKey, statuses, tags, members, me, sy
             />
           </Field>
         </div>
+
+        {task.release && (
+          <p className="text-sm">
+            <Link href={`/factory/projects/${projectId}/releases#${task.release.id}`} className="text-primary underline-offset-4 hover:underline">
+              Released in <When iso={task.release.deployed_at} options={RELEASE_DATE} /> (<span className="font-mono">{shortSha(task.release.sha)}</span>)
+            </Link>
+          </p>
+        )}
 
         <Field>
           <FieldLabel id="task-tags-label">Tags</FieldLabel>

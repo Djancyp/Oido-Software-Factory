@@ -173,9 +173,20 @@ type PullRequest struct {
 	// before that GitHub fills it with a test merge, so read it only when
 	// Merged.
 	MergeCommitSHA string `json:"merge_commit_sha"`
-	Head           struct {
+	MergedBy       *struct {
+		Login string `json:"login"`
+	} `json:"merged_by"` // null until merged
+	Head struct {
 		Ref string `json:"ref"`
 	} `json:"head"`
+}
+
+// Merger is the login of whoever merged the PR; "" when unknown.
+func (pr PullRequest) Merger() string {
+	if pr.MergedBy == nil {
+		return ""
+	}
+	return pr.MergedBy.Login
 }
 
 // Deployment is the part of a deployment / deployment_status webhook the

@@ -608,11 +608,12 @@ func (q *Queries) UpsertPRCheck(ctx context.Context, arg UpsertPRCheckParams) (i
 }
 
 const upsertTaskPR = `-- name: UpsertTaskPR :execrows
-INSERT INTO task_pull_requests (task_id, project_id, github_repo_id, number, title, url, state, updated_at, merge_sha)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+INSERT INTO task_pull_requests (task_id, project_id, github_repo_id, number, title, url, state, updated_at, merge_sha, merged_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 ON CONFLICT (task_id, github_repo_id, number) DO UPDATE
 SET title = EXCLUDED.title, url = EXCLUDED.url, state = EXCLUDED.state, updated_at = EXCLUDED.updated_at,
-    merge_sha = COALESCE(EXCLUDED.merge_sha, task_pull_requests.merge_sha)
+    merge_sha = COALESCE(EXCLUDED.merge_sha, task_pull_requests.merge_sha),
+    merged_by = COALESCE(EXCLUDED.merged_by, task_pull_requests.merged_by)
 WHERE task_pull_requests.updated_at <= EXCLUDED.updated_at
 `
 
@@ -626,6 +627,7 @@ type UpsertTaskPRParams struct {
 	State        string             `json:"state"`
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 	MergeSha     pgtype.Text        `json:"merge_sha"`
+	MergedBy     pgtype.Text        `json:"merged_by"`
 }
 
 func (q *Queries) UpsertTaskPR(ctx context.Context, arg UpsertTaskPRParams) (int64, error) {
@@ -639,6 +641,7 @@ func (q *Queries) UpsertTaskPR(ctx context.Context, arg UpsertTaskPRParams) (int
 		arg.State,
 		arg.UpdatedAt,
 		arg.MergeSha,
+		arg.MergedBy,
 	)
 	if err != nil {
 		return 0, err

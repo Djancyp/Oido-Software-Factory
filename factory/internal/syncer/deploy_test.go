@@ -173,6 +173,9 @@ func TestDeploySignals(t *testing.T) {
 		prNum++
 		pr := github.PullRequest{Number: prNum, Title: fmt.Sprintf("%s-%d export", p.Key, num), HTMLURL: "https://x/pull", State: "closed", Merged: true, UpdatedAt: time.Now(), MergeCommitSHA: mergeSHA}
 		pr.Head.Ref = "x"
+		pr.MergedBy = &struct {
+			Login string `json:"login"`
+		}{"octo"}
 		if err := s.ApplyPullRequest(ctx, repoID, pr); err != nil {
 			t.Fatal(err)
 		}
@@ -291,5 +294,78 @@ func TestDeploySignals(t *testing.T) {
 	}
 	if deployments(pa) != 4 { // 1 failure, 2 staging (replay deduped), 3 production, 4 staging
 		t.Fatalf("project A: %d deployment rows", deployments(pa))
+	}
+
+	// Releases (OSF-139): production at b, then at c, which contains b.
+	releases := func(p project) (c int) {
+		one(&c, "SELECT count(*) FROM releases WHERE project_id = $1", p.ID)
+		return
+	}
+	released := func(taskID string) (shas string) { // every release that lists the task
+		one(&shas, "SELECT COALESCE(string_agg(r.sha, ','), '') FROM release_tasks rt JOIN releases r ON r.id = rt.release_id WHERE rt.task_id = $1", taskID)
+		return
+	}
+	previous := func(p project, deployment int64) (sha string) {
+		one(&sha, "SELECT COALESCE(previous_sha, '') FROM releases WHERE project_id = $1 AND deployment_id = $2", p.ID, deployment)
+		return
+	}
+	if releases(pa) != 1 || released(linked) != "c" || released(later) != "c" || released(ahead) != "c" || released(branch) != "" {
+		t.Fatalf("A: %d releases; linked %q, later %q, ahead %q, branch %q", releases(pa), released(linked), released(later), released(ahead), released(branch))
+	}
+	if releases(pb) != 0 || releases(pc) != 0 { // staging only; nothing mapped
+		t.Fatalf("releases without a production column: B %d, C %d", releases(pb), releases(pc))
+	}
+
+	pd := newProject(key+"D", false)
+	mapEnv(pd, "Released", "production")
+	first := newTask(pd, "Merged", "m1")
+	second := newTask(pd, "Merged", "m2")
+	byHand := newTask(pd, "Released", "m1") // already dragged to Released: still shipped with b
+	never := newTask(pd, "Merged", "x")
+	deploy(5, "production", "b", "failure")
+	if releases(pd) != 0 {
+		t.Fatal("a failed deployment made a release")
+	}
+	deploy(6, "production", "b", "success")
+	deploy(6, "production", "b", "success") // replay
+	if releases(pd) != 1 || released(first) != "b" || released(byHand) != "b" || released(second) != "" || previous(pd, 6) != "" {
+		t.Fatalf("first release: %d; first %q, byHand %q, second %q, previous %q", releases(pd), released(first), released(byHand), released(second), previous(pd, 6))
+	}
+	// reopened, so c moves it again: it stays in the release that had it first
+	exec(`UPDATE tasks SET status_id = (SELECT id FROM board_statuses WHERE project_id = $1 AND name = 'Merged'), position = 'zz' WHERE id = $2`, pd.ID, first)
+	deploy(7, "production", "c", "success")
+	if releases(pd) != 2 || released(first) != "b" || released(byHand) != "b" || released(second) != "c" || released(never) != "" {
+		t.Fatalf("second release: %d; first %q, byHand %q, second %q, never %q", releases(pd), released(first), released(byHand), released(second), released(never))
+	}
+	if column(first) != "Released" || previous(pd, 7) != "b" {
+		t.Fatalf("second release: first in %q, previous %q", column(first), previous(pd, 7))
+	}
+	deploy(8, "production", "c", "success") // redeploy: the way back is still b
+	if releases(pd) != 3 || previous(pd, 8) != "b" || released(second) != "c" {
+		t.Fatalf("redeploy: %d releases, previous %q", releases(pd), previous(pd, 8))
+	}
+	var merger string
+	one(&merger, "SELECT merged_by FROM task_pull_requests WHERE task_id = $1", first)
+	if merger != "octo" {
+		t.Fatalf("merged_by: %q", merger)
+	}
+}
+
+func TestIsRelease(t *testing.T) {
+	for _, tc := range []struct {
+		state, env string
+		target     store.StatusCategory
+		want       bool
+	}{
+		{"success", "Production", store.StatusCategoryActive, true},
+		{"success", "prod", store.StatusCategoryActive, true},
+		{"success", "live", store.StatusCategoryDone, true},
+		{"success", "staging", store.StatusCategoryActive, false},
+		{"failure", "production", store.StatusCategoryDone, false},
+		{"inactive", "production", store.StatusCategoryDone, false},
+	} {
+		if got := isRelease(tc.state, tc.env, tc.target); got != tc.want {
+			t.Errorf("isRelease(%q, %q, %q) = %v", tc.state, tc.env, tc.target, got)
+		}
 	}
 }
