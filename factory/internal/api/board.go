@@ -51,6 +51,9 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.attachTag))
 	mux.Handle("DELETE /projects/{id}/tasks/{tid}/tags/{tag_id}", requireUser(s.detachTag))
 	mux.Handle("POST /projects/{id}/tasks/{tid}/approve", requireUser(s.approveTask))
+	mux.Handle("POST /projects/{id}/tasks/{tid}/qa", requireUser(s.qaTask)) // qa.go
+	mux.Handle("POST /projects/{id}/tasks/{tid}/release", requireUser(s.releaseTask))
+	mux.Handle("PUT /projects/{id}/tasks/{tid}/acceptance/{ord}", requireUser(s.tickAcceptance))
 	mux.Handle("PUT /projects/{id}/tasks/{tid}/assignees/{uid}", requireUser(s.taskPerson("task.assign", func(q *store.Queries, ctx context.Context, pid, tid, uid pgtype.UUID) (bool, error) {
 		n, err := q.AddAssignee(ctx, store.AddAssigneeParams{ProjectID: pid, TaskID: tid, UserID: uid})
 		if err != nil {
@@ -201,7 +204,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		ready[e.ID.String()] = map[string]any{"role": e.Role, "rank": e.Rank, "reasons": e.Reasons}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"project":     map[string]any{"id": p.ID, "name": p.Name, "key": p.Key},
+		"project":     map[string]any{"id": p.ID, "name": p.Name, "key": p.Key, "close_on": p.CloseOn},
 		"statuses":    orEmpty(statuses),
 		"tags":        orEmpty(tags),
 		"tasks":       tasks,
@@ -231,6 +234,7 @@ type statusBody struct {
 	AgentRole  opt[store.AgentRole]      `json:"agent_role"`  // refine | code | null; todo columns only
 	OnMerge    opt[bool]                 `json:"on_merge"`    // PATCH only; active columns only, one per project
 	DeployEnv  opt[string]               `json:"deploy_env"`  // PATCH only; "" / null clears; not on todo columns, one column per env
+	QA         opt[bool]                 `json:"qa"`          // PATCH only; active columns only, one per project
 }
 
 // apply merges b onto st and validates the result.
@@ -260,6 +264,11 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 	} else if b.Category.set && st.Category != store.StatusCategoryActive {
 		st.OnMerge = false // a column that stops being in flight stops receiving merges
 	}
+	if b.QA.set {
+		st.Qa = b.QA.or(false)
+	} else if b.Category.set && st.Category != store.StatusCategoryActive {
+		st.Qa = false
+	}
 	if b.DeployEnv.set {
 		st.DeployEnv = pgtype.Text{}
 		if v := strings.TrimSpace(b.DeployEnv.or("")); v != "" {
@@ -283,6 +292,8 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 		return "agent_role needs a not-started (todo) column"
 	case st.OnMerge && st.Category != store.StatusCategoryActive:
 		return "on_merge needs an in-progress (active) column"
+	case st.Qa && st.Category != store.StatusCategoryActive:
+		return "qa needs an in-progress (active) column"
 	case st.DeployEnv.Valid && !runeLen(st.DeployEnv.String, 1, 100):
 		return "deploy_env must be 1-100 characters"
 	case st.DeployEnv.Valid && st.Category == store.StatusCategoryTodo:
@@ -300,8 +311,8 @@ func (s *Server) createStatus(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	if b.TriageHint.set || b.AgentRole.set || b.OnMerge.set || b.DeployEnv.set {
-		http.Error(w, "set triage_hint, agent_role, on_merge and deploy_env with PATCH", http.StatusBadRequest)
+	if b.TriageHint.set || b.AgentRole.set || b.OnMerge.set || b.DeployEnv.set || b.QA.set {
+		http.Error(w, "set triage_hint, agent_role, on_merge, deploy_env and qa with PATCH", http.StatusBadRequest)
 		return
 	}
 	st := store.BoardStatus{}
@@ -370,6 +381,11 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if st.Qa { // likewise
+			if err = q.ClearQA(r.Context(), store.ClearQAParams{ProjectID: pid, ID: sid}); err != nil {
+				return err
+			}
+		}
 		if st.DeployEnv.Valid { // the environment moves here: one column per env
 			if err = q.ClearDeployEnv(r.Context(), store.ClearDeployEnvParams{ProjectID: pid, ID: sid, Env: st.DeployEnv.String}); err != nil {
 				return err
@@ -377,7 +393,7 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		st, err = q.UpdateStatus(r.Context(), store.UpdateStatusParams{
 			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, AgentRole: st.AgentRole, OnMerge: st.OnMerge,
-			DeployEnv: st.DeployEnv,
+			DeployEnv: st.DeployEnv, Qa: st.Qa,
 		})
 		if err == nil && st.Category != oldCategory {
 			err = q.SyncCompleted(r.Context(), store.SyncCompletedParams{Category: st.Category, StatusID: sid})
@@ -391,6 +407,9 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		if b.DeployEnv.set {
 			meta["deploy_env"] = st.DeployEnv.String
+		}
+		if b.QA.set {
+			meta["qa"] = st.Qa
 		}
 		return record(r, q, pid, noTask, "status.update", meta)
 	})
@@ -666,6 +685,7 @@ type taskJSON struct {
 	Subtasks    []store.ListSubtasksRow        `json:"subtasks,omitzero"`      // only in GET responses; [] none
 	Parent      *parentJSON                    `json:"parent,omitempty"`       // only in GET responses, when a subtask
 	Release     *store.TaskReleaseRow          `json:"release,omitempty"`      // only in GET responses, once a production deployment shipped it
+	Acceptance  []store.ListAcceptanceRow      `json:"acceptance,omitempty"`   // only in GET responses: the refiner's done criteria (qa.go)
 }
 
 // getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
@@ -743,7 +763,11 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		s.boardErr(w, r, err, "")
 		return
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist), discussion, orEmpty(assignees), orEmpty(watchers), orEmpty(subtasks), parent, release})
+	acceptance, err := s.Q.ListAcceptance(ctx, t.ID)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist), discussion, orEmpty(assignees), orEmpty(watchers), orEmpty(subtasks), parent, release, acceptance})
 }
 
 // updateTask: partial; absent fields kept, null clears.

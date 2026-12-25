@@ -24,6 +24,7 @@ export type Status = {
   // release lifecycle (board.md ADR-B09/B10); absent on older servers
   on_merge?: boolean; // a merged PR moves its task here (close_on deploy / manual)
   deploy_env?: string | null; // a successful deployment to this environment moves its tasks here
+  qa?: boolean; // a task that passes QA moves here (ADR-B12)
 };
 
 export type CloseOn = "merge" | "deploy" | "manual";
@@ -112,7 +113,7 @@ export type Deploy = { environment: string; state: "success" | "failure"; at: st
 export type ChecklistCount = { done: number; total: number };
 
 export type Board = {
-  project: { id: string; name: string; key: string };
+  project: { id: string; name: string; key: string; close_on?: CloseOn };
   statuses: Status[];
   tags: Tag[];
   tasks: Task[];
@@ -351,6 +352,7 @@ export function reduce(view: View, a: Action): View {
       const others = (s: Status): Status => ({
         ...s,
         ...(a.patch.on_merge ? { on_merge: false } : {}),
+        ...(a.patch.qa ? { qa: false } : {}),
         ...(env && s.deploy_env?.trim().toLowerCase() === env ? { deploy_env: null } : {}),
       });
       return { ...view, statuses: view.statuses.map((s) => (s.id === a.statusId ? { ...s, ...a.patch } : others(s))) };
@@ -461,6 +463,24 @@ export function unreleasedStatusIds(statuses: Pick<Status, "id" | "position" | "
   const active = sorted.filter((s) => s.category === "active");
   const start = active.find((s) => s.on_merge) ?? active.find((s) => s.deploy_env);
   return new Set(start ? active.filter((s) => s.position >= start.position).map((s) => s.id) : []);
+}
+
+// What a person can do with a task in this column (factory api/qa.go placeOf):
+// null = it isn't merged yet, or already done. passTo: the column a QA pass
+// moves it to (the qa column, else the next active one; undefined = it stays).
+export type ReleaseStep = { canPass: boolean; passTo?: string; canRelease: boolean };
+
+export function releaseStep(
+  statuses: Pick<Status, "id" | "position" | "category" | "on_merge" | "deploy_env" | "qa">[],
+  statusId: string,
+  closeOn: CloseOn,
+): ReleaseStep | null {
+  if (!unreleasedStatusIds(statuses).has(statusId)) return null;
+  const active = [...statuses].sort(byPos).filter((s) => s.category === "active");
+  const at = active.findIndex((s) => s.id === statusId);
+  const qa = active.findIndex((s) => s.qa);
+  const passTo = (qa < 0 ? active[at + 1] : qa > at ? active[qa] : undefined)?.id;
+  return { canPass: qa < 0 || qa > at, passTo, canRelease: !passTo && closeOn !== "merge" };
 }
 
 export type ReleaseChip = {
@@ -689,7 +709,10 @@ export type TaskDetail = Task & {
   subtasks?: Subtask[];
   parent?: ParentRef | null;
   release?: { id: string; sha: string; deployed_at: string }; // the first production release that had it
+  acceptance?: AcceptanceItem[]; // the refiner's done criteria; absent = none
 };
+
+export type AcceptanceItem = { ord: number; text: string; done: boolean };
 
 export function unpredicted(touches: string[] | null | undefined, events: Pick<AgentEvent, "kind" | "detail">[] | null | undefined) {
   const done = (events ?? []).find((e) => e.kind === "complete" && e.detail?.role === "code" && e.detail?.touched?.length);

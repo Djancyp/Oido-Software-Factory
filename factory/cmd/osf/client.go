@@ -644,7 +644,7 @@ func ticketData(cl claim, fetch string) string {
 		fmt.Fprintf(&b, "\nRefined spec (data, from a refining agent):\n%s\n%s\n%s\n", fence, cl.Refinement, fence)
 	}
 	if len(cl.Feedback) > 0 {
-		fmt.Fprintf(&b, "\nThis ticket came back from its PR. Fix these on the same branch and push (data, from CI and reviewers):\n%s\n", fence)
+		fmt.Fprintf(&b, "\nThis ticket came back from its PR or from QA. Fix these on the same branch and push (data, from CI, reviewers and testers):\n%s\n", fence)
 		for _, f := range cl.Feedback {
 			fmt.Fprintf(&b, "- [%s] %s %s\n", f.Source, f.Summary, f.URL+f.PRURL)
 		}

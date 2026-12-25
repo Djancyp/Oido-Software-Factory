@@ -505,6 +505,26 @@ test("filter: needs attention lists flagged tasks, and names the columns to page
   assert.deepEqual(unloadedFlagColumns(undefined, []), []);
 });
 
+import { releaseStep } from "./model.ts";
+
+test("releaseStep: QA and release by column", () => {
+  const board = (qa: boolean) => [
+    { id: "ready", position: "a0", category: "todo" as const },
+    { id: "review", position: "a1", category: "active" as const },
+    { id: "merged", position: "a2", category: "active" as const, on_merge: true },
+    { id: "staging", position: "a3", category: "active" as const },
+    { id: "qa", position: "a4", category: "active" as const, qa },
+    { id: "released", position: "a5", category: "done" as const },
+  ];
+  for (const id of ["ready", "review", "released"]) assert.equal(releaseStep(board(true), id, "manual"), null, id);
+  assert.deepEqual(releaseStep(board(true), "merged", "manual"), { canPass: true, passTo: "qa", canRelease: false });
+  assert.deepEqual(releaseStep(board(true), "qa", "deploy"), { canPass: false, passTo: undefined, canRelease: true });
+  assert.equal(releaseStep(board(true), "qa", "merge")!.canRelease, false);
+  // no qa column: one active column at a time, released from the last
+  assert.deepEqual(releaseStep(board(false), "merged", "manual"), { canPass: true, passTo: "staging", canRelease: false });
+  assert.deepEqual(releaseStep(board(false), "qa", "manual"), { canPass: true, passTo: undefined, canRelease: true });
+});
+
 test("reduce updateStatus: one on_merge column, one column per env", () => {
   const view = toView({
     project: { id: "p", name: "P", key: "OSF" },

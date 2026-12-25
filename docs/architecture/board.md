@@ -123,7 +123,7 @@ sequenceDiagram
 | GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[], task_counts, task_pages, …}` — tasks without description, ordered by status, position; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `tasks` holds the first page of every status (`?limit=`, default 25, max 50; ADR-B08); `task_counts[status_id] = {total}`, `task_pages[status_id] = {next_cursor, has_more}` for every status. `deploys[task_id] = [{environment, state: success\|failure, at}]`: the newest `deploy.shipped` / `deploy.failed` event per environment (OSF-130). `?archived=1` includes archived. |
 | GET | `/projects/{id}/tasks` | One status' next page: `?status_id=` (required), `cursor`, `limit` (default 25, max 50), `archived=1` → `{tasks, next_cursor, has_more}`, same task rows as `/board`. Missing/bad `status_id`, `limit` or `cursor`, or a cursor from another status or archive mode → 400; a status of another project → 404. |
 | POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
-| PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit / triage_hint / agent_role / `on_merge` (bool; active columns only, else 400; setting it moves the flag off any other column; a column leaving `active` drops it) / `deploy_env` (string, trimmed, 1-100 chars; `""`/null clears; not on todo columns, else 400; one column per environment, case-insensitive: setting it unmaps the other column; a column turned todo drops it, ADR-B10). Audited as `status.update` (with `on_merge` / `deploy_env` when set) |
+| PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit / triage_hint / agent_role / `on_merge` (bool; active columns only, else 400; setting it moves the flag off any other column; a column leaving `active` drops it) / `qa` (bool, same rules as `on_merge`, ADR-B12) / `deploy_env` (string, trimmed, 1-100 chars; `""`/null clears; not on todo columns, else 400; one column per environment, case-insensitive: setting it unmaps the other column; a column turned todo drops it, ADR-B10). Audited as `status.update` (with `on_merge` / `deploy_env` when set) |
 | PATCH | `/projects/{id}` | `{name?, close_on?}` (owner; at least one). `close_on`: `merge \| deploy \| manual`, anything else → 400; foreign project → 404. Audited as `project.rename` / `project.close_on {old, new}` (ADR-B09) |
 | POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (null = first); server finds the next neighbour |
 | DELETE | `/projects/{id}/statuses/{sid}` | 204; 409 if it still holds tasks or is the last status |
@@ -131,6 +131,9 @@ sequenceDiagram
 | GET | `/projects/{id}/tasks/{key}` | full task incl. description, `subtasks[]` and `parent {number,title}` when set; `key` = `42` or `OSF-42` |
 | PATCH | `/projects/{id}/tasks/{tid}` | partial update: absent = keep, `null` clears; `archived: bool`, `parent_id` (one level); status only via move |
 | POST | `/projects/{id}/tasks/{tid}/move` | `{status_id, after_id}` (null = top of column); server finds the next neighbour |
+| POST | `/projects/{id}/tasks/{tid}/qa` | `{result: pass\|fail, note?, override?}`, any member, on a merged task (ADR-B12) → 200 task. `fail` requires `note` (else 400). Unticked acceptance criteria on `pass` → 422; `override` (a reason) passes anyway, owner only (else 403). Not merged, archived or already passed → 409; non-member → 404 |
+| POST | `/projects/{id}/tasks/{tid}/release` | to the first done column → 200 task; 409 before QA, with `close_on = merge`, or without a done column |
+| PUT | `/projects/{id}/tasks/{tid}/acceptance/{ord}` | `{done}` → 204; the task's GET carries `acceptance: [{ord, text, done}]` |
 | DELETE | `/projects/{id}/tasks/{tid}` | 204; GitHub-linked tasks too: writes an ignored-issue tombstone so the issue isn't re-imported, and the issue stays open on GitHub (github-issues.md ADR-I07). Foreign task → 404. |
 | POST | `/projects/{id}/tasks/bulk` | `{action: move\|priority\|tag\|archive\|delete, task_ids[1–500], status_id?, priority?, tag_id?}` → 204. One tx, all or nothing: an unknown or foreign task or tag → 404, a foreign status → 400. `move` appends to the column in the order listed; `tag` is idempotent; `archive` includes GitHub-linked tasks; `delete` takes archived tasks only (else 400), and linked ones get an ignored-issue tombstone like single delete (github-issues.md ADR-I07). One audit event (`task.bulk_<action>`) |
 | POST/PATCH/DELETE | `/projects/{id}/tags[/{tag_id}]` | tag CRUD |
@@ -514,6 +517,32 @@ CREATE TABLE task_tags (
 - **Consequences**: + release notes need no one to write them. − A deployment dropped by a rate limit makes
   no release, and past the 100 compares the rest wait: those tasks are listed in the next release.
   − Deleting a task removes it from its release.
+
+### ADR-B12: QA is a person's call — the manual gate (OSF-129)
+- **Context**: Deploy signals (ADR-B10) move tasks only where CD creates GitHub deployments, and no
+  signal says that someone checked the result. Without them a merged task is dragged by hand and nobody
+  can see who judged it, or why it came back.
+- **Decision**: Migration 000051, `internal/api/qa.go`.
+  - `board_statuses.qa` (bool, active columns only, one per project, like `on_merge`): where a QA pass
+    lands. Seeded on `QA passed`; existing boards with that column after their `on_merge` one get it.
+  - The gate applies in the merged columns: the `on_merge` column and the active ones after it (without
+    one, from the first active column with a `deploy_env`), the same rule as the "Merged, not released" filter.
+  - Pass moves to the `qa` column, skipping those between (On staging means nothing without deployments);
+    without a `qa` column, to the next active one; from the last one it is only recorded.
+  - Fail needs a note. It is recorded as `task.qa` and as `pr.feedback {source: qa}`, so the next claim's
+    `feedback`, the round cap (`MaxFeedbackRounds`), the watchdog and the metrics treat it like a failed
+    check or review. The criteria are unticked: the fix is checked from scratch.
+  - While the newest of a task's merges and QA results is a fail (`QAFailed`), a replayed event of the old
+    merge or a deployment containing it doesn't move the task: its rework isn't merged yet.
+  - Release moves to the first done column after QA, which closes the issue like any move to done
+    (ADR-B09). With `close_on = merge` there is no release step.
+  - `task_acceptance`: the criteria of the last refine hand-back. All must be ticked to pass; the owner can
+    override with a reason, kept in the `task.qa` event.
+- **Alternatives**: *Find the column by its name* — breaks on rename. *Put the criteria in the task's own
+  checklist* — anyone could edit or delete them there, and the gate with them.
+- **Consequences**: + who passed or failed a task, and why, is in the activity feed. − Dragging a card
+  still bypasses the gate, on purpose: the board stays the members'. − Tasks refined before the migration
+  have no stored criteria.
 
 ## Risks
 

@@ -198,7 +198,7 @@ The one trigger-made change (refine requeue, step 7) records itself from the tri
    As built: `internal/api/audit.go` — `record` (in the handler's tx), `recordedRows` (record + one
    write in one tx; 0 rows rolls the record back), `setFields` (which fields an update sent). Every
    POST/PUT/PATCH/DELETE records: `project.*`, `repo.*`, `status.*`, `task.create|update|move|delete|
-   approve|tag|untag|block|unblock`, `task.bulk_move|bulk_priority|bulk_tag|bulk_archive` (one event
+   approve|qa|release|acceptance|tag|untag|block|unblock`, `task.bulk_move|bulk_priority|bulk_tag|bulk_archive` (one event
    per bulk request, no `task_id`: `detail` has `count`, the task keys and the target value), `tag.*`, `member.add|remove`, `token.create|revoke`,
    `triage.key_set|key_delete|auto_apply|request|accept|dismiss|undo`. Secrets (tokens, TypeSafe key)
    are never in `detail`. Triage worker: `triage.run` (actor triage: model, kinds applied, suggestion

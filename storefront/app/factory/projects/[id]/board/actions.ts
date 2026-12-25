@@ -206,7 +206,7 @@ export async function deleteTag(projectId: Id, tagId: Id) {
 // patch: any of name, color, category, wip_limit (null clears the limit).
 export async function updateStatus(projectId: Id, statusId: Id, patch: Record<string, unknown> | null | undefined) {
   const body = Object.fromEntries(
-    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_role", "on_merge", "deploy_env"].includes(k)),
+    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_role", "on_merge", "qa", "deploy_env"].includes(k)),
   );
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", body);
 }
@@ -326,6 +326,25 @@ export async function revokeAgentToken(projectId: Id, tokenId: Id) {
 
 export async function approveTask(projectId: Id, taskId: Id) {
   return call(`${p(projectId)}/tasks/${seg(taskId)}/approve`, "POST");
+}
+
+// ---- manual QA gate (board.md ADR-B12). fileCall: the factory says why it refuses.
+
+// fail needs a note; override (owner only) passes with unticked acceptance criteria.
+export async function qaTask(projectId: Id, taskId: Id, b: { result: "pass" | "fail"; note?: string; override?: string }) {
+  return fileCall(`${p(projectId)}/tasks/${seg(taskId)}/qa`, "POST", {
+    result: String(b.result),
+    note: String(b.note ?? ""),
+    override: String(b.override ?? ""),
+  });
+}
+
+export async function releaseTask(projectId: Id, taskId: Id) {
+  return fileCall(`${p(projectId)}/tasks/${seg(taskId)}/release`, "POST");
+}
+
+export async function tickAcceptance(projectId: Id, taskId: Id, ord: number, done: boolean) {
+  return call(`${p(projectId)}/tasks/${seg(taskId)}/acceptance/${seg(Number(ord))}`, "PUT", { done: Boolean(done) });
 }
 
 export async function setProtectedPaths(projectId: Id, text: string) {

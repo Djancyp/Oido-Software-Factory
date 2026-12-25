@@ -151,6 +151,12 @@ func (s *Syncer) applyDeployment(ctx context.Context, p store.DeployProjectsRow,
 			if col.Category != store.StatusCategoryActive || col.Position >= p.Position {
 				continue
 			}
+			// failed QA: back with an agent, the merged code isn't what ships it
+			if failed, err := q.QAFailed(ctx, taskID); err != nil {
+				return err
+			} else if failed {
+				continue
+			}
 			detail := map[string]any{"environment": d.Environment, "sha": d.SHA, "state": state, "deployment": d.ID, "url": url}
 			if deployFailed(state) {
 				if err := audit.Record(ctx, q, p.ProjectID, taskID, audit.GitHub, "deploy.failed", detail); err != nil {

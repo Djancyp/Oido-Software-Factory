@@ -92,6 +92,14 @@ The filter bar searches titles and filters by priority, tag and due (overdue, th
 
 It needs the production environment mapped to a column in **Settings → Release**.
 
+## QA by hand
+
+A merged task's panel has a **QA and release** box, so a project without deployments can move tasks on by hand:
+
+- **QA approve** moves the task to the column marked *Tasks that pass QA land here* (**QA passed** on new boards), or to the next active column if none is marked. If the refining agent wrote acceptance criteria, all of them must be ticked first; the project owner can approve anyway with a reason.
+- **QA fail** needs a note. The task goes back to the coding column, and the next agent gets the note. It counts as a feedback round: after three rounds, the next one parks the task for a person.
+- **Mark released** moves a task that passed QA to the first *Done* column, which closes its GitHub issue. It isn't offered when the project closes issues on merge.
+
 ## Badges on a card
 
 | Badge | Meaning |
