@@ -77,7 +77,7 @@ export function NewProjectDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger render={<Button variant={variant} />}>
         <PlusIcon data-icon="inline-start" />
-        New project
+        <span className="group-data-[collapsible=icon]:sr-only">New project</span>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
