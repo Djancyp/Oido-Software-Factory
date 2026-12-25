@@ -239,6 +239,14 @@ func TestDeploySignals(t *testing.T) {
 	if events(later, "deploy.failed") != 0 {
 		t.Fatal("failed deploy recorded on a task it doesn't contain")
 	}
+	// ... and one regression ticket naming the shipped task, the task not moved
+	if events(linked, "regression.culprit") != 1 {
+		t.Fatalf("failed deploy: %d culprit events, want 1", events(linked, "regression.culprit"))
+	}
+	deploy(1, "production", "b", "failure") // a replay files nothing more
+	if events(linked, "regression.culprit") != 1 {
+		t.Fatal("a replayed failed deploy filed another regression")
+	}
 
 	// staging at b: ships m1, not m2 nor x
 	deploy(2, "staging", "b", "success")

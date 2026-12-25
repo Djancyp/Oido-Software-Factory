@@ -219,6 +219,7 @@ export type CardProps = {
   prs?: PullRequest[];
   deploys?: Deploy[];
   flags?: TaskFlag[];
+  regressed?: boolean; // blamed by an open regression ticket (pipeline.md stage 5)
   checklist?: ChecklistCount;
   projectKey: string;
   tags: Record<string, Tag>; // id →
@@ -238,7 +239,7 @@ export type CardProps = {
 
 type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & Omit<ComponentProps<"div">, keyof CardProps>;
 
-export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, deploys, flags, checklist, projectKey, tags, members, statuses, noRoom, onMove, onArchive, onRestore, onDelete, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, deploys, flags, regressed, checklist, projectKey, tags, members, statuses, noRoom, onMove, onArchive, onRestore, onDelete, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -383,6 +384,11 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
       )}
 
       <FlagChips flags={flags} />
+      {regressed && (
+        <Badge variant="outline" className="w-fit border-red-600/50 text-red-700 dark:text-red-400" title="Its merge turned main red or broke a deploy; a regression ticket is open. A person decides revert or fix.">
+          Regressed
+        </Badge>
+      )}
       <ReleaseChips prs={prs} deploys={deploys} done={Boolean(task.completed_at)} />
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">

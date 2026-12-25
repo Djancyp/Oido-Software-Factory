@@ -155,6 +155,25 @@ The factory doesn't run checks. GitHub does, and the factory reads the results:
   A replayed webhook delivery is a no-op per task.
 - Green checks plus an approving review leave the task in Review for a person to merge.
 
+**Post-merge regressions** (OSF-135). When the base branch turns red after a merge, or a deployment of
+merged tasks fails, the factory files one ticket, `Regression: <failing check> after OSF-n`: urgent,
+actionable, tagged `regression` and `fixes-main` (so the main-green gate, ADR-P10, lets it through and
+ranks it first). Its description has the failing check's link, the culprit task and PR, and revert
+instructions (the PR's Revert button, or `gh pr revert <n>`). Activity event `regression.filed` says
+`source: factory`, and the text is data to agents like any generated text.
+
+- _Culprit:_ for main, the merged task PR whose merge commit is the first red commit; failing that, the
+  newest merge since the last green read, worded as "suspected". For a deploy, the tasks the failed SHA
+  contains that were still to ship. Red with no merge to blame files nothing.
+- _Pre-existing red:_ a red the factory never saw go green (first read of the repo, or another branch)
+  files nothing. Same for a red with nothing merged since.
+- _Dedupe:_ one ticket per (repo, kind, sha) (`regressions`, migration 000054). While a main regression
+  ticket is still open, red again on a newer commit adds a `regression.repeat` activity event to it
+  instead of a second ticket. (A system actor can't author comments, so it is an event.)
+- _Culprit task:_ gets a `regression.culprit` event and a "Regressed" chip until the ticket is done or
+  archived. It is **not** moved back: a person decides revert vs fix forward. No auto-revert in v1,
+  because it writes to the repo.
+
 Which checks run is up to the repo's CI. A starter GitHub Actions workflow exists as a copy-paste
 template: [`templates/ci/osf-ci.yml`](../../templates/ci/osf-ci.yml) (Node: typecheck, tests, build;
 Go: vet, tests). Having the factory open a PR that adds it is deferred until a person decides whether

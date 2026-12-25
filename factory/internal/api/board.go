@@ -179,6 +179,10 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		}
 		deploys[d.TaskID.String()] = append(deploys[d.TaskID.String()], map[string]any{"environment": d.Environment, "state": state, "at": d.CreatedAt})
 	}
+	regressed, err := s.Q.RegressedTasks(ctx, id) // task ids blamed by a regression ticket that is still open (OSF-135)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
 	flagRows, err := s.Q.ListTaskFlags(ctx, id)
 	if s.boardErr(w, r, err, "") {
 		return
@@ -226,8 +230,9 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"claims":      claims,
 		"worktrees":   orEmpty(orphans), // orphaned: [{task_id, key, path, branch, ahead, dirty, reason, reported_at, agent, user_name}]
 		"prs":         prs,
-		"deploys":     deploys, // task id → [{environment, state, at}]
-		"flags":       flags,   // task id → [{task_id, kind, since, status_id}]
+		"deploys":     deploys,            // task id → [{environment, state, at}]
+		"flags":       flags,              // task id → [{task_id, kind, since, status_id}]
+		"regressed":   orEmpty(regressed), // task ids
 		"checklist":   checklist,
 		"main_gate":   p.MainGate,
 		"main_red":    mainRed, // [{repo, branch, sha, url, since}], shown whether or not the gate is on

@@ -129,6 +129,7 @@ export type Board = {
   deploys?: Record<string, Deploy[]>; // task id →; absent on older servers
   flags?: Record<string, TaskFlag[]>; // task id →, stuck tasks only; absent on older servers
   checklist: Record<string, ChecklistCount>; // task id →, tasks with items only
+  regressed?: string[]; // task ids a still-open regression ticket blames (OSF-135); absent on older servers
   main_gate?: boolean; // code claims pause while main_red isn't empty; absent on older servers
   main_red?: MainRed[];
   triage: { enabled: boolean; tasks: Record<string, number> }; // task id → open suggestions
