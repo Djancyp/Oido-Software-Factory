@@ -13,6 +13,10 @@ const STAGES = [
   { step: "Code", who: "An agent on your machine" },
   { step: "Quality", who: "Your CI" },
   { step: "Merge", who: "You", you: true },
+  // after merge (board.md ADR-B09/B10): merged isn't released
+  { step: "Staging", who: "Your CD, tracked by GitHub deployments" },
+  { step: "QA", who: "You", you: true },
+  { step: "Release", who: "Your CD; the issue closes here" },
 ];
 
 const FACTS = [

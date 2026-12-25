@@ -156,6 +156,18 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	for _, p := range prRows {
 		prs[p.TaskID.String()] = append(prs[p.TaskID.String()], p)
 	}
+	deployRows, err := s.Q.TaskDeploys(ctx, id)
+	if s.boardErr(w, r, err, "") {
+		return
+	}
+	deploys := map[string][]map[string]any{} // task id → newest deploy event per environment (release chips, OSF-130)
+	for _, d := range deployRows {
+		state := "success"
+		if d.Action == "deploy.failed" {
+			state = "failure"
+		}
+		deploys[d.TaskID.String()] = append(deploys[d.TaskID.String()], map[string]any{"environment": d.Environment, "state": state, "at": d.CreatedAt})
+	}
 	countRows, err := s.Q.ChecklistCounts(ctx, id)
 	if s.boardErr(w, r, err, "") {
 		return
@@ -184,6 +196,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"ready":       ready,
 		"claims":      claims,
 		"prs":         prs,
+		"deploys":     deploys, // task id → [{environment, state, at}]
 		"checklist":   checklist,
 		"triage":      map[string]any{"enabled": triageOn && s.Triage != nil, "tasks": triaged},
 	})

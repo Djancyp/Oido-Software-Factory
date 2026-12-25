@@ -14,6 +14,7 @@ import {
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Switch } from "@/components/ui/switch";
 
 import type { AgentRole, Status, StatusCategory } from "./model";
 import { TAG_COLORS } from "./task-sheet";
@@ -31,7 +32,7 @@ const CATEGORIES = {
   done: "Done (marks tasks complete)",
 };
 
-export type StatusPatch = Pick<Status, "color" | "category" | "wip_limit" | "agent_role">;
+export type StatusPatch = Pick<Status, "color" | "category" | "wip_limit" | "agent_role" | "on_merge" | "deploy_env">;
 
 type Props = { status: Status | null; onClose: () => void; onSave: (status: Status, patch: StatusPatch) => void };
 
@@ -47,6 +48,7 @@ export function StatusDialog({ status, onClose, onSave }: Props) {
 function StatusForm({ status, onClose, onSave }: Props & { status: Status }) {
   const [category, setCategory] = useState<StatusCategory>(status.category);
   const [agentRole, setAgentRole] = useState<AgentRole | "">(status.agent_role ?? "");
+  const [onMerge, setOnMerge] = useState(Boolean(status.on_merge));
   return (
     <form
       className="contents"
@@ -59,6 +61,8 @@ function StatusForm({ status, onClose, onSave }: Props & { status: Status }) {
           category: String(f.get("category")) as StatusCategory,
           wip_limit: wip > 0 ? wip : null,
           agent_role: category === "todo" && agentRole ? agentRole : null,
+          on_merge: category === "active" && onMerge,
+          deploy_env: category !== "todo" ? String(f.get("deploy_env") ?? "").trim() || null : null,
         });
       }}
     >
@@ -122,6 +126,42 @@ function StatusForm({ status, onClose, onSave }: Props & { status: Status }) {
                 : agentRole === "code"
                   ? "A task is handed out once it's unblocked, has a priority, is marked actionable and has no open triage suggestions."
                   : "Agents don't take tasks from this column."}
+          </FieldDescription>
+        </Field>
+        <Field>
+          <div className="flex items-center gap-2">
+            <Switch
+              id="status-on-merge"
+              checked={category === "active" && onMerge}
+              disabled={category !== "active"}
+              onCheckedChange={setOnMerge}
+              aria-describedby="status-on-merge-desc"
+            />
+            <FieldLabel htmlFor="status-on-merge" className="font-normal">
+              Merged PRs land here
+            </FieldLabel>
+          </div>
+          <FieldDescription id="status-on-merge-desc">
+            {category !== "active"
+              ? "Only for “Active” columns."
+              : "When the project closes issues on deploy or by hand, a merged PR moves its task here instead of to done. One column per project: turning it on here turns it off elsewhere."}
+          </FieldDescription>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="status-deploy-env">Deploy environment</FieldLabel>
+          <Input
+            id="status-deploy-env"
+            name="deploy_env"
+            maxLength={100}
+            placeholder="e.g. staging, production"
+            defaultValue={status.deploy_env ?? ""}
+            disabled={category === "todo"}
+            aria-describedby="status-deploy-env-desc"
+          />
+          <FieldDescription id="status-deploy-env-desc">
+            {category === "todo"
+              ? "Only for “Active” or “Done” columns."
+              : "A successful GitHub deployment to this environment moves the merged tasks it contains here. Empty = none. Each environment maps to one column."}
           </FieldDescription>
         </Field>
       </FieldGroup>

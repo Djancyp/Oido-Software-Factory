@@ -36,7 +36,54 @@ import { useState, type ComponentProps } from "react";
 import type { Member } from "@/lib/types";
 
 import { shouldOpenTaskCard } from "./task-card-events";
-import { PRIORITY, holdText, isOverdue, subtaskProgress, type ChecklistCount, type Claim, type IssueLink, type PullRequest, type Ready, type Status, type Tag, type Task } from "./model";
+import { PRIORITY, holdText, isOverdue, releaseChips, subtaskProgress, type ChecklistCount, type Claim, type Deploy, type IssueLink, type PullRequest, type Ready, type ReleaseChip, type Status, type Tag, type Task } from "./model";
+
+const CHIP_TONE: Record<ReleaseChip["kind"], string> = {
+  pr_open: "border-green-600/40 text-green-700 dark:text-green-400",
+  merged: "border-purple-600/40 text-purple-700 dark:text-purple-400",
+  released: "border-transparent bg-muted text-muted-foreground",
+  deployed: "border-sky-600/40 text-sky-700 dark:text-sky-400",
+  deploy_failed: "border-destructive/50 text-destructive",
+};
+
+// Column header marks: the on_merge column and the deploy environment a column receives.
+export function ColumnMarks({ status }: { status: Pick<Status, "on_merge" | "deploy_env"> }) {
+  if (!status.on_merge && !status.deploy_env) return null;
+  return (
+    <span className="inline-flex items-center gap-1">
+      {status.on_merge && (
+        <Badge variant="outline" className="font-normal text-purple-700 dark:text-purple-400" title="Merged PRs move their task here">
+          <GitMergeIcon aria-hidden />
+          on merge
+        </Badge>
+      )}
+      {status.deploy_env && (
+        <Badge variant="outline" className="font-normal text-sky-700 dark:text-sky-400" title={`Successful deploys to ${status.deploy_env} move their tasks here`}>
+          <span className="sr-only">deploys to </span>
+          {status.deploy_env}
+        </Badge>
+      )}
+    </span>
+  );
+}
+
+// Release lifecycle chips (board.md ADR-B09/B10): PR open / merged / <env> ✓ / deploy failed.
+export function ReleaseChips({ prs, deploys, done, className }: { prs?: PullRequest[]; deploys?: Deploy[]; done: boolean; className?: string }) {
+  const chips = releaseChips(prs, deploys, done);
+  if (!chips.length) return null;
+  return (
+    <ul className={cn("flex flex-wrap gap-1", className)} aria-label="Release">
+      {chips.map((c) => (
+        <li key={`${c.kind}:${c.label}`}>
+          <Badge variant="outline" className={CHIP_TONE[c.kind]} title={c.title}>
+            <span aria-hidden>{c.label}</span>
+            <span className="sr-only">{c.title}</span>
+          </Badge>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export const fmtDate =(d: string) =>
   new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
@@ -142,6 +189,7 @@ export type CardProps = {
   queue?: Ready;
   claim?: Claim;
   prs?: PullRequest[];
+  deploys?: Deploy[];
   checklist?: ChecklistCount;
   projectKey: string;
   tags: Record<string, Tag>; // id →
@@ -160,7 +208,7 @@ export type CardProps = {
 
 type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & Omit<ComponentProps<"div">, keyof CardProps>;
 
-export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, checklist, projectKey, tags, members, statuses, onMove, onArchive, onRestore, onDelete, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, deploys, checklist, projectKey, tags, members, statuses, onMove, onArchive, onRestore, onDelete, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -302,6 +350,8 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
           ))}
         </ul>
       )}
+
+      <ReleaseChips prs={prs} deploys={deploys} done={Boolean(task.completed_at)} />
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <TaskKey projectKey={projectKey} number={task.number} />

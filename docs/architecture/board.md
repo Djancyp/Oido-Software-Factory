@@ -25,6 +25,15 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
   enters a done column, whatever moved it.
 - Deploy signals (OSF-128, ADR-B10): a status may carry `deploy_env` (`staging`, `production`): a
   successful GitHub deployment to that environment moves the merged tasks it contains there.
+- Release UI (OSF-130): the task lifecycle reads To do → Refine → Ready → In progress → Review →
+  **Merged** → **On staging** → **QA passed** → **Released**. Cards and the list view (Release column)
+  show chips derived from the task's PRs and `board.deploys`: `PR open`, `merged` (`released` once the
+  task is in a done column), `<env> ✓` per environment whose newest deploy succeeded (`prod` last), and
+  `deploy failed`. A merged task is never struck through; only a done one is. Column headers mark the
+  `on_merge` column and the column's `deploy_env`; the column dialog edits category, `on_merge` and
+  `deploy_env`. Project settings → Release edits `close_on` (one line per mode) and the env → column
+  map. Filter `?release=unreleased` ("Merged, not released"): tasks in active columns from the
+  `on_merge` column on (else from the first active column with a `deploy_env`).
 - Optional WIP limit per status (shown as `3/5`, column turns warning colour when over; not enforced).
 - Collapse a column (per-user UI state, localStorage).
 - Tasks: title, markdown description, priority (`urgent | high | normal | low | none`), start date,
@@ -33,7 +42,8 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 - Drag a card within a column and across columns; drag columns to reorder. Keyboard and touch work.
 - Quick add: inline "+ Add task" at the bottom of each column (title only, Enter to create next).
 - Task detail sheet (`/factory/projects/{id}/board?task=OSF-42`, deep-linkable): edit every field.
-- Filters: search title, priority, tags, due (overdue / this week / none); "Show closed" toggle.
+- Filters: search title, priority, tags, due (overdue / this week / none), release (merged, not
+  released; OSF-130); "Show closed" toggle.
   Filter state lives in the URL query.
 - Archive task (soft) and delete task (hard).
 
@@ -110,7 +120,7 @@ sequenceDiagram
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[], task_counts, task_pages, …}` — tasks without description, ordered by status, position; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `tasks` holds the first page of every status (`?limit=`, default 25, max 50; ADR-B08); `task_counts[status_id] = {total}`, `task_pages[status_id] = {next_cursor, has_more}` for every status. `?archived=1` includes archived. |
+| GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[], task_counts, task_pages, …}` — tasks without description, ordered by status, position; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `tasks` holds the first page of every status (`?limit=`, default 25, max 50; ADR-B08); `task_counts[status_id] = {total}`, `task_pages[status_id] = {next_cursor, has_more}` for every status. `deploys[task_id] = [{environment, state: success\|failure, at}]`: the newest `deploy.shipped` / `deploy.failed` event per environment (OSF-130). `?archived=1` includes archived. |
 | GET | `/projects/{id}/tasks` | One status' next page: `?status_id=` (required), `cursor`, `limit` (default 25, max 50), `archived=1` → `{tasks, next_cursor, has_more}`, same task rows as `/board`. Missing/bad `status_id`, `limit` or `cursor`, or a cursor from another status or archive mode → 400; a status of another project → 404. |
 | POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
 | PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit / triage_hint / agent_role / `on_merge` (bool; active columns only, else 400; setting it moves the flag off any other column; a column leaving `active` drops it) / `deploy_env` (string, trimmed, 1-100 chars; `""`/null clears; not on todo columns, else 400; one column per environment, case-insensitive: setting it unmaps the other column; a column turned todo drops it, ADR-B10). Audited as `status.update` (with `on_merge` / `deploy_env` when set) |

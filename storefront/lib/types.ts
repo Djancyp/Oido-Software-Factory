@@ -20,6 +20,7 @@ export type Project = {
   auto_merge_method: "merge" | "squash" | "rebase";
   filing_per_token: number;
   filing_per_project: number;
+  close_on?: "merge" | "deploy" | "manual"; // what closes a task's GitHub issue (board.md ADR-B09)
 };
 
 // GET /projects/{id} .repos (store.ListProjectReposRow).

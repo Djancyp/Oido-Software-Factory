@@ -18,12 +18,12 @@ import {
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import type { Member } from "@/lib/types";
 
-import { DUE_FILTERS, PRIORITY_LABELS, hasFilters, type Filters, type Tag } from "./model";
+import { DUE_FILTERS, PRIORITY_LABELS, RELEASE_FILTERS, hasFilters, type Filters, type Tag } from "./model";
 
 const toggle = (arr: string[], v: string, on: boolean) => (on ? [...arr, v] : arr.filter((x) => x !== v)).join(",") || null;
 
-// onChange({ q | priority | tag | assignee | due: value|null }) writes the URL.
-export type FilterPatch = Partial<Record<"q" | "priority" | "tag" | "assignee" | "due", string | null>>;
+// onChange({ q | priority | tag | assignee | due | release: value|null }) writes the URL.
+export type FilterPatch = Partial<Record<"q" | "priority" | "tag" | "assignee" | "due" | "release", string | null>>;
 
 export function FilterBar({
   filters,
@@ -46,7 +46,7 @@ export function FilterBar({
     return () => clearTimeout(t);
   }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const active = filters.priority.length + filters.tag.length + filters.assignee.length + (filters.due ? 1 : 0);
+  const active = filters.priority.length + filters.tag.length + filters.assignee.length + (filters.due ? 1 : 0) + (filters.release ? 1 : 0);
 
   return (
     <div className="flex flex-wrap items-center gap-2" role="search" aria-label="Filter tasks">
@@ -110,6 +110,20 @@ export function FilterBar({
               ))}
             </DropdownMenuRadioGroup>
           </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Release</DropdownMenuLabel>
+            {Object.entries(RELEASE_FILTERS).map(([v, label]) => (
+              <DropdownMenuCheckboxItem
+                key={v}
+                closeOnClick={false}
+                checked={filters.release === v}
+                onCheckedChange={(on) => onChange({ release: on ? v : null })}
+              >
+                {label}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuGroup>
           {tags.length > 0 && (
             <>
               <DropdownMenuSeparator />
@@ -142,7 +156,7 @@ export function FilterBar({
           variant="ghost"
           onClick={() => {
             setQ("");
-            onChange({ q: null, priority: null, tag: null, assignee: null, due: null });
+            onChange({ q: null, priority: null, tag: null, assignee: null, due: null, release: null });
           }}
         >
           <XIcon data-icon="inline-start" />

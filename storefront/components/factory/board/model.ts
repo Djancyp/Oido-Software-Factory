@@ -20,7 +20,12 @@ export type Status = {
   position: string;
   triage_hint: string | null;
   agent_role: AgentRole | null;
+  // release lifecycle (board.md ADR-B09/B10); absent on older servers
+  on_merge?: boolean; // a merged PR moves its task here (close_on deploy / manual)
+  deploy_env?: string | null; // a successful deployment to this environment moves its tasks here
 };
+
+export type CloseOn = "merge" | "deploy" | "manual";
 
 export type Tag = { id: string; project_id: string; name: string; color: string; triage_hint: string | null };
 
@@ -100,6 +105,9 @@ export type PullRequest = {
   auto_merge_blocker: string;
 };
 
+// board.deploys: the newest deploy event of a task per environment (OSF-130).
+export type Deploy = { environment: string; state: "success" | "failure"; at: string };
+
 export type ChecklistCount = { done: number; total: number };
 
 export type Board = {
@@ -112,6 +120,7 @@ export type Board = {
   ready: Record<string, Ready>; // task id →, agent columns only
   claims: Record<string, Claim>; // task id →
   prs: Record<string, PullRequest[]>; // task id →
+  deploys?: Record<string, Deploy[]>; // task id →; absent on older servers
   checklist: Record<string, ChecklistCount>; // task id →, tasks with items only
   triage: { enabled: boolean; tasks: Record<string, number> }; // task id → open suggestions
   // tasks holds the first page of every status (board.md ADR-B08). Absent on older servers.
@@ -149,7 +158,8 @@ export type Action =
   | { type: "moveStatus"; statusId: string; afterId: string | null }
   | { type: "deleteStatus"; statusId: string };
 
-export type Filters = { q: string; priority: string[]; tag: string[]; assignee: string[]; due: string }; // assignee: user ids, "none" = unassigned
+// assignee: user ids, "none" = unassigned; release: "" | "unreleased" (merged, not released)
+export type Filters = { q: string; priority: string[]; tag: string[]; assignee: string[]; due: string; release: string };
 
 export const PRIORITY: Record<string, { label: string; className: string }> = {
   urgent: { label: "Urgent", className: "text-destructive" },
@@ -332,8 +342,16 @@ export function reduce(view: View, a: Action): View {
     }
     case "addStatus":
       return { ...view, statuses: [...view.statuses, a.status], columns: { ...view.columns, [a.status.id]: [] } };
-    case "updateStatus":
-      return { ...view, statuses: view.statuses.map((s) => (s.id === a.statusId ? { ...s, ...a.patch } : s)) };
+    case "updateStatus": {
+      // like the server: one on_merge column per project, one column per deploy env
+      const env = a.patch.deploy_env?.trim().toLowerCase();
+      const others = (s: Status): Status => ({
+        ...s,
+        ...(a.patch.on_merge ? { on_merge: false } : {}),
+        ...(env && s.deploy_env?.trim().toLowerCase() === env ? { deploy_env: null } : {}),
+      });
+      return { ...view, statuses: view.statuses.map((s) => (s.id === a.statusId ? { ...s, ...a.patch } : others(s))) };
+    }
     case "renameStatus":
       return { ...view, statuses: view.statuses.map((s) => (s.id === a.statusId ? { ...s, name: a.name } : s)) };
     case "moveStatus": {
@@ -398,7 +416,7 @@ export function subtaskProgress(task: { subtask_total?: number | null; subtask_d
   return { done, total, label: `${done}/${total}` };
 }
 
-// ---- filters (state lives in the URL: q, priority, tag, assignee, due; archived is server-side)
+// ---- filters (state lives in the URL: q, priority, tag, assignee, due, release; archived is server-side)
 
 export const DUE_FILTERS: Record<string, string> = { overdue: "Overdue", week: "Due in 7 days", none: "No due date" };
 
@@ -412,16 +430,83 @@ export function parseFilters(params: { get(k: string): string | null }): Filters
     tag: list(get("tag")),
     assignee: list(get("assignee")),
     due: DUE_FILTERS[get("due")] ? get("due") : "",
+    release: RELEASE_FILTERS[get("release")] ? get("release") : "",
   };
 }
 
-export const hasFilters = (f: Filters) => Boolean(f.q || f.priority.length || f.tag.length || f.assignee.length || f.due);
+export const hasFilters = (f: Filters) =>
+  Boolean(f.q || f.priority.length || f.tag.length || f.assignee.length || f.due || f.release);
 
-// today: YYYY-MM-DD (UTC, like due_at dates).
+// ---- release lifecycle (board.md ADR-B09/B10)
+
+export const RELEASE_FILTERS: Record<string, string> = { unreleased: "Merged, not released" };
+
+// Columns holding merged-but-not-released work: active columns from the
+// on_merge column on (it included). Without an on_merge column, from the
+// first active column that maps a deploy environment. Neither: none.
+export function unreleasedStatusIds(statuses: Pick<Status, "id" | "position" | "category" | "on_merge" | "deploy_env">[]) {
+  const sorted = [...statuses].sort(byPos);
+  const active = sorted.filter((s) => s.category === "active");
+  const start = active.find((s) => s.on_merge) ?? active.find((s) => s.deploy_env);
+  return new Set(start ? active.filter((s) => s.position >= start.position).map((s) => s.id) : []);
+}
+
+export type ReleaseChip = {
+  kind: "pr_open" | "merged" | "released" | "deployed" | "deploy_failed";
+  label: string; // what the card shows
+  title: string; // the longer text (tooltip, screen readers)
+};
+
+// "production" / "prod" → "prod"; other environments by their own name.
+export const envLabel = (env: string) => (/^prod(uction)?$/i.test(env.trim()) ? "prod" : env.trim().toLowerCase());
+
+const isProd = (env: string) => envLabel(env) === "prod";
+
+// A task's release chips, from its PRs and the newest deploy event per
+// environment: PR open, else merged (released once the task is in a done
+// column), then one "<env> ✓" per environment whose last deploy succeeded,
+// prod last, then "deploy failed" when any environment's last deploy failed.
+// An open PR wins over a merged one: there is still work in review.
+export function releaseChips(
+  prs: Pick<PullRequest, "state">[] | null | undefined,
+  deploys: Deploy[] | null | undefined,
+  done = false,
+): ReleaseChip[] {
+  const chips: ReleaseChip[] = [];
+  if (prs?.some((p) => p.state === "open")) chips.push({ kind: "pr_open", label: "PR open", title: "Pull request open" });
+  else if (prs?.some((p) => p.state === "merged")) {
+    chips.push(
+      done
+        ? { kind: "released", label: "released", title: "Merged and released" }
+        : { kind: "merged", label: "merged", title: "Merged, not released yet" },
+    );
+  }
+  const latest = new Map<string, Deploy>(); // env label → newest
+  for (const d of deploys ?? []) {
+    const k = envLabel(d.environment);
+    if (!k) continue;
+    const had = latest.get(k);
+    if (!had || time(d.at) >= time(had.at)) latest.set(k, d);
+  }
+  const envs = [...latest.keys()].sort((a, b) => Number(isProd(a)) - Number(isProd(b)) || (a < b ? -1 : a > b ? 1 : 0));
+  for (const k of envs) {
+    if (latest.get(k)!.state === "success") chips.push({ kind: "deployed", label: `${k} ✓`, title: `Deployed to ${latest.get(k)!.environment}` });
+  }
+  const failed = envs.filter((k) => latest.get(k)!.state === "failure");
+  if (failed.length) {
+    chips.push({ kind: "deploy_failed", label: "deploy failed", title: `Last deploy failed: ${failed.map((k) => latest.get(k)!.environment).join(", ")}` });
+  }
+  return chips;
+}
+
+// today: YYYY-MM-DD (UTC, like due_at dates). unreleased: unreleasedStatusIds
+// of the board, needed by the release filter (without it nothing matches it).
 export function matches(
-  task: Pick<Task, "title" | "number" | "priority" | "tag_ids" | "due_at"> & Partial<Pick<Task, "completed_at" | "assignee_ids">>,
+  task: Pick<Task, "title" | "number" | "priority" | "tag_ids" | "due_at"> & Partial<Pick<Task, "completed_at" | "assignee_ids" | "status_id">>,
   f: Filters,
-  today = new Date().toISOString().slice(0, 10)) {
+  today = new Date().toISOString().slice(0, 10),
+  unreleased?: Set<string>) {
+  if (f.release === "unreleased" && !(task.status_id && unreleased?.has(task.status_id))) return false;
   if (f.q && !task.title.toLowerCase().includes(f.q) && !String(task.number ?? "").startsWith(f.q.replace(/^.*-/, "")))
     return false;
   if (f.priority.length && !f.priority.includes(task.priority)) return false;
@@ -452,9 +537,10 @@ export function groupByStatus(
   today?: string,
   totals?: Record<string, number>,
 ): StatusGroup[] {
+  const unreleased = unreleasedStatusIds(view.statuses);
   return view.statuses.map((status) => {
     const all = view.columns[status.id] ?? [];
-    return { status, tasks: all.filter((t) => matches(t, f, today)), total: Math.max(all.length, totals?.[status.id] ?? 0) };
+    return { status, tasks: all.filter((t) => matches(t, f, today, unreleased)), total: Math.max(all.length, totals?.[status.id] ?? 0) };
   });
 }
 

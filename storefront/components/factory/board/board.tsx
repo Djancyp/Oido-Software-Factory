@@ -96,6 +96,7 @@ import {
   statusTotals,
   toggleSelection,
   toView,
+  unreleasedStatusIds,
   type Action,
   type Board as BoardData,
   type ColumnLoad,
@@ -110,7 +111,7 @@ import {
   type TaskGroup,
 } from "./model";
 import { StatusDialog, type StatusPatch } from "./status-dialog";
-import { SortableTaskCard, StaticTaskCard, TaskCard, type CardProps } from "./task-card";
+import { ColumnMarks, SortableTaskCard, StaticTaskCard, TaskCard, type CardProps } from "./task-card";
 import { TaskSheet } from "./task-sheet";
 
 // The scrolling row of columns.
@@ -175,17 +176,21 @@ export function Board({
   const pid = board.project.id;
   const openId = openTask && "id" in openTask ? openTask.id : undefined;
   const allColumns = drag?.columns ?? view.columns;
+  const unreleased = useMemo(() => unreleasedStatusIds(view.statuses), [view.statuses]);
   // Filters only hide cards; drops still compute after_id from the visible
   // neighbour, which is a valid position in the full column too.
   const columns: Columns = useMemo(
     () =>
       filtering
         ? Object.fromEntries(
-            Object.entries(allColumns).map(([sid, ts]) => [sid, ts.filter((t) => t.id === drag?.activeId || matches(t, filters))]),
+            Object.entries(allColumns).map(([sid, ts]) => [
+              sid,
+              ts.filter((t) => t.id === drag?.activeId || matches(t, filters, undefined, unreleased)),
+            ]),
           )
         : allColumns,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [allColumns, params, drag?.activeId],
+    [allColumns, params, drag?.activeId, unreleased],
   );
   // The server's total, adjusted by optimistic moves in or out of the column.
   const counts = (sid: string) => remainingCount(totals[sid] ?? 0, base.columns[sid]?.length ?? 0) + (allColumns[sid]?.length ?? 0);
@@ -449,7 +454,7 @@ export function Board({
     const taskId = String(active.id);
     const statusId = findColumn(d.columns, taskId);
     if (!statusId) return;
-    let ids = d.columns[statusId].filter((t) => t.id === active.id || !filtering || matches(t, filters)).map((t) => t.id);
+    let ids = d.columns[statusId].filter((t) => t.id === active.id || !filtering || matches(t, filters, undefined, unreleased)).map((t) => t.id);
     const overId = String(over.id);
     if (!isCol(overId) && ids.includes(overId)) ids = arrayMove(ids, ids.indexOf(taskId), ids.indexOf(overId));
     const origin = findColumn(view.columns, taskId);
@@ -488,6 +493,7 @@ export function Board({
     queue: board.ready?.[t.id],
     claim: board.claims?.[t.id],
     prs: board.prs?.[t.id],
+    deploys: board.deploys?.[t.id],
     checklist: board.checklist?.[t.id],
     projectKey: view.project.key,
     tags,
@@ -587,6 +593,8 @@ export function Board({
           projectKey={view.project.key}
           tags={tags}
           deps={deps}
+          prs={board.prs}
+          deploys={board.deploys}
           onOpen={(t) => cardProps(t).onOpen()}
         />
       ) : groups ? (
@@ -900,6 +908,7 @@ function Column({
             {status.wip_limit ? `${count}/${status.wip_limit}` : count}
             {over && <span className="sr-only"> (over the work-in-progress limit)</span>}
           </span>
+          {!collapsed && <ColumnMarks status={status} />}
         </div>
         {!pending && (
           <DropdownMenu>
