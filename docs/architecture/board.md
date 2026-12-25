@@ -149,7 +149,7 @@ enum, `due_at ≥ start_at`, unknown JSON fields → 400 (same `DisallowUnknownF
 
 ### Work view
 
-Status: API **built** (2026-12-25, OSF-132). Code: `factory/internal/api/work.go`, queries `ListWork`
+Status: **built** (2026-12-25, API OSF-132, page OSF-133). API code: `factory/internal/api/work.go`, queries `ListWork`
 and `ListOrphanBranches`; tests `TestWorkBuild`, `TestWorkView`.
 
 `GET /projects/{id}/work` answers "who is changing what, where, right now". A ticket is in flight
@@ -175,7 +175,12 @@ for busy paths, pipeline.md step 5, plus refining claims). Seven queries whateve
   100; `path`, `ahead`, `dirty`, `reason` are `null`). A branch with a merged PR is settled and not
   listed, nor is one whose reported PR the factory never received.
 - **Live**: the board's `change` event (ADR-B05); re-read on it. A lease running out sends no event
-  by itself, the reaper's hand-back does.
+  by itself, the reaper's hand-back does; nor does a heartbeat that only renews the lease.
+- **Page** (OSF-133): `/factory/projects/{id}/work`, code in `storefront/components/factory/work/`. It
+  re-reads on the event stream and, for the lease countdowns, once a minute while visible. Flags
+  (`workFlags`): stale lease, overlap, orphaned worktree, and a branch with no open PR once no agent
+  holds the ticket. Orphaned worktrees get a `git worktree remove` command to copy; the factory never
+  runs anything on a developer's machine.
 
 ### Releases
 
