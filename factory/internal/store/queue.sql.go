@@ -858,7 +858,8 @@ SELECT t.id, t.number, t.title, t.priority, t.due_at, t.actionable, s.agent_role
           JOIN tasks b ON b.id = d.blocker_id
           JOIN board_statuses bs ON bs.id = b.status_id
         WHERE d.task_id = t.id AND bs.category <> 'done')::int AS open_blockers,
-       COALESCE((SELECT count(*) FROM jsonb_array_elements(r.suggested) e WHERE e->>'state' = 'open'), 0)::int AS open_suggestions,
+       COALESCE((SELECT count(*) FROM jsonb_array_elements(r.suggested) e WHERE e->>'state' = 'open'
+          AND (e->>'kind' IN ('not_ticket', 'duplicate') OR (e->>'kind' = 'actionable' AND e->>'value' = 'false'))), 0)::int AS open_suggestions,
        (SELECT count(DISTINCT down.task_id) FROM down JOIN tasks x ON x.id = down.task_id
         WHERE down.root = t.id AND x.completed_at IS NULL AND x.archived_at IS NULL)::int AS unblocks,
        COALESCE((SELECT ir.full_name FROM task_github l
@@ -897,6 +898,8 @@ type QueueFactsRow struct {
 // Every open task in a column with an agent role, with what the gate needs.
 // unblocks: open tasks that (transitively) wait on this one. issue_repo: the
 // GitHub issue's full_name, ” for a board task (claim's ?repos= filter).
+// open_suggestions counts only blocking ones (disposition: not_ticket, duplicate,
+// actionable=false); tag, priority, status and dependency suggestions are advisory.
 func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]QueueFactsRow, error) {
 	rows, err := q.db.Query(ctx, queueFacts, projectID)
 	if err != nil {

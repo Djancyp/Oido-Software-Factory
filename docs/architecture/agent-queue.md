@@ -27,7 +27,8 @@ Functional
   1. in a column flagged `agent_ready` (e.g. a new "Ready" column, category `todo`);
   2. every blocker is in a `done` column;
   3. priority is not `none`;
-  4. no open triage suggestion on the task;
+  4. no open **blocking** triage suggestion on the task: a duplicate, a not-a-ticket, or `actionable = false`.
+     Tag, priority, column and dependency suggestions are advisory: the card shows them, nothing waits on them;
   5. Jev says the ticket is *actionable* (new triage question, below), or a person overrode it;
   6. not archived, not claimed.
 - **Rank** of ready tasks, first wins: priority → overdue/due soon → number of tasks it unblocks
@@ -158,7 +159,7 @@ Cycle check: on insert, a recursive CTE from `blocker_id` over `task_dependencie
 Ready + rank, one sqlc query (a view is optional):
 
 ```sql
--- ready: agent_ready column, unblocked, prioritised, actionable, no open suggestions, unclaimed
+-- ready: agent_ready column, unblocked, prioritised, actionable, no blocking open suggestion, unclaimed
 WITH RECURSIVE downstream AS (           -- tasks each candidate unblocks, transitively
     SELECT blocker_id AS root, task_id FROM task_dependencies WHERE project_id = $1
     UNION
@@ -368,7 +369,7 @@ tasks not claimed).
 
 | Risk | Mitigation |
 |---|---|
-| Agent grabs a vague ticket | gate needs `actionable`, priority, no open suggestions, human Ready column |
+| Agent grabs a vague ticket | gate needs `actionable`, priority, no blocking open suggestion, human Ready column |
 | Wrong dependency from triage | dependency answers are suggestions only |
 | Agent dies mid-task | 30 min lease, reaper, `agent_events` show it |
 | Two agents same task | project lock + `task_claims` PK |
