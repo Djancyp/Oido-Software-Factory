@@ -1,15 +1,18 @@
-import { CheckIcon, GitPullRequestArrowIcon, FactoryIcon, LogInIcon } from "lucide-react";
+import { FactoryIcon, LogInIcon } from "lucide-react";
 import type { ComponentProps, CSSProperties } from "react";
 
 import { Button } from "@/components/ui/button";
 import { getMe } from "@/lib/auth";
 
-// Placeholder run shown in the hero. Real runs replace this once the factory ships.
-const RUN = [
-  { step: "Read issue", detail: "#412 Rate-limit the public search endpoint" },
-  { step: "Cut branch", detail: "oido/412-rate-limit-search", code: true },
-  { step: "Run tests", detail: "214 passed, 0 failed", code: true },
-  { step: "Open pull request", detail: "#418 ready for your review" },
+// The real pipeline (docs/pipeline). `who` says where each stage runs.
+const STAGES = [
+  { step: "Intake", who: "GitHub issues and the board" },
+  { step: "Triage", who: "The factory" },
+  { step: "Refine", who: "An agent on your machine" },
+  { step: "Rank", who: "The factory" },
+  { step: "Code", who: "An agent on your machine" },
+  { step: "Quality", who: "Your CI" },
+  { step: "Merge", who: "You", you: true },
 ];
 
 const FACTS = [
@@ -18,12 +21,12 @@ const FACTS = [
     body: "Install the GitHub App on the repos you choose. Oido sees nothing else.",
   },
   {
-    title: "Every change is a pull request",
-    body: "Work lands on its own branch. You review it and decide what merges.",
+    title: "Agents run on your machines",
+    body: "The factory hands out work and records it. It never holds your git credentials.",
   },
   {
-    title: "Access ends when you say so",
-    body: "Uninstall the app on GitHub, or sign out here, and Oido stops.",
+    title: "A person merges",
+    body: "Every change is a pull request. Every move is audited.",
   },
 ];
 
@@ -66,11 +69,11 @@ export default async function Home() {
         <section className="grid items-center gap-8 py-16 md:grid-cols-[1fr_1.1fr] md:gap-16 md:py-24">
           <div className="max-w-md">
             <h1 className="text-4xl font-semibold leading-[1.15] tracking-tight text-balance">
-              Describe the change. Review the pull request.
+              Tickets in. Pull requests out. You merge.
             </h1>
             <p className="mt-5 text-lg leading-7 text-muted-foreground">
-              Oido reads the issue, works on a branch in your repository, runs your tests,
-              and opens a pull request. Nothing merges without you.
+              One place where your tickets, the coding agents working them and the
+              developers driving those agents meet.
             </p>
             <div className="mt-8">
               {me ? (
@@ -90,38 +93,21 @@ export default async function Home() {
           </div>
 
           <figure
+            aria-label="Pipeline"
             className="rounded-md p-5 text-[color:var(--ink-muted)] sm:p-6"
             style={{ background: "var(--ink-surface)" }}
           >
-            <figcaption className="flex items-baseline justify-between gap-4 border-b border-white/15 pb-4 text-sm">
-              <span className="font-medium text-[#fdfdfc]">acme/storefront-api</span>
-              <span>Example run</span>
-            </figcaption>
-            <ol className="mt-2">
-              {RUN.map(({ step, detail, code }, i) => {
-                const last = i === RUN.length - 1;
-                return (
-                  <li
-                    key={step}
-                    className="run-step grid grid-cols-[20px_1fr] gap-x-3 gap-y-1 border-b border-white/10 py-4 last:border-0 sm:grid-cols-[20px_9rem_1fr]"
-                    style={{ "--step": i } as CSSProperties}
-                  >
-                    {last ? (
-                      <GitPullRequestArrowIcon className="mt-0.5 size-4 text-[#fdfdfc]" aria-hidden />
-                    ) : (
-                      <CheckIcon className="mt-0.5 size-4" aria-hidden />
-                    )}
-                    <span className={last ? "font-medium text-[#fdfdfc]" : "text-[#fdfdfc]"}>
-                      {step}
-                    </span>
-                    <span
-                      className={`col-start-2 text-sm sm:col-start-3 ${code ? "font-mono text-[13px]" : ""} break-words`}
-                    >
-                      {detail}
-                    </span>
-                  </li>
-                );
-              })}
+            <ol>
+              {STAGES.map(({ step, who, you }, i) => (
+                <li
+                  key={step}
+                  className="run-step grid grid-cols-[6rem_1fr] gap-x-3 border-b border-white/10 py-3.5 last:border-0"
+                  style={{ "--step": i } as CSSProperties}
+                >
+                  <span className="font-medium text-[#fdfdfc]">{step}</span>
+                  <span className={`text-sm ${you ? "font-medium text-[#fdfdfc]" : ""}`}>{who}</span>
+                </li>
+              ))}
             </ol>
           </figure>
         </section>
