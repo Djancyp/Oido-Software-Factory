@@ -99,6 +99,7 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 	defer wg.Wait()       // nosemgrep: trailofbits.go.waitgroup-wait-inside-loop.waitgroup-wait-inside-loop
 	started, paused := 0, false
 	var red mainRedErr // the last empty claim's reason, zero = none
+	idle := ""         // why the last claim got nothing besides a red main, when the factory said
 	checkPause := func() bool {
 		if p := isPaused(); p != paused {
 			paused = p
@@ -130,12 +131,18 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 					log.Printf("no longer paused by %v", red)
 				}
 				red = now
+				if why := whyNothing(err); now.repos == "" && why != idle { // said once, not on every poll
+					if idle = why; why != "" {
+						log.Printf("claiming nothing%s", why)
+					}
+				}
 				break
 			} else if err != nil {
 				log.Printf("claim: %v", err)
 				break
 			}
 			started++
+			idle = ""
 			root := k.rootFor(cl) // here: k changes only in this loop
 			sem <- struct{}{}
 			wg.Add(1)

@@ -125,7 +125,7 @@ func isStatus(err error, code int) bool {
 }
 
 // do POSTs body (nil = empty) and decodes a JSON answer into out. A 204 with
-// out != nil returns errNothing.
+// out != nil returns errNothing, with the factory's reason if it gave one.
 func (c *client) do(ctx context.Context, path string, body, out any) error {
 	return c.send(ctx, "POST", path, body, out)
 }
@@ -158,8 +158,11 @@ func (c *client) send(ctx context.Context, method, path string, body, out any) e
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
 	switch {
 	case res.StatusCode == http.StatusNoContent && out != nil:
-		if repos, ok := strings.CutPrefix(res.Header.Get("X-Claim-Reason"), "main_red: "); ok {
-			return mainRedErr{oneLine(repos)}
+		why := oneLine(res.Header.Get("X-Claim-Reason"))
+		if repos, ok := strings.CutPrefix(why, "main_red: "); ok {
+			return mainRedErr{repos}
+		} else if why != "" {
+			return fmt.Errorf("%w (%s)", errNothing, why) // e.g. "wip_full: Review"
 		}
 		return errNothing
 	case res.StatusCode >= 300:
@@ -178,6 +181,9 @@ type mainRedErr struct{ repos string } // "x/y" or "x/y, x/z"
 
 func (e mainRedErr) Error() string        { return "main red in " + e.repos }
 func (e mainRedErr) Is(target error) bool { return target == errNothing }
+
+// whyNothing: " (wip_full: Review)" from an errNothing with a reason, else "".
+func whyNothing(err error) string { return strings.TrimPrefix(err.Error(), errNothing.Error()) }
 
 // claim is the factory's claim response (internal/api/agent.go).
 type claim struct {

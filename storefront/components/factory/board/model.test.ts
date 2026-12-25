@@ -256,7 +256,7 @@ test("unpredicted: files outside the refiner's touches", () => {
 
 // ---- paged columns
 
-import { applyTaskPage, mergeTaskPages, pageStateOf, remainingCount, statusTotals } from "./model.ts";
+import { applyTaskPage, archivedCount, mergeTaskPages, pageStateOf, remainingCount, statusTotals, wipFull, wipFullText } from "./model.ts";
 
 const row = (id: string, position: string, updated_at: string, title = id) => ({ id, position, updated_at, title }) as unknown as Task;
 
@@ -302,6 +302,20 @@ test("statusTotals and remainingCount", () => {
   assert.equal(remainingCount(30, 25), 5);
   assert.equal(remainingCount(25, 25), 0);
   assert.equal(remainingCount(20, 25), 0); // clamped: loaded can run ahead of a stale count
+});
+
+test("wipFull: only an enforced limit locks a column; archived tasks take no slot", () => {
+  assert.equal(wipFull({ wip_limit: 2, wip_enforce: true }, 1), false);
+  assert.equal(wipFull({ wip_limit: 2, wip_enforce: true }, 2), true);
+  assert.equal(wipFull({ wip_limit: 2, wip_enforce: true }, 3), true); // agents may pass the limit
+  assert.equal(wipFull({ wip_limit: 2, wip_enforce: false }, 5), false);
+  assert.equal(wipFull({ wip_limit: 2 }, 5), false); // older server
+  assert.equal(wipFull({ wip_limit: null, wip_enforce: true }, 5), false);
+  const b = { task_counts: { todo: { total: 7, live: 2 }, done: { total: 3 } } } as unknown as Board;
+  assert.equal(archivedCount(b, "todo"), 5);
+  assert.equal(archivedCount(b, "done"), 0); // older server: no live
+  assert.equal(archivedCount(b, "gone"), 0);
+  assert.equal(wipFullText({ name: "Review", wip_limit: 2 }, 2), "“Review” is full (2 of 2). Move a task out of it first.");
 });
 
 // ---- live merge (SSE refresh) and reorder on partially loaded columns

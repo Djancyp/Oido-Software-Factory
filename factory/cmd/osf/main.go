@@ -135,7 +135,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			fmt.Printf("paused: %v (only tickets tagged fixes-main are handed out; --ignore-main-red claims anyway)\n", red)
 			return nil
 		} else if errors.Is(err, errNothing) {
-			fmt.Println("nothing ready for", *role)
+			fmt.Printf("nothing ready for %s%s\n", *role, whyNothing(err))
 			return nil
 		} else if err != nil {
 			return err

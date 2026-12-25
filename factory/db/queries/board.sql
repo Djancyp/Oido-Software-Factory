@@ -26,12 +26,12 @@ SELECT * FROM board_statuses WHERE id = $1 AND project_id = $2;
 SELECT COALESCE(max(position), '')::text FROM board_statuses WHERE project_id = $1;
 
 -- name: CreateStatus :one
-INSERT INTO board_statuses (project_id, name, color, category, wip_limit, position)
-VALUES ($1, $2, $3, $4, $5, $6)
+INSERT INTO board_statuses (project_id, name, color, category, wip_limit, position, wip_enforce)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
 
 -- name: UpdateStatus :one
-UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7, on_merge = $8, deploy_env = $9, qa = $10
+UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7, on_merge = $8, deploy_env = $9, qa = $10, wip_enforce = $11
 WHERE id = $1 AND project_id = $2
 RETURNING *;
 
@@ -121,10 +121,15 @@ CROSS JOIN LATERAL (
 ORDER BY t.position;
 
 -- Tasks per status for the board's task_counts; the caller has checked membership.
+-- live leaves archived tasks out: it is what counts against a WIP limit.
 -- name: CountBoardTasks :many
-SELECT status_id, count(*)::int AS total FROM tasks
+SELECT status_id, count(*)::int AS total, (count(*) FILTER (WHERE archived_at IS NULL))::int AS live FROM tasks
 WHERE project_id = sqlc.arg(project_id) AND (sqlc.arg(include_archived)::bool OR archived_at IS NULL)
 GROUP BY status_id;
+
+-- Tasks that count against a column's WIP limit; read under the project lock.
+-- name: CountStatusTasks :one
+SELECT count(*) FROM tasks WHERE status_id = $1 AND archived_at IS NULL;
 
 -- name: GetTaskByNumber :one
 SELECT t.* FROM tasks t

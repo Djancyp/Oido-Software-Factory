@@ -224,6 +224,7 @@ export type CardProps = {
   tags: Record<string, Tag>; // id →
   members: Record<string, Member>; // user id →
   statuses: Status[];
+  noRoom?: (statusId: string) => boolean; // a full column this task can't move to
   onMove: (statusId: string) => void;
   onArchive: () => void;
   onRestore: () => void; // archived cards
@@ -237,7 +238,7 @@ export type CardProps = {
 
 type TaskCardProps = CardProps & { task: Task; overlay?: boolean } & Omit<ComponentProps<"div">, keyof CardProps>;
 
-export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, deploys, flags, checklist, projectKey, tags, members, statuses, onMove, onArchive, onRestore, onDelete, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
+export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs, deploys, flags, checklist, projectKey, tags, members, statuses, noRoom, onMove, onArchive, onRestore, onDelete, onOpen, selected, selecting, onSelect, overlay, className, ...props }: TaskCardProps) {
   const pending = task.id.startsWith("tmp-");
   const prio = PRIORITY[task.priority];
   const overdue = isOverdue(task);
@@ -311,9 +312,10 @@ export function TaskCard({ task, github, suggestions, blocked, queue, claim, prs
                   <DropdownMenuGroup>
                     <DropdownMenuLabel>Status</DropdownMenuLabel>
                     {statuses.map((s) => (
-                      <DropdownMenuItem key={s.id} disabled={s.id === task.status_id} onClick={() => onMove(s.id)}>
+                      <DropdownMenuItem key={s.id} disabled={s.id === task.status_id || noRoom?.(s.id)} onClick={() => onMove(s.id)}>
                         <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} aria-hidden />
                         {s.name}
+                        {noRoom?.(s.id) && " (full)"}
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuGroup>

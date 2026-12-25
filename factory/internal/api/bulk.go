@@ -65,9 +65,11 @@ func (s *Server) bulkTasks(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		detail := map[string]any{}
+		var to store.BoardStatus // move: the target column
+		var entering int64       // move: tasks that take a new slot there
 		switch b.Action {
 		case "move":
-			to, err := q.GetStatus(ctx, store.GetStatusParams{ID: b.StatusID, ProjectID: pid})
+			to, err = q.GetStatus(ctx, store.GetStatusParams{ID: b.StatusID, ProjectID: pid})
 			if errors.Is(err, pgx.ErrNoRows) {
 				invalid = "status_id is not a status of this project"
 				return errRollback
@@ -98,6 +100,9 @@ func (s *Server) bulkTasks(w http.ResponseWriter, r *http.Request) {
 
 			switch b.Action {
 			case "move": // after the loop
+				if t.StatusID != to.ID && !t.ArchivedAt.Valid {
+					entering++
+				}
 			case "delete": // archived only; linked tasks leave a tombstone, as single delete (ADR-I07)
 				if !t.ArchivedAt.Valid {
 					invalid = "only archived tasks can be deleted"
@@ -131,6 +136,9 @@ func (s *Server) bulkTasks(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if b.Action == "move" {
+			if err = q.WipRoom(ctx, to, entering); err != nil {
+				return err // all or nothing: 409 even if some would fit
+			}
 			// Columns read newest first (OSF-101): the moved tasks go on top of
 			// the target column, in selection order. Prepending last to first
 			// keeps keys short (one char per ~61 tasks; TopTaskPosition

@@ -215,6 +215,9 @@ type issueRefJSON struct {
 // pass (?repos= empty: board tasks only). 204 when nothing is ready; when the
 // main-green gate (ADR-P10) is all that holds back a coding task the caller
 // could have had, header X-Claim-Reason says "main_red: owner/a, owner/b".
+// While a column coding work goes through enforces its WIP limit and is full
+// (wipFull), no coding task is handed out: "pull, don't push"; the header
+// then says "wip_full: <status>".
 // ?main_gate=off is a person's override for this one claim (osf next
 // --ignore-main-red); the claim event records it.
 // ?role=refine&key=OSF-9 claims exactly that ticket instead of the rank-1 one
@@ -252,6 +255,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	var out map[string]any
 	var noActive bool
 	var badRepos string
+	var reason string // why nothing was handed out, if not just an empty queue
 	var keyErr *keyClaimErr
 	var atts []string
 	var redRepos []string // nothing handed out, and these red mains are why
@@ -302,7 +306,18 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			// first ready one in rank order: its role's rank 1, unless the repo filter skipped better ones
-			i = slices.IndexFunc(ranked, func(e queue.Entry) bool { return e.Rank > 0 && eligible(e) })
+			ready := func(e queue.Entry) bool { return e.Rank > 0 && eligible(e) }
+			i = slices.IndexFunc(ranked, ready)
+			if i >= 0 && ranked[i].Role == store.AgentRoleCode {
+				full, err := wipFull(ctx, q, ag.ProjectID)
+				if err != nil {
+					return err
+				}
+				if full != "" { // refining is not work in progress: role=any still gets that
+					i = slices.IndexFunc(ranked, func(e queue.Entry) bool { return e.Role != store.AgentRoleCode && ready(e) })
+					reason = "wip_full: " + full
+				}
+			}
 		}
 		if i < 0 {
 			for _, e := range ranked {
@@ -419,7 +434,9 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.fail(w, r, err)
 	case out == nil:
-		if len(redRepos) > 0 { // a 204 has no body
+		if reason != "" { // a 204 has no body
+			w.Header().Set("X-Claim-Reason", reason)
+		} else if len(redRepos) > 0 {
 			w.Header().Set("X-Claim-Reason", queue.MainRed+": "+strings.Join(redRepos, ", "))
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -428,6 +445,37 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		out["attachments"] = s.claimAttachments(ctx, ag.ProjectID.String(), atts)
 		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// wipFull names the first full column, of the two a coding claim goes through:
+// the one it is worked in (first active) and the one its PR lands in (next
+// active). Only columns that enforce their WIP limit count; "" = room in both.
+func wipFull(ctx context.Context, q *store.Queries, pid pgtype.UUID) (string, error) {
+	work, err := q.FirstActiveStatus(ctx, pid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil // claim answers 409: no active column
+	} else if err != nil {
+		return "", err
+	}
+	through := []pgtype.UUID{work}
+	if review, err := q.NextActiveStatus(ctx, work); err == nil {
+		through = append(through, review)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	for _, sid := range through {
+		st, err := q.GetStatus(ctx, store.GetStatusParams{ID: sid, ProjectID: pid})
+		if err != nil {
+			return "", err
+		}
+		var full *store.WipLimitErr
+		if err := q.WipRoom(ctx, st, 1); errors.As(err, &full) {
+			return st.Name, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 // keyClaimErr: why ?key= can't claim that ticket. 404: no such task in this

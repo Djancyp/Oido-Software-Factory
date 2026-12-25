@@ -439,7 +439,7 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 		if errors.As(err, &red) {
 			return fmt.Sprintf("Coding tickets are paused: %v. Only tickets tagged fixes-main are handed out until its CI is green again.", red), nil
 		} else if errors.Is(err, errNothing) {
-			return "Nothing is ready for " + role + " right now.", nil
+			return "Nothing is ready for " + role + " right now" + whyNothing(err) + ".", nil
 		} else if err != nil {
 			return "", err
 		}

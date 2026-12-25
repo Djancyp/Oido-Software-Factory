@@ -22,6 +22,8 @@ const MESSAGES: Record<number, string> = {
   404: "That item no longer exists. The board has been reloaded.",
 };
 
+const WIP_LIMIT = "wip_limit: ";
+
 async function call(path: string, method: string, body?: unknown): Promise<Result> {
   let res;
   try {
@@ -34,7 +36,9 @@ async function call(path: string, method: string, body?: unknown): Promise<Resul
   if (res.status === 401) redirect("/");
   refresh();
   if (res.status >= 400) {
-    const detail = typeof res.data === "string" && res.data ? res.data : "";
+    const detail = typeof res.data === "string" && res.data ? res.data.trim() : "";
+    // a full column (board.md "WIP limits"): the factory's text says which one
+    if (res.status === 409 && detail.startsWith(WIP_LIMIT)) return { error: cap(detail.slice(WIP_LIMIT.length)) };
     return { error: res.status === 400 && detail ? cap(detail) : MESSAGES[res.status] ?? (cap(detail) || "Couldn't save.") };
   }
   return { error: null };
@@ -203,10 +207,10 @@ export async function deleteTag(projectId: Id, tagId: Id) {
   return call(`${p(projectId)}/tags/${seg(tagId)}`, "DELETE");
 }
 
-// patch: any of name, color, category, wip_limit (null clears the limit).
+// patch: any of name, color, category, wip_limit (null clears the limit), wip_enforce, …
 export async function updateStatus(projectId: Id, statusId: Id, patch: Record<string, unknown> | null | undefined) {
   const body = Object.fromEntries(
-    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "agent_role", "on_merge", "qa", "deploy_env"].includes(k)),
+    Object.entries(patch ?? {}).filter(([k]) => ["name", "color", "category", "wip_limit", "wip_enforce", "agent_role", "on_merge", "qa", "deploy_env"].includes(k)),
   );
   return call(`${p(projectId)}/statuses/${seg(statusId)}`, "PATCH", body);
 }

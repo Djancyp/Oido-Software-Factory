@@ -27,7 +27,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, Columns3Icon, EllipsisIcon, ListIcon, Loader2Icon, PencilIcon, PlusIcon, RotateCcwIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, BotIcon, ChevronsLeftRightIcon, ChevronsRightLeftIcon, CircleAlertIcon, Columns3Icon, EllipsisIcon, ListIcon, Loader2Icon, LockIcon, PencilIcon, PlusIcon, RotateCcwIcon, Settings2Icon, SparklesIcon, Trash2Icon, XIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { startTransition, useEffect, useMemo, useOptimistic, useRef, useState, useTransition, type ReactNode } from "react";
 
@@ -74,6 +74,7 @@ import { MainRedBanner } from "./main-red-banner";
 import {
   afterIdOf,
   applyTaskPage,
+  archivedCount,
   dependencyIndex,
   dropAfterId,
   endAfterId,
@@ -99,6 +100,8 @@ import {
   toView,
   unloadedFlagColumns,
   unreleasedStatusIds,
+  wipFull,
+  wipFullText,
   type Action,
   type Board as BoardData,
   type ColumnLoad,
@@ -167,6 +170,12 @@ export function Board({
   const [drag, setDrag] = useState<{ activeId: UniqueIdentifier; columns: Columns } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string } | null>(null); // a refused move; an object, so a repeat restarts the timer
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 6000);
+    return () => clearTimeout(timer);
+  }, [toast]);
   const [load, setLoad] = useState<Record<string, ColumnLoad>>({}); // per-column next-page request
   const triageOn = Boolean(board.triage?.enabled);
   const deps = useMemo(() => dependencyIndex(board.deps), [board.deps]);
@@ -195,7 +204,18 @@ export function Board({
     [allColumns, params, drag?.activeId, unreleased, board.flags],
   );
   // The server's total, adjusted by optimistic moves in or out of the column.
-  const counts = (sid: string) => remainingCount(totals[sid] ?? 0, base.columns[sid]?.length ?? 0) + (allColumns[sid]?.length ?? 0);
+  const countIn = (cols: Columns, sid: string) => remainingCount(totals[sid] ?? 0, base.columns[sid]?.length ?? 0) + (cols[sid]?.length ?? 0);
+  const counts = (sid: string) => countIn(allColumns, sid);
+  // Against the WIP limit: archived tasks (shown or not) take no slot.
+  const wipIn = (cols: Columns, sid: string) => Math.max(0, countIn(cols, sid) - archivedCount(board, sid));
+  // Why task t can't go to column sid; undefined = it can. view.columns, not
+  // the drag preview: the dragged card must not count against its own drop.
+  const refusal = (t: Pick<Task, "status_id" | "archived_at"> | undefined, sid: string | undefined) => {
+    const s = view.statuses.find((x) => x.id === sid);
+    if (!t || !s || t.status_id === s.id || t.archived_at) return undefined;
+    const n = wipIn(view.columns, s.id);
+    return wipFull(s, n) ? wipFullText(s, n) : undefined;
+  };
   // null = by status, the normal board. Groups hold the filtered tasks, in board order.
   const groups = useMemo(
     () => (groupBy === "status" ? null : groupTasks(view.statuses.flatMap((s) => columns[s.id] ?? []), groupBy, view.tags)),
@@ -391,11 +411,16 @@ export function Board({
       else setNotice(res?.queued ? `${res.queued} ${res.queued === 1 ? "task" : "tasks"} queued for triage.` : empty);
     });
 
-  const move = (taskId: string, statusId: string, afterId: string | null) =>
+  // The task as it is on the board, without the drag preview.
+  const settled = (id: UniqueIdentifier) => Object.values(view.columns).flat().find((t) => t.id === id);
+  const move = (taskId: string, statusId: string, afterId: string | null) => {
+    const refused = refusal(settled(taskId), statusId);
+    if (refused) return setToast({ text: refused });
     mutate({ type: "move", taskId, statusId, afterId }, () => moveTask(pid, taskId, statusId, afterId), [
       findColumn(view.columns, taskId),
       statusId,
     ]);
+  };
   // The loaded last row isn't the end of a column with more pages: load the
   // rest first (board.md ADR-B08). Fully loaded columns move at once.
   const moveToEnd = async (taskId: string, statusId: string) => {
@@ -424,8 +449,16 @@ export function Board({
   const onDragStart = ({ active }: DragStartEvent) => setDrag({ activeId: active.id, columns: view.columns });
   // dnd-kit works on the full columns; `columns` above is only what's rendered.
 
+  // The dragged card is over a column with no room (WIP limit): why it can't land there.
+  const dropRefusal = ({ active, over }: Pick<DragOverEvent, "active" | "over">) =>
+    over && !isCol(active.id)
+      ? refusal(settled(active.id), isCol(over.id) ? sidOf(over.id) : findColumn(allColumns, String(over.id)))
+      : undefined;
+
   const onDragOver = ({ active, over }: DragOverEvent) => {
     if (!over || isCol(active.id)) return;
+    // no preview in a full column: the card shows where it would stay
+    if (dropRefusal({ active, over })) return setDrag((d) => (d && d.columns !== view.columns ? { ...d, columns: view.columns } : d));
     setDrag((d) => {
       if (!d) return d;
       const from = findColumn(d.columns, String(active.id));
@@ -462,6 +495,9 @@ export function Board({
       return;
     }
 
+    const refused = dropRefusal({ active, over });
+    if (refused) return setToast({ text: refused });
+
     const taskId = String(active.id);
     const statusId = findColumn(d.columns, taskId);
     if (!statusId) return;
@@ -481,12 +517,16 @@ export function Board({
       isCol(active.id)
         ? `Picked up column ${statusName(sidOf(active.id))}.`
         : `Picked up task ${taskById(active.id)?.title}.`,
-    onDragOver: ({ active, over }) =>
-      over && !isCol(active.id)
-        ? `Task is over ${isCol(over.id) ? `column ${statusName(sidOf(over.id))}` : `task ${taskById(over.id)?.title}`}.`
-        : undefined,
+    onDragOver: ({ active, over }) => {
+      if (!over || isCol(active.id)) return undefined;
+      const refused = dropRefusal({ active, over });
+      if (refused) return `The task can't be dropped here. ${refused}`;
+      return `Task is over ${isCol(over.id) ? `column ${statusName(sidOf(over.id))}` : `task ${taskById(over.id)?.title}`}.`;
+    },
     onDragEnd: ({ active, over }) =>
-      over
+      dropRefusal({ active, over })
+        ? `Not moved. ${dropRefusal({ active, over })}`
+        : over
         ? isCol(active.id)
           ? `Column ${statusName(sidOf(active.id))} dropped.`
           : `Task ${taskById(active.id)?.title} dropped in ${statusName(findColumn(columns, String(active.id)))}.`
@@ -511,6 +551,7 @@ export function Board({
     tags,
     members: memberById,
     statuses: view.statuses,
+    noRoom: (sid: string) => Boolean(refusal(t, sid)),
     onMove: (sid: string) => move(t.id, sid, null), // columns read newest first: on top (OSF-101)
     onOpen: () => {
       if (!t.id.startsWith("tmp-")) openTaskKey(t);
@@ -653,6 +694,8 @@ export function Board({
                   status={s}
                   tasks={columns[s.id] ?? []}
                   total={counts(s.id)}
+                  wip={wipIn(allColumns, s.id)}
+                  full={wipFull(s, wipIn(view.columns, s.id))}
                   onEdit={() => setEditing(s.id)}
                   collapsed={collapsed.has(s.id)}
                   onToggleCollapse={() => collapsed.toggle(s.id)}
@@ -679,7 +722,12 @@ export function Board({
                       ? setError(`Move the tasks out of “${s.name}” before deleting it.`)
                       : mutate({ type: "deleteStatus", statusId: s.id }, () => deleteStatus(pid, s.id))
                   }
-                  onCreate={(title: string) =>
+                  onCreate={(title: string) => {
+                    const n = wipIn(view.columns, s.id);
+                    if (wipFull(s, n)) {
+                      setToast({ text: wipFullText(s, n) });
+                      return false; // keep what was typed
+                    }
                     mutate(
                       {
                         type: "create",
@@ -687,8 +735,8 @@ export function Board({
                         task: { id: tmpId(), status_id: s.id, title, priority: "none", tag_ids: [], assignee_ids: [], number: 0 } as unknown as Task,
                       },
                       () => createTask(pid, s.id, title),
-                    )
-                  }
+                    );
+                  }}
                 >
                   {(columns[s.id] ?? []).map((t) => (
                     <SortableTaskCard key={t.id} task={t} {...cardProps(t)} />
@@ -749,6 +797,7 @@ export function Board({
         prs={openId ? board.prs?.[openId] : undefined}
         allTasks={merged.tasks}
         taskHref={taskHref}
+        noRoom={(sid: string) => Boolean(openTask && "id" in openTask && refusal(openTask, sid))}
         onMove={(sid: string) => openId && move(openId, sid, null)}
         onClose={closeTask}
       />
@@ -760,6 +809,18 @@ export function Board({
           mutate({ type: "updateStatus", statusId: s.id, patch }, () => updateStatus(pid, s.id, patch));
         }}
       />
+      {/* always mounted, so screen readers hear it; above the bulk bar */}
+      <div role="status" className="pointer-events-none fixed inset-x-4 bottom-20 z-50 flex justify-center">
+        {toast && (
+          <div className="pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-lg">
+            <LockIcon className="size-4 shrink-0" aria-hidden />
+            <p>{toast.text}</p>
+            <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => setToast(null)}>
+              <XIcon />
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -786,6 +847,8 @@ function Column({
   status,
   tasks,
   total,
+  wip,
+  full,
   onEdit,
   children,
   collapsed,
@@ -805,6 +868,8 @@ function Column({
   status: Status;
   tasks: Task[];
   total: number; // the server's count, past the loaded pages
+  wip: number; // of those, the ones that count against the WIP limit (not archived)
+  full: boolean; // the limit is enforced and reached: no more tasks from people
   page: PageState;
   load: ColumnLoad | undefined;
   onLoadMore: () => void;
@@ -819,7 +884,7 @@ function Column({
   onRename: (name: string) => void;
   onDelete: () => void;
   onTriage: (() => void) | null;
-  onCreate: (title: string) => void;
+  onCreate: (title: string) => void | false; // false = refused
 }) {
   const pending = status.id.startsWith("tmp-");
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -828,8 +893,7 @@ function Column({
     disabled: pending,
   });
   const [renaming, setRenaming] = useState(false);
-  const count = total;
-  const over = Boolean(status.wip_limit && count > status.wip_limit);
+  const over = Boolean(status.wip_limit && wip > status.wip_limit);
   const headingId = `col-${status.id}`;
 
   // ---- incremental loading: a sentinel near the list's end, plus a button
@@ -880,6 +944,7 @@ function Column({
       className={cn(
         "flex max-h-full shrink-0 flex-col rounded-xl bg-muted/50",
         collapsed ? "w-11" : "w-72",
+        full && "ring-1 ring-foreground/25",
         over && "bg-destructive/5 ring-1 ring-destructive/30",
         isDragging && "opacity-40",
         pending && "opacity-60",
@@ -893,7 +958,7 @@ function Column({
           {...attributes}
           {...listeners}
           aria-roledescription="Draggable column"
-          aria-label={`Column ${status.name}`}
+          aria-label={`Column ${status.name}${full ? ", full" : ""}`}
         >
           <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: status.color }} aria-hidden />
           {renaming ? (
@@ -922,9 +987,15 @@ function Column({
             </h2>
           )}
           <span className={cn("text-xs text-muted-foreground tabular-nums", over && "font-medium text-destructive")}>
-            {status.wip_limit ? `${count}/${status.wip_limit}` : count}
+            {status.wip_limit ? `${wip}/${status.wip_limit}` : total}
             {over && <span className="sr-only"> (over the work-in-progress limit)</span>}
           </span>
+          {full && (
+            <span title="Full: the work-in-progress limit is enforced">
+              <LockIcon className="size-3.5 text-muted-foreground" aria-hidden />
+              <span className="sr-only">Full: takes no more tasks</span>
+            </span>
+          )}
           {!collapsed && <ColumnMarks status={status} />}
         </div>
         {!pending && (
@@ -1019,7 +1090,7 @@ function Column({
               </Button>
             </div>
           )}
-          <QuickAdd statusName={status.name} disabled={pending} onCreate={onCreate} />
+          <QuickAdd statusName={status.name} disabled={pending} full={full} onCreate={onCreate} />
         </>
       )}
     </section>
@@ -1073,7 +1144,8 @@ function GroupColumn({
 }
 
 // "+ Add task": Enter creates and keeps the input open for the next one.
-function QuickAdd({ statusName, disabled, onCreate }: { statusName: string; disabled: boolean; onCreate: (title: string) => void }) {
+// A full column has no button; an input already open stays, and refuses.
+function QuickAdd({ statusName, disabled, full, onCreate }: { statusName: string; disabled: boolean; full: boolean; onCreate: (title: string) => void | false }) {
   const [open, setOpen] = useState(false);
   if (!open) {
     return (
@@ -1081,11 +1153,11 @@ function QuickAdd({ statusName, disabled, onCreate }: { statusName: string; disa
         variant="ghost"
         size="sm"
         className="m-2 mt-1 justify-start text-muted-foreground"
-        disabled={disabled}
+        disabled={disabled || full}
         onClick={() => setOpen(true)}
       >
-        <PlusIcon data-icon="inline-start" />
-        Add task
+        {full ? <LockIcon data-icon="inline-start" /> : <PlusIcon data-icon="inline-start" />}
+        {full ? "Column is full" : "Add task"}
       </Button>
     );
   }
@@ -1143,7 +1215,7 @@ function InlineInput({
   placeholder?: string;
   maxLength: number;
   keepOpen?: boolean;
-  onSubmit: (value: string) => void;
+  onSubmit: (value: string) => void | false; // false = refused: the text stays
   onCancel: () => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
@@ -1167,8 +1239,7 @@ function InlineInput({
         e.preventDefault();
         const v = e.currentTarget.value.trim();
         if (!v) return;
-        onSubmit(v);
-        if (keepOpen) e.currentTarget.value = "";
+        if (onSubmit(v) !== false && keepOpen) e.currentTarget.value = "";
       }}
       onBlur={(e) => {
         const v = e.currentTarget.value.trim();
