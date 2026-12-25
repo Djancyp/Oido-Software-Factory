@@ -20,7 +20,7 @@ const (
 	NoPriority    = "no_priority" // priority is none
 	Unjudged      = "unjudged"    // actionable not set yet (triage or a person)
 	NotActionable = "not_actionable"
-	Suggestions   = "suggestions" // open triage suggestions to review
+	Suggestions   = "suggestions" // open disposition suggestions (not a ticket, duplicate, not actionable) to review
 	Approval      = "approval"    // refined as risky: a person must approve
 	Overlap       = "overlap"     // touches paths a coding agent is changing now
 )
