@@ -236,12 +236,13 @@ them. Migration 000044: `refine_check_jobs` (the spec and acceptance as handed b
 backoff as `triage_jobs`) and `refine_check_runs` (exact request and response, three probabilities).
 
 - `complete` on a refine claim queues a job in the same transaction, only for a project with a key.
-  The worker (`internal/triage/refine_check.go`, run by the triage loop) sends one request of three
+  The worker (`internal/triage/refine_check.go`, run by the triage loop) sends one request of four
   Noul questions over `{ticket, spec, acceptance, touches}`: `spec_addresses_ticket`, `acceptance_observable`,
-  `no_scope_creep` and `touches_sensitive` (the last feeds the opt-in auto-approve, pipeline.md ADR-P09). A missing answer is an error, never a "no".
-- Nothing reads the first three: no gate, column or approval changes, and a failing TypeSafe leaves only a
-  job error. `GET /projects/{id}/tasks/{tid}/triage` adds `refine_check`; the task panel shows the three
-  percentages.
+  `no_scope_creep` and `touches_sensitive` (`touches_sensitive` and `spec_addresses_ticket` feed the opt-in auto-approve, pipeline.md ADR-P09). A missing answer is an error, never a "no".
+- `acceptance_observable` and `no_scope_creep` are stored only: no gate, column or approval reads them. Only the
+  auto-approve reads the other two, and only if the owner turned it on. A failing TypeSafe leaves only a
+  job error. `GET /projects/{id}/tasks/{tid}/triage` adds `refine_check`; the task panel shows the
+  percentages. A re-refine clears `approved_at`, so each refinement needs its own approval.
 - Enforcement is a later decision, after about 30 checked refinements can be compared with what
   happened to those tickets (changes requested, quality rounds, human edits).
 
