@@ -141,9 +141,40 @@ sequenceDiagram
 | PATCH/DELETE | `/projects/{id}/tasks/{tid}/checklist/{item_id}` | `{text?, done?}` / 204 |
 | POST | `/projects/{id}/tasks/{tid}/checklist/{item_id}/move` | `{after_id}` (null = top) |
 | GET | `/projects/{id}/events` | `text/event-stream`: `change` (no data) on any board write; see ADR-B05 |
+| GET | `/projects/{id}/work` | Tickets in flight by repo and developer: `{repos: [{repo, developers: [{user, items}]}], orphans, overlaps}`; members only, else 404. See [Work view](#work-view) |
 
 Validation at the boundary: title 1–500 chars, description ≤ 100 KB, colour `#rrggbb`, priority/category
 enum, `due_at ≥ start_at`, unknown JSON fields → 400 (same `DisallowUnknownFields` as projects).
+
+### Work view
+
+Status: API **built** (2026-12-25, OSF-132). Code: `factory/internal/api/work.go`, queries `ListWork`
+and `ListOrphanBranches`; tests `TestWorkBuild`, `TestWorkView`.
+
+`GET /projects/{id}/work` answers "who is changing what, where, right now". A ticket is in flight
+while it is claimed, or sits in an active column and has an open PR or none yet (the claim gate's rule
+for busy paths, pipeline.md step 5, plus refining claims). Seven queries whatever the board's size.
+
+- **Grouping**: `repo` is that of the newest PR (open ones first), else of the linked issue, else the
+  project's only repo, else `null`. `user` is the claim holder, else whoever claimed it last for
+  coding, else an assignee, else `null`. Unknowns come last; each ticket is listed once.
+- **Item**: `task_id, key, title, status_id, status, claim, branch, prs, checks, feedback_rounds,
+  touches, blast_radius, worktree`.
+  - `claim`: `{agent, user, role, claimed_at, lease_expires_at, last_heartbeat, stale}` or `null`.
+    `stale` = past its lease and not reaped yet. `last_heartbeat` is derived from the lease (each
+    heartbeat sets it to 30 minutes from then), so there is no column for it.
+  - `branch`: from the worktree report, else the last hand-back, else the name the claim suggested.
+  - `prs`: as on the board. `checks`: `{static, dynamic}`, the worst result over the open PRs, newest
+    push only; `""` = no runs.
+  - `worktree`: osf run's report (agent-runner.md, Worktree report), `null` until there is one.
+- **`overlaps`**: `[{tasks: [key, key], paths}]`, pairs whose `touches` collide by the claim gate's
+  `queue.Overlaps`. Tickets only being refined are left out: they change no files.
+- **`orphans`**: leftovers of tickets without a live claim. `kind: worktree`: kept by osf run after a
+  failure. `kind: branch`: a ticket branch (`osf-9-…`) an agent handed back that has no open PR (newest
+  100; `path`, `ahead`, `dirty`, `reason` are `null`). A branch with a merged PR is settled and not
+  listed, nor is one whose reported PR the factory never received.
+- **Live**: the board's `change` event (ADR-B05); re-read on it. A lease running out sends no event
+  by itself, the reaper's hand-back does.
 
 ## Data model (factory migration 000002)
 

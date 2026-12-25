@@ -29,6 +29,65 @@ func (q *Queries) DeleteAgentWorktree(ctx context.Context, arg DeleteAgentWorktr
 	return result.RowsAffected(), nil
 }
 
+const listOrphanBranches = `-- name: ListOrphanBranches :many
+SELECT t.id AS task_id, (p.key || '-' || t.number)::text AS key, h.branch::text AS branch, h.created_at AS reported_at,
+       COALESCE(k.name, '')::text AS agent, COALESCE(u.name, '')::text AS user_name
+FROM tasks t
+JOIN projects p ON p.id = t.project_id
+JOIN LATERAL (
+    SELECT e.detail->>'branch' AS branch, COALESCE(e.detail->>'pr_url', '') AS pr_url, e.actor_id, e.actor_user, e.created_at
+    FROM audit_events e
+    WHERE e.task_id = t.id AND e.action = 'agent.complete' AND e.detail->>'branch' LIKE lower(p.key) || '-%'
+    ORDER BY e.id DESC LIMIT 1
+) h ON true
+LEFT JOIN agent_tokens k ON k.id = h.actor_id
+LEFT JOIN users u ON u.id = h.actor_user
+WHERE t.project_id = $1
+  AND NOT EXISTS (SELECT 1 FROM task_pull_requests o WHERE o.task_id = t.id AND o.state <> 'closed')
+  AND (h.pr_url = '' OR EXISTS (SELECT 1 FROM task_pull_requests o WHERE o.task_id = t.id))
+ORDER BY h.created_at DESC
+LIMIT 100
+`
+
+type ListOrphanBranchesRow struct {
+	TaskID     pgtype.UUID        `json:"task_id"`
+	Key        string             `json:"key"`
+	Branch     string             `json:"branch"`
+	ReportedAt pgtype.Timestamptz `json:"reported_at"`
+	Agent      string             `json:"agent"`
+	UserName   string             `json:"user_name"`
+}
+
+// Ticket branches (osf-9-...) an agent handed back that have no open PR,
+// newest first. A merged PR settles the branch, and a reported PR the factory
+// never saw has an unknown state: neither is listed.
+func (q *Queries) ListOrphanBranches(ctx context.Context, projectID pgtype.UUID) ([]ListOrphanBranchesRow, error) {
+	rows, err := q.db.Query(ctx, listOrphanBranches, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOrphanBranchesRow
+	for rows.Next() {
+		var i ListOrphanBranchesRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.Key,
+			&i.Branch,
+			&i.ReportedAt,
+			&i.Agent,
+			&i.UserName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectWorktrees = `-- name: ListProjectWorktrees :many
 SELECT w.task_id, (p.key || '-' || t.number)::text AS key, w.path, w.branch, w.ahead, w.dirty, w.reason, w.reported_at,
        k.name AS agent, u.name AS user_name
@@ -121,6 +180,90 @@ func (q *Queries) ListTokenWorktrees(ctx context.Context, tokenID pgtype.UUID) (
 			&i.Dirty,
 			&i.Reason,
 			&i.ReportedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWork = `-- name: ListWork :many
+SELECT t.id, t.number, t.title, t.status_id, s.name AS status, t.blast_radius, t.touches,
+       COALESCE(u.id::text, '')::text AS user_id, COALESCE(u.name, '')::text AS user_name,
+       COALESCE((SELECT e.detail->>'branch' FROM audit_events e
+        WHERE e.task_id = t.id AND e.action = 'agent.complete' AND e.detail->>'branch' <> ''
+        ORDER BY e.id DESC LIMIT 1), '')::text AS branch,
+       (SELECT count(*) FROM audit_events e WHERE e.task_id = t.id AND e.action = 'pr.feedback')::int AS feedback_rounds,
+       COALESCE((SELECT ir.full_name FROM task_pull_requests tp
+        JOIN project_repos pr ON pr.project_id = tp.project_id AND pr.github_repo_id = tp.github_repo_id
+        JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+        WHERE tp.task_id = t.id ORDER BY (tp.state = 'open') DESC, tp.updated_at DESC LIMIT 1),
+       (SELECT ir.full_name FROM task_github l
+        JOIN project_repos pr ON pr.project_id = l.project_id AND pr.github_repo_id = l.github_repo_id
+        JOIN installation_repos ir ON ir.installation_id = pr.installation_id AND ir.repo_id = pr.github_repo_id
+        WHERE l.task_id = t.id), '')::text AS repo
+FROM tasks t
+JOIN board_statuses s ON s.id = t.status_id
+LEFT JOIN task_claims c ON c.task_id = t.id
+LEFT JOIN agent_tokens k ON k.id = c.token_id
+LEFT JOIN users u ON u.id = COALESCE(k.user_id,
+    (SELECT e.actor_user FROM audit_events e
+     WHERE e.task_id = t.id AND e.action = 'agent.claim' AND e.detail->>'role' = 'code'
+     ORDER BY e.id DESC LIMIT 1),
+    (SELECT a.user_id FROM task_assignees a WHERE a.task_id = t.id ORDER BY a.user_id LIMIT 1))
+WHERE t.project_id = $1
+  AND (c.task_id IS NOT NULL
+       OR (t.archived_at IS NULL AND s.category = 'active'
+           AND (EXISTS (SELECT 1 FROM task_pull_requests o WHERE o.task_id = t.id AND o.state = 'open')
+                OR NOT EXISTS (SELECT 1 FROM task_pull_requests o WHERE o.task_id = t.id))))
+ORDER BY t.number
+`
+
+type ListWorkRow struct {
+	ID             pgtype.UUID     `json:"id"`
+	Number         int32           `json:"number"`
+	Title          string          `json:"title"`
+	StatusID       pgtype.UUID     `json:"status_id"`
+	Status         string          `json:"status"`
+	BlastRadius    NullBlastRadius `json:"blast_radius"`
+	Touches        []string        `json:"touches"`
+	UserID         string          `json:"user_id"`
+	UserName       string          `json:"user_name"`
+	Branch         string          `json:"branch"`
+	FeedbackRounds int32           `json:"feedback_rounds"`
+	Repo           string          `json:"repo"`
+}
+
+// In-flight tickets for the Work view (board.md): claimed, or in an active
+// column until merged (as BusyTouches). The developer is the claim holder,
+// else the last coding claim, else an assignee. branch is the last one handed
+// back. repo is that of the newest PR (open first), else of the linked issue.
+func (q *Queries) ListWork(ctx context.Context, projectID pgtype.UUID) ([]ListWorkRow, error) {
+	rows, err := q.db.Query(ctx, listWork, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWorkRow
+	for rows.Next() {
+		var i ListWorkRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Title,
+			&i.StatusID,
+			&i.Status,
+			&i.BlastRadius,
+			&i.Touches,
+			&i.UserID,
+			&i.UserName,
+			&i.Branch,
+			&i.FeedbackRounds,
+			&i.Repo,
 		); err != nil {
 			return nil, err
 		}
