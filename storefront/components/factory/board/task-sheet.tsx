@@ -1151,6 +1151,17 @@ function TriageSection({
           </ul>
         )}
         {run && !applied.length && !open.length && <p className="text-muted-foreground">Triage found nothing to change.</p>}
+        {triage?.refine_check && (
+          <dl aria-label="Refinement check" className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 text-muted-foreground">
+            <dt className="col-span-2 font-medium text-foreground">Refinement check (not acted on)</dt>
+            <dt>Spec matches the ticket</dt>
+            <dd>{pct(triage.refine_check.spec_addresses_ticket)}</dd>
+            <dt>Acceptance items checkable</dt>
+            <dd>{pct(triage.refine_check.acceptance_observable)}</dd>
+            <dt>Stays within the ticket</dt>
+            <dd>{pct(triage.refine_check.no_scope_creep)}</dd>
+          </dl>
+        )}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" disabled={disabled || Boolean(job && !job.gave_up)} onClick={onRun}>
             <SparklesIcon data-icon="inline-start" />

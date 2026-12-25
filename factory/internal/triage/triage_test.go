@@ -166,3 +166,37 @@ func TestSealer(t *testing.T) {
 		t.Fatal("sealed key opened under another project")
 	}
 }
+
+func TestRefineCheck(t *testing.T) {
+	req := BuildRefineCheck(RefineInput{
+		Ticket: Ticket{Key: "OSF-1", Title: "Slow board", Source: "created on the project board"},
+		Spec:   "Index tasks by project.", Acceptance: []string{"board loads in under 1s"},
+	})
+	if req.Model != Model || len(req.Questions) != 3 {
+		t.Fatalf("model %q, %d questions", req.Model, len(req.Questions))
+	}
+	for _, id := range []string{qSpecAddresses, qAcceptance, qNoScopeCreep} {
+		if q, ok := req.Questions[id]; !ok || q.Type != "noul" {
+			t.Errorf("question %q: %+v", id, q)
+		}
+	}
+	st := req.State.(map[string]any)
+	if st["spec"] != "Index tasks by project." || len(st["acceptance"].([]string)) != 1 {
+		t.Errorf("state: %+v", st)
+	}
+	if empty := BuildRefineCheck(RefineInput{}).State.(map[string]any)["acceptance"]; empty == nil {
+		t.Error("nil acceptance must marshal as [], not null")
+	}
+
+	a, b, c, err := refineChecks(map[string]Answer{qSpecAddresses: n(0.9), qAcceptance: n(0.4), qNoScopeCreep: n(0.7)})
+	if err != nil || a != 0.9 || b != 0.4 || c != 0.7 {
+		t.Errorf("got %v %v %v %v", a, b, c, err)
+	}
+	for _, drop := range []string{qSpecAddresses, qAcceptance, qNoScopeCreep} {
+		ans := map[string]Answer{qSpecAddresses: n(1), qAcceptance: n(1), qNoScopeCreep: n(1)}
+		delete(ans, drop)
+		if _, _, _, err := refineChecks(ans); err == nil {
+			t.Errorf("missing %q is not an error", drop)
+		}
+	}
+}

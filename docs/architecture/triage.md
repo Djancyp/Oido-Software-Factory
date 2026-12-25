@@ -228,3 +228,19 @@ Without `TRIAGE_KEY_FILE` the server answers 503 on writes, and `available` is f
    - The 0.7/0.3 and 0.8/0.5 starting thresholds were kept. Clear answers came in at 0.95 or above,
      and unsure tags at 0.5–0.8 became suggestions.
 5. ✅ Storefront: key and hints in project settings, card badge, triage section in the task panel.
+
+## Refinement check (shadow, OSF-119)
+
+Jev also reads what a refiner hands back, so bad refinements can be measured before anything enforces
+them. Migration 000044: `refine_check_jobs` (the spec and acceptance as handed back, same lease and
+backoff as `triage_jobs`) and `refine_check_runs` (exact request and response, three probabilities).
+
+- `complete` on a refine claim queues a job in the same transaction, only for a project with a key.
+  The worker (`internal/triage/refine_check.go`, run by the triage loop) sends one request of three
+  Noul questions over `{ticket, spec, acceptance}`: `spec_addresses_ticket`, `acceptance_observable`,
+  `no_scope_creep`. A missing answer is an error, never a "no".
+- Nothing reads the result: no gate, column or approval changes, and a failing TypeSafe leaves only a
+  job error. `GET /projects/{id}/tasks/{tid}/triage` adds `refine_check`; the task panel shows the three
+  percentages.
+- Enforcement is a later decision, after about 30 checked refinements can be compared with what
+  happened to those tickets (changes requested, quality rounds, human edits).
