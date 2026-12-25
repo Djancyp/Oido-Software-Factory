@@ -36,8 +36,8 @@ Functional
 - **Claim:** `POST …/agent/claim` returns the top ready task and leases it to the caller (30 min,
   renewed by heartbeat). The task moves to the first `active` column. Expired lease → task returns to
   its ready column with a note.
-- **Hand-back:** `complete` with `{branch, pr_url, summary}` moves the task to a review column
-  (never `done`: a person or CI closes it); `release` with `{reason}` returns it and, for "needs
+- **Hand-back:** `complete` with `{branch, pr_url, summary}` moves the task to the next `active` column after the one it was claimed in (In progress → Review;
+  it stays put if none), never `done` (a person or CI closes it); `release` with `{reason}` returns it and, for "needs
   info", moves it to the Needs-info column.
 - **Agent tokens:** per-project tokens, created and revoked by the owner, scoped to the queue
   endpoints only.
