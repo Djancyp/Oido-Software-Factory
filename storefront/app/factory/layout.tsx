@@ -38,7 +38,7 @@ export default async function FactoryLayout({ children }: LayoutProps<"/factory"
       data-theme={theme?.slug}
       data-mode={theme?.mode}
     >
-      <Sidebar>
+      <Sidebar collapsible="icon">
         <SidebarHeader className="h-16 justify-center border-b px-4">
           <span className="text-sm font-semibold">Projects</span>
         </SidebarHeader>
