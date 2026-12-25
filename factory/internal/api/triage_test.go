@@ -253,8 +253,8 @@ func TestTriageFlow(t *testing.T) {
 		t.Fatalf("auto-apply off: archived=%v applied=%d suggested=%d", dupArchived, nApplied, nSuggested)
 	}
 
-	// Dependency: not a duplicate but needs the first task → suggested only;
-	// accepting adds the blocked-by edge (source triage).
+	// Dependency: not a duplicate but needs the first task. Jev is sure (0.9),
+	// so triage adds the edge (source triage); Undo removes it again.
 	must(do(alice, "PATCH", base+"/triage", `{"auto_apply":true}`), 204, "auto-apply on")
 	dupP = 0.1
 	var dep struct {
@@ -264,25 +264,51 @@ func TestTriageFlow(t *testing.T) {
 	must(do(alice, "POST", base+"/tasks", `{"title":"Remember me on login","status_id":"`+todo+`"}`), 201, "dep task", &dep)
 	runAll()
 	must(do(alice, "GET", base+"/tasks/"+dep.ID+"/triage", ""), 200, "dep triage", &tr)
-	depIdx := -1
-	for i, a := range tr.Run.Suggested {
-		if a.Kind == "dependency" {
-			depIdx = i
-		}
+	depSource := func() (src string) {
+		pool.QueryRow(ctx, "SELECT COALESCE(max(source), '') FROM task_dependencies WHERE task_id = $1", dep.ID).Scan(&src)
+		return
 	}
+	applied := false
 	for _, a := range tr.Run.Applied {
-		if a.Kind == "dependency" {
-			t.Fatal("dependency auto-applied")
-		}
+		applied = applied || a.Kind == "dependency"
 	}
-	if depIdx < 0 {
-		t.Fatalf("no dependency suggestion: %+v", tr.Run)
+	if !applied || depSource() != "triage" {
+		t.Fatalf("sure dependency not applied: edge %q, run %+v", depSource(), tr.Run)
 	}
-	must(do(alice, "POST", fmt.Sprintf("%s/triage-runs/%s/suggestions/%d/accept", base, tr.Run.ID, depIdx), ""), 204, "accept dependency")
-	var depSource string
-	pool.QueryRow(ctx, "SELECT source FROM task_dependencies WHERE task_id = $1", dep.ID).Scan(&depSource)
-	if depSource != "triage" {
-		t.Fatalf("dependency edge: source %q", depSource)
+	must(do(alice, "POST", fmt.Sprintf("%s/triage-runs/%s/undo", base, tr.Run.ID), ""), 204, "undo dependency")
+	if depSource() != "" {
+		t.Fatalf("undo left the edge: %q", depSource())
+	}
+
+	// A sure dependency that would close a cycle is not applied: it becomes a
+	// suggestion and the job still finishes.
+	var loop struct {
+		ID string
+	}
+	must(do(alice, "POST", base+"/tasks", `{"title":"Remember me on login again","status_id":"`+todo+`","description":"loop"}`), 201, "loop task", &loop)
+	// Every other task waits on mid, and mid waits on loop: any candidate
+	// for loop's dependency is already (indirectly) downstream of it.
+	var mid struct{ ID string }
+	must(do(alice, "POST", base+"/tasks", `{"title":"zzz unrelated","status_id":"`+todo+`"}`), 201, "mid task", &mid)
+	if _, err := pool.Exec(ctx, `INSERT INTO task_dependencies (project_id, task_id, blocker_id, source)
+		SELECT project_id, id, $2, 'user' FROM tasks WHERE project_id = $1 AND id NOT IN ($2, $3)`, p.ID, mid.ID, loop.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO task_dependencies (project_id, task_id, blocker_id, source) VALUES ($1, $2, $3, 'user')`, p.ID, mid.ID, loop.ID); err != nil {
+		t.Fatal(err)
+	}
+	runAll()
+	must(do(alice, "GET", base+"/tasks/"+loop.ID+"/triage", ""), 200, "loop triage", &tr)
+	var loopEdges int
+	pool.QueryRow(ctx, "SELECT count(*) FROM task_dependencies WHERE task_id = $1", loop.ID).Scan(&loopEdges)
+	suggested := false
+	for _, a := range tr.Run.Suggested {
+		suggested = suggested || a.Kind == "dependency"
+	}
+	var stuck int
+	pool.QueryRow(ctx, "SELECT count(*) FROM triage_jobs WHERE task_id = $1", loop.ID).Scan(&stuck)
+	if loopEdges != 0 || !suggested || stuck != 0 {
+		t.Fatalf("cycle: edges %d, suggested %v, pending jobs %d, run %+v", loopEdges, suggested, stuck, tr.Run)
 	}
 
 	// Not actionable + a person adds detail → cleared and queued again.

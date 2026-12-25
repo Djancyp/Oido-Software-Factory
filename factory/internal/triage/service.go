@@ -141,11 +141,17 @@ func (s *Service) triage(ctx context.Context, taskID pgtype.UUID) error {
 		if !cfg.AutoApply { // approval required: sure changes become suggestions too
 			applied, suggested = nil, append(Suggest(applied), suggested...)
 		}
+		var done []Action
 		for _, a := range applied {
-			if err := apply(ctx, q, t.ProjectID, taskID, a); err != nil {
+			if err := apply(ctx, q, t.ProjectID, taskID, a); errors.Is(err, ErrConflict) && a.Kind == KindDependency {
+				suggested = append(suggested, Suggest([]Action{a})...) // would close a cycle: leave it to a person
+				continue
+			} else if err != nil {
 				return err
 			}
+			done = append(done, a)
 		}
+		applied = done
 		runID, err := q.CreateTriageRun(ctx, store.CreateTriageRunParams{
 			ProjectID: t.ProjectID, TaskID: taskID, Model: res.Model,
 			Request: reqJSON, Response: raw, Applied: mustJSON(applied), Suggested: mustJSON(suggested),
@@ -386,6 +392,12 @@ func revert(ctx context.Context, q *store.Queries, projectID, taskID pgtype.UUID
 		return q.SetTaskPriority(ctx, store.SetTaskPriorityParams{ID: taskID, Priority: store.TaskPriority(a.From)})
 	case KindDuplicate, KindNotTicket:
 		return q.SetTaskArchived(ctx, store.SetTaskArchivedParams{ID: taskID, Archived: false})
+	case KindDependency:
+		blocker, err := uuid(a.TargetID)
+		if err != nil {
+			return err
+		}
+		return q.RemoveTriageDependency(ctx, store.RemoveTriageDependencyParams{TaskID: taskID, BlockerID: blocker})
 	case KindActionable:
 		if boolText(t.Actionable) != a.Value {
 			return nil // set by a person since

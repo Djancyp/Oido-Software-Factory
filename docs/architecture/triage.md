@@ -84,8 +84,8 @@ the project board" or "GitHub issue in owner/repo".
 | Column | task in a `todo` column, P(choice) ≥ 0.8 and fit ≥ 0.7 | P ≥ 0.5 and fit ≥ 0.3 | `done` columns, or a task already started |
 | Tag | P ≥ 0.8 | P ≥ 0.5 | removing a tag |
 | Priority | priority is `none`, concrete ≥ 0.7 and P(top level) ≥ 0.6 | concrete ≥ 0.3 and P ≥ 0.4 | overriding a set priority, or a placeholder ticket |
-| Actionable | not judged yet and P ≥ 0.8 (true) or ≤ 0.2 (false) | between: the nearer side | overriding a person's value |
-| Dependency | never | P ≥ 0.7, candidate not a duplicate, edge not there yet | auto-applying; accepting a cycle (409) |
+| Actionable | not judged yet and P ≥ 0.7 (true) or ≤ 0.3 (false) | between: the nearer side | overriding a person's value |
+| Dependency | P ≥ 0.85, candidate not a duplicate, edge not there yet, no cycle; Undo removes the edge | P ≥ 0.7, or a sure one that would close a cycle | accepting a cycle (409) |
 
 A ticket marked not actionable is cleared and queued again when its title or description changes
 (trigger `actionable_retriage`, migration 000008).
@@ -244,3 +244,24 @@ backoff as `triage_jobs`) and `refine_check_runs` (exact request and response, t
   percentages.
 - Enforcement is a later decision, after about 30 checked refinements can be compared with what
   happened to those tickets (changes requested, quality rounds, human edits).
+
+### Tuning, 2026-12-25 (OSF-118)
+
+Measured on the live board's `triage_runs`. Actionable suggestions between 0.5 and 0.9 (39 of them),
+by bucket of the model's probability; every resolved one was accepted, none dismissed:
+
+| P | true accepted / open | false accepted / open |
+|---|---|---|
+| 0.5–0.6 | 6 / 1 | 3 / 3 |
+| 0.6–0.7 | 4 / 3 | 3 / 3 |
+| 0.7–0.8 | 8 / 2 | 3 / 0 |
+
+- Actionable apply lines moved from 0.8 / 0.2 to 0.7 / 0.3: all 11 resolved in the 0.7–0.8 band were
+  accepted by a person (2 are still open), and a wrong "true" costs one `needs_info` release. Nothing was ever dismissed,
+  so there is no data to go lower; the 0.5–0.7 bands stay suggestions.
+- Dependency answers ran 0.77–0.99: 18 accepted, 1 dismissed (0.76). Apply at 0.85, suggest from 0.7.
+  A wrong edge only delays work and is removed by Undo or by hand. A sure one that would close a cycle
+  becomes a suggestion instead of failing the job.
+- A refine `complete` marks the task's open actionable, priority and dependency suggestions
+  `superseded`: the refiner reads the repo and settles them itself. Tag, column, duplicate and
+  not-a-ticket suggestions are left alone.

@@ -212,8 +212,8 @@ Agent (Bearer token) endpoints, the token fixes the project:
 
 | id | type | asks | use |
 |---|---|---|---|
-| `actionable` | noul | Could an engineer start on `ticket` without asking anything, and tell when it is done? | ≥ 0.8 → `actionable = true`; ≤ 0.3 → false + move to Needs info (if hinted); between → suggestion |
-| `dep_<id>` | noul per candidate (reuse dup FTS candidates) | Must `existing_ticket` be finished before work on `ticket` can start? | suggestion only, never auto-applied |
+| `actionable` | noul | Could an engineer start on `ticket` without asking anything, and tell when it is done? | ≥ 0.7 → `actionable = true`; ≤ 0.3 → false + move to Needs info (if hinted); between → suggestion |
+| `dep_<id>` | noul per candidate (reuse dup FTS candidates) | Must `existing_ticket` be finished before work on `ticket` can start? | ≥ 0.85 → edge applied (source `triage`, Undo removes it; a cycle → suggestion); ≥ 0.7 → suggestion |
 
 Re-triage `actionable` when the description changes (trigger on `UPDATE OF description`, only for
 tasks not claimed).
@@ -370,7 +370,7 @@ tasks not claimed).
 | Risk | Mitigation |
 |---|---|
 | Agent grabs a vague ticket | gate needs `actionable`, priority, no blocking open suggestion, human Ready column |
-| Wrong dependency from triage | dependency answers are suggestions only |
+| Wrong dependency from triage | applied only at ≥ 0.85, a wrong edge only delays work, Undo removes it |
 | Agent dies mid-task | 30 min lease, reaper, `agent_events` show it |
 | Two agents same task | project lock + `task_claims` PK |
 | Prompt injection via issue text | marked source; agents run with repo-scoped creds only; review column before done |

@@ -444,7 +444,20 @@ func TestAgentFlow(t *testing.T) {
 	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"x"}`), 400, "refine needs blast_radius")
 	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"x","blast_radius":"low","touches":["../etc"]}`), 400, "touches escape")
 	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"x","blast_radius":"low","blockers":["NOPE-1"]}`), 400, "unknown blocker")
+	// triage's open guesses on actionable, priority and blockers are the refiner's to settle; a tag stays open
+	open := `[{"kind":"actionable","value":"false","p":0.6,"state":"open"},{"kind":"priority","value":"high","p":0.5,"state":"open"},
+		{"kind":"dependency","value":"AGE-1","p":0.75,"state":"open"},{"kind":"tag","value":"bug","p":0.6,"state":"open"},
+		{"kind":"actionable","value":"true","p":0.9,"state":"accepted"}]`
+	if _, err := pool.Exec(ctx, `INSERT INTO triage_runs (project_id, task_id, model, request, response, applied, suggested)
+		VALUES ($1, $2, 'm', '{}', '{}', '[]', $3)`, proj.ID, vague.ID, open); err != nil {
+		t.Fatal(err)
+	}
 	must(ag(tok2.Token, "POST", "/agent/claims/"+vague.ID+"/complete", `{"summary":"Spec: cache the board query. Done when p95 < 200ms.","blast_radius":"low","touches":["factory/internal/api/board.go"]}`), 204, "refine done")
+	var states []string
+	pool.QueryRow(ctx, `SELECT array_agg(e->>'kind' || ':' || (e->>'state')) FROM triage_runs r, jsonb_array_elements(r.suggested) e WHERE r.task_id = $1`, vague.ID).Scan(&states)
+	if want := []string{"actionable:superseded", "priority:superseded", "dependency:superseded", "tag:open", "actionable:accepted"}; !slices.Equal(states, want) {
+		t.Fatalf("suggestions after refine: %v, want %v", states, want)
+	}
 	must(do(alice, "GET", P+"/tasks/"+rc.Task.Key, ""), 200, "refined task", &cur)
 	if cur.StatusID != ready.ID || cur.Actionable == nil || !*cur.Actionable {
 		t.Fatalf("refined task: %+v, want actionable in the code column", cur)
