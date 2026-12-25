@@ -672,6 +672,7 @@ export type TaskDetail = Task & {
   triage: TaskTriage | null;
   subtasks?: Subtask[];
   parent?: ParentRef | null;
+  release?: { id: string; sha: string; deployed_at: string }; // the first production release that had it
 };
 
 export function unpredicted(touches: string[] | null | undefined, events: Pick<AgentEvent, "kind" | "detail">[] | null | undefined) {

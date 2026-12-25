@@ -99,6 +99,7 @@ Internal port only (not routed by Traefik): `POST /internal/installations/{id}/t
 |---|---|---|
 | GET | `/projects/{id}/events` | Server-sent events: `change` (board changed), `activity` (new audit events). No payload: re-read |
 | GET | `/projects/{id}/activity` | `{events, has_more}`, newest first, 100 a page. `?before=N`, `?after=N`, `task`, `actor`, `user`, `area` |
+| GET | `/projects/{id}/releases` | `{releases}`, the newest 100 production deployments: tickets, PRs, who merged, `previous_sha`, `compare_url` |
 | GET | `/projects/{id}/flow` | `?days=7\|30`: throughput, stage times, feedback, prediction misses |
 
 ## Factory: agent tokens (session)

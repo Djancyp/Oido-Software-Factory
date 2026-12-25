@@ -762,9 +762,10 @@ func (s *Syncer) ApplyPullRequest(ctx context.Context, repoID int64, pr github.P
 		return err
 	}
 	state := pr.State
-	var mergeSHA pgtype.Text // deploy signals match on it (OSF-128)
+	var mergeSHA, mergedBy pgtype.Text // deploy signals match on the SHA (OSF-128), release notes name the merger
 	if pr.Merged {
 		state = "merged"
+		mergedBy = pgtype.Text{String: pr.Merger(), Valid: pr.Merger() != ""}
 		mergeSHA = pgtype.Text{String: pr.MergeCommitSHA, Valid: pr.MergeCommitSHA != ""}
 	}
 	for _, p := range projects {
@@ -786,7 +787,7 @@ func (s *Syncer) ApplyPullRequest(ctx context.Context, repoID int64, pr github.P
 				n, err := q.UpsertTaskPR(ctx, store.UpsertTaskPRParams{
 					TaskID: t.ID, ProjectID: p.ID, GithubRepoID: repoID, Number: int32(pr.Number),
 					Title: clip(pr.Title, 500), Url: pr.HTMLURL, State: state, UpdatedAt: pgtype.Timestamptz{Time: pr.UpdatedAt, Valid: true},
-					MergeSha: mergeSHA,
+					MergeSha: mergeSHA, MergedBy: mergedBy,
 				})
 				if err != nil {
 					return err

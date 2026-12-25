@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -42,6 +43,39 @@ func deployFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
+// isRelease: a successful deployment to production, meaning an environment
+// named production (or prod), or one the project maps to a done column.
+func isRelease(state, environment string, target store.StatusCategory) bool {
+	if state != "success" {
+		return false
+	}
+	env := strings.ToLower(environment)
+	return target == store.StatusCategoryDone || env == "production" || env == "prod"
+}
+
+// createRelease writes the release notes of one production deployment
+// (board.md ADR-B11): the release, and a link to each shipped task that no
+// earlier release has.
+func createRelease(ctx context.Context, q *store.Queries, projectID pgtype.UUID, repoID int64, repoName string, d github.Deployment, url string, tasks []shippedTask) error {
+	prev, err := q.PreviousSha(ctx, store.PreviousShaParams{ProjectID: projectID, GithubRepoID: repoID, Sha: d.SHA, Environment: d.Environment})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	id, err := q.CreateRelease(ctx, store.CreateReleaseParams{
+		ProjectID: projectID, GithubRepoID: repoID, DeploymentID: d.ID, Repo: repoName,
+		Sha: d.SHA, PreviousSha: pgtype.Text{String: prev, Valid: prev != ""}, Url: url,
+	})
+	if err != nil {
+		return err
+	}
+	for _, t := range tasks {
+		if err := q.AddReleaseTask(ctx, store.AddReleaseTaskParams{ID: t.id, ProjectID: projectID, ReleaseID: id, Prs: t.prs}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ApplyDeployment records one deployment state for every project that has
 // the repo and maps the environment to a column; nothing happens for
 // projects that map no column to it. On success it moves each task whose
@@ -49,7 +83,8 @@ func deployFailed(state string) bool {
 // failure or error it records a deploy.failed event on those tasks and
 // moves nothing. Only forward: a task is moved only out of an active column
 // that sits before the target. close_on = manual projects record the
-// event but are never moved (a person moves them).
+// event but are never moved (a person moves them). A successful production
+// deployment also creates a release (isRelease, createRelease).
 //
 // Replay (GitHub redelivery, retry queue): the deployment row is unique per
 // project, deployment and state, so a replay finds it and changes nothing.
@@ -78,11 +113,12 @@ func (s *Syncer) applyDeployment(ctx context.Context, p store.DeployProjectsRow,
 		return err // a replay: no GitHub calls either
 	}
 	act := state == "success" || deployFailed(state)
-	var matched []pgtype.UUID
+	release := isRelease(state, d.Environment, p.Category)
+	var matched []shippedTask
 	if act {
 		// GitHub calls outside the project lock: board writes don't wait on them.
 		repo := github.Repo{InstallationID: p.InstallationID, ID: repoID, Deploy: true}
-		matched, err = s.shippedTasks(ctx, repo, p, d.SHA)
+		matched, err = s.shippedTasks(ctx, repo, p, d.SHA, release)
 		if rateLimited(err) {
 			slog.Warn("deploy: rate limited; a later deployment catches up", "repo", repoName, "deployment", d.ID, "err", err)
 			return nil
@@ -98,7 +134,13 @@ func (s *Syncer) applyDeployment(ctx context.Context, p store.DeployProjectsRow,
 		if err != nil || n == 0 {
 			return err // n == 0: applied meanwhile
 		}
-		for _, taskID := range matched {
+		if release {
+			if err := createRelease(ctx, q, p.ProjectID, repoID, repoName, d, url, matched); err != nil {
+				return err
+			}
+		}
+		for _, t := range matched {
+			taskID := t.id
 			col, err := q.TaskColumn(ctx, store.TaskColumnParams{ID: taskID, ProjectID: p.ProjectID})
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue // deleted or archived meanwhile
@@ -130,21 +172,29 @@ func (s *Syncer) applyDeployment(ctx context.Context, p store.DeployProjectsRow,
 	})
 }
 
+// shippedTask: a task a deployment contains, with its PRs that are in it.
+type shippedTask struct {
+	id  pgtype.UUID
+	prs []int32
+}
+
 // shippedTasks returns the candidate tasks (in an active column before the
-// target, with a PR merged in this repo) whose merge commit deployed
-// contains. Never by name or title: only commit ancestry, through the
-// compare API, once per distinct merge commit.
-func (s *Syncer) shippedTasks(ctx context.Context, repo github.Repo, p store.DeployProjectsRow, deployed string) ([]pgtype.UUID, error) {
-	cands, err := s.Q.DeployCandidates(ctx, store.DeployCandidatesParams{ProjectID: p.ProjectID, GithubRepoID: repo.ID, Before: p.Position})
+// target, with a PR merged in this repo; for a release also those no release
+// has yet) of which deployed contains a merge commit. Never by name or title:
+// only commit ancestry, through the compare API, once per distinct merge
+// commit.
+func (s *Syncer) shippedTasks(ctx context.Context, repo github.Repo, p store.DeployProjectsRow, deployed string, release bool) ([]shippedTask, error) {
+	cands, err := s.Q.DeployCandidates(ctx, store.DeployCandidatesParams{ProjectID: p.ProjectID, GithubRepoID: repo.ID, Before: p.Position, Release: release})
 	if err != nil {
 		return nil, err
 	}
 	verdict := map[string]bool{}
-	var out []pgtype.UUID
-	added := map[pgtype.UUID]bool{}
+	var out []shippedTask
+	added := map[pgtype.UUID]int{} // task → its index in out
 	for _, c := range cands {
-		if added[c.TaskID] {
-			continue
+		i, seen := added[c.TaskID]
+		if seen && !release {
+			continue // only release notes need every PR
 		}
 		sha := c.MergeSha
 		if sha == "" { // merged before merge_sha was stored: read it once
@@ -160,7 +210,8 @@ func (s *Syncer) shippedTasks(ctx context.Context, repo github.Repo, p store.Dep
 				continue
 			}
 			sha = pr.MergeCommitSHA
-			if err := s.Q.SetMergeSha(ctx, store.SetMergeShaParams{GithubRepoID: repo.ID, Number: c.Number, MergeSha: pgtype.Text{String: sha, Valid: true}}); err != nil {
+			if err := s.Q.SetMergeSha(ctx, store.SetMergeShaParams{GithubRepoID: repo.ID, Number: c.Number, MergeSha: pgtype.Text{String: sha, Valid: true},
+				MergedBy: pgtype.Text{String: pr.Merger(), Valid: pr.Merger() != ""}}); err != nil {
 				return nil, err
 			}
 		}
@@ -181,9 +232,12 @@ func (s *Syncer) shippedTasks(ctx context.Context, repo github.Repo, p store.Dep
 			ok = shipped(status)
 			verdict[sha] = ok
 		}
-		if ok {
-			added[c.TaskID] = true
-			out = append(out, c.TaskID)
+		switch {
+		case ok && seen:
+			out[i].prs = append(out[i].prs, c.Number)
+		case ok:
+			added[c.TaskID] = len(out)
+			out = append(out, shippedTask{id: c.TaskID, prs: []int32{c.Number}})
 		}
 	}
 	return out, nil

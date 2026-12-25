@@ -142,6 +142,7 @@ sequenceDiagram
 | POST | `/projects/{id}/tasks/{tid}/checklist/{item_id}/move` | `{after_id}` (null = top) |
 | GET | `/projects/{id}/events` | `text/event-stream`: `change` (no data) on any board write; see ADR-B05 |
 | GET | `/projects/{id}/work` | Tickets in flight by repo and developer: `{repos: [{repo, developers: [{user, items}]}], orphans, overlaps}`; members only, else 404. See [Work view](#work-view) |
+| GET | `/projects/{id}/releases` | Production deployments, newest 100 first: `{releases: [{id, repo, sha, previous_sha, compare_url, deployed_at, url, tasks: [{task_id, key, title, prs: [{number, title, url, merged_by}]}]}]}`; members only, else 404. See [Releases](#releases) |
 
 Validation at the boundary: title 1–500 chars, description ≤ 100 KB, colour `#rrggbb`, priority/category
 enum, `due_at ≥ start_at`, unknown JSON fields → 400 (same `DisallowUnknownFields` as projects).
@@ -175,6 +176,18 @@ for busy paths, pipeline.md step 5, plus refining claims). Seven queries whateve
   listed, nor is one whose reported PR the factory never received.
 - **Live**: the board's `change` event (ADR-B05); re-read on it. A lease running out sends no event
   by itself, the reaper's hand-back does.
+
+### Releases
+
+Status: **built** (2026-12-25, OSF-139, ADR-B11). Code: `factory/internal/syncer/deploy.go`
+(`createRelease`), `factory/internal/api/releases.go`, `storefront/components/factory/releases/`; tests
+`TestDeploySignals`, `TestReleases`, `TestBuildReleases`.
+
+Each successful production deployment is a release: the tickets it shipped, their PRs and who merged
+them, and `previous_sha`, the commit to roll back to, with GitHub's compare view (`compare_url`).
+Nothing rolls back automatically. The Releases page (project nav) lists them and copies one as Markdown
+(`releaseMarkdown`: keys, titles, PR links). `GET …/tasks/{key}` carries `release {id, sha,
+deployed_at}`, shown in the task sheet as "Released in <date> (sha)".
 
 ## Data model (factory migration 000002)
 
@@ -472,6 +485,29 @@ CREATE TABLE task_tags (
 - **Consequences**: + On staging / Released follow CD without anyone dragging cards. − needs the App's
   Deployments + Deployment statuses events and Deployments / Contents read permissions. − CD that
   doesn't create GitHub deployments sends nothing; the manual path (a later ticket) covers that.
+
+### ADR-B11: Releases are rows, written with the deployment (OSF-139)
+- **Context**: `deployments` says what reached an environment, activity events say which tasks moved.
+  Neither answers "what went out in this deploy, and what do we go back to".
+- **Decision**: Migration 000049.
+  - `releases(project_id, github_repo_id, deployment_id, repo, sha, previous_sha, deployed_at, url)`: one
+    row per successful production deployment, in the transaction that records the deployment, so a
+    replay makes no second one. Production = the environment is named `production` or `prod`, or is
+    mapped to a done column. Like every deploy signal it needs the environment mapped (ADR-B10).
+  - `release_tasks(task_id PRIMARY KEY, release_id, prs)`: the key keeps a task in the first release that
+    had it, even if it is reopened and ships again. `prs` are its PRs that were in that deployment.
+  - Matching is ADR-B10's ancestry check, over more tasks: also those no release has yet that already sit
+    in a done column (moved by hand, `close_on = merge`) or are archived. Only PRs with a stored
+    `merge_sha` count there, so the first release doesn't list the project's whole history.
+  - `previous_sha`: the newest successful deployment to the same environment with another SHA (from
+    `deployments`), so redeploying a commit doesn't make it its own rollback target.
+  - `task_pull_requests.merged_by`: GitHub login, from the PR event; empty for PRs merged before.
+- **Alternatives**: *Derive releases from `deploy.shipped` events* — audit rows are pruned (audit.md), and
+  tasks that were not moved have none. *Match by commit range `previous...sha`* — misses tasks after a
+  rollback or a dropped event; "not in a release yet" doesn't.
+- **Consequences**: + release notes need no one to write them. − A deployment dropped by a rate limit makes
+  no release, and past the 100 compares the rest wait: those tasks are listed in the next release.
+  − Deleting a task removes it from its release.
 
 ## Risks
 

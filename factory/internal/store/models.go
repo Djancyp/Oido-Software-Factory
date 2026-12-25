@@ -581,6 +581,24 @@ type RefineCheckRun struct {
 	TouchesSensitive     pgtype.Float8      `json:"touches_sensitive"`
 }
 
+type Release struct {
+	ID           pgtype.UUID        `json:"id"`
+	ProjectID    pgtype.UUID        `json:"project_id"`
+	GithubRepoID int64              `json:"github_repo_id"`
+	DeploymentID int64              `json:"deployment_id"`
+	Repo         string             `json:"repo"`
+	Sha          string             `json:"sha"`
+	PreviousSha  pgtype.Text        `json:"previous_sha"`
+	DeployedAt   pgtype.Timestamptz `json:"deployed_at"`
+	Url          string             `json:"url"`
+}
+
+type ReleaseTask struct {
+	TaskID    pgtype.UUID `json:"task_id"`
+	ReleaseID pgtype.UUID `json:"release_id"`
+	Prs       []int32     `json:"prs"`
+}
+
 type Tag struct {
 	ID         pgtype.UUID `json:"id"`
 	ProjectID  pgtype.UUID `json:"project_id"`
@@ -688,6 +706,7 @@ type TaskPullRequest struct {
 	CheckedAt        pgtype.Timestamptz `json:"checked_at"`
 	AutoMergeBlocker pgtype.Text        `json:"auto_merge_blocker"`
 	MergeSha         pgtype.Text        `json:"merge_sha"`
+	MergedBy         pgtype.Text        `json:"merged_by"`
 }
 
 type TaskTag struct {

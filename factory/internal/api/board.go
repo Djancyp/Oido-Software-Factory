@@ -32,7 +32,8 @@ func (s *Server) boardRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /projects/{id}/events", requireUser(s.boardEvents))
 	mux.Handle("GET /projects/{id}/activity", requireUser(s.getActivity))
 	mux.Handle("GET /projects/{id}/flow", requireUser(s.getFlow))
-	mux.Handle("GET /projects/{id}/work", requireUser(s.getWork)) // work.go
+	mux.Handle("GET /projects/{id}/work", requireUser(s.getWork))         // work.go
+	mux.Handle("GET /projects/{id}/releases", requireUser(s.getReleases)) // releases.go
 
 	mux.Handle("POST /projects/{id}/statuses", requireUser(s.createStatus))
 	mux.Handle("PATCH /projects/{id}/statuses/{sid}", requireUser(s.updateStatus))
@@ -654,6 +655,7 @@ type taskJSON struct {
 	WatcherIDs  []pgtype.UUID                  `json:"watcher_ids,omitzero"`   // only in GET responses; [] none
 	Subtasks    []store.ListSubtasksRow        `json:"subtasks,omitzero"`      // only in GET responses; [] none
 	Parent      *parentJSON                    `json:"parent,omitempty"`       // only in GET responses, when a subtask
+	Release     *store.TaskReleaseRow          `json:"release,omitempty"`      // only in GET responses, once a production deployment shipped it
 }
 
 // getTask accepts the task number, bare ("42") or keyed ("OSF-42"), so the
@@ -724,7 +726,14 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist), discussion, orEmpty(assignees), orEmpty(watchers), orEmpty(subtasks), parent})
+	var release *store.TaskReleaseRow
+	if rel, err := s.Q.TaskRelease(ctx, t.ID); err == nil {
+		release = &rel
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		s.boardErr(w, r, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, taskJSON{t, orEmpty(tags), link, orEmpty(blockers), events, att, orEmpty(checklist), discussion, orEmpty(assignees), orEmpty(watchers), orEmpty(subtasks), parent, release})
 }
 
 // updateTask: partial; absent fields kept, null clears.
