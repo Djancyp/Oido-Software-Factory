@@ -52,7 +52,7 @@ func (s *Server) Routes() http.Handler {
 	mux.Handle("GET /projects/stats", requireUser(s.projectStats))
 	mux.Handle("POST /projects", requireUser(s.createProject))
 	mux.Handle("GET /projects/{id}", requireUser(s.getProject))
-	mux.Handle("PATCH /projects/{id}", requireUser(s.renameProject))
+	mux.Handle("PATCH /projects/{id}", requireUser(s.patchProject))
 	mux.Handle("DELETE /projects/{id}", requireUser(s.deleteProject))
 	mux.Handle("PUT /projects/{id}/protected-paths", requireUser(s.setProtectedPaths))
 	mux.Handle("PUT /projects/{id}/check-categories", requireUser(s.setCheckCategories))
@@ -159,21 +159,60 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"project": p, "repos": repos})
 }
 
-func (s *Server) renameProject(w http.ResponseWriter, r *http.Request) {
+// closeOnValues: what closes a task's GitHub issue (board.md ADR-B09).
+var closeOnValues = []string{"merge", "deploy", "manual"}
+
+// patchProject: {"name"?, "close_on"?} (owner); at least one. close_on:
+// merge | deploy | manual (board.md ADR-B09).
+func (s *Server) patchProject(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r)
 	if !ok {
 		return
 	}
-	name, ok := readName(w, r)
-	if !ok {
+	var b struct {
+		Name    *string `json:"name"`
+		CloseOn *string `json:"close_on"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&b) != nil || (b.Name == nil && b.CloseOn == nil) {
+		http.Error(w, "invalid JSON body: need name and/or close_on", http.StatusBadRequest)
 		return
 	}
+	name := ""
+	if b.Name != nil {
+		name = strings.TrimSpace(*b.Name)
+		if n := utf8.RuneCountInString(name); n < 1 || n > 100 {
+			http.Error(w, "name must be 1-100 characters", http.StatusBadRequest)
+			return
+		}
+	}
+	if b.CloseOn != nil && !slices.Contains(closeOnValues, *b.CloseOn) {
+		http.Error(w, "close_on must be merge, deploy or manual", http.StatusBadRequest)
+		return
+	}
+	uid := userID(r.Context())
 	var p store.Project
 	err := s.tx(r.Context(), func(q *store.Queries) (err error) {
-		if p, err = q.RenameProject(r.Context(), store.RenameProjectParams{ID: id, OwnerID: userID(r.Context()), Name: name}); err != nil {
-			return err
+		if b.Name != nil {
+			if p, err = q.RenameProject(r.Context(), store.RenameProjectParams{ID: id, OwnerID: uid, Name: name}); err != nil {
+				return err
+			}
+			if err = record(r, q, id, noTask, "project.rename", map[string]any{"name": name}); err != nil {
+				return err
+			}
 		}
-		return record(r, q, id, noTask, "project.rename", map[string]any{"name": name})
+		if b.CloseOn != nil {
+			old, err := q.GetProject(r.Context(), store.GetProjectParams{ID: id, UserID: uid})
+			if err != nil {
+				return err
+			}
+			if p, err = q.SetCloseOn(r.Context(), store.SetCloseOnParams{ID: id, OwnerID: uid, CloseOn: *b.CloseOn}); err != nil {
+				return err
+			}
+			return record(r, q, id, noTask, "project.close_on", map[string]any{"old": old.CloseOn, "new": p.CloseOn})
+		}
+		return nil
 	})
 	if s.writeErr(w, r, err) {
 		return

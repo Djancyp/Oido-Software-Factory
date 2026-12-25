@@ -687,6 +687,26 @@ func tagColors(ctx context.Context, q *store.Queries, taskID pgtype.UUID) (map[s
 	return m, err
 }
 
+// moveTask is the sync worker's own board move (a merged PR; deploy events
+// later), not a mirror of GitHub. inProject marks writes as sync writes, so
+// the outbox trigger stays quiet; a move into a done column must still close
+// a linked issue, so it queues the push itself. The push is a 3-way merge
+// against the last agreed snapshot: an issue already closed is not closed
+// again, however often this runs (board.md ADR-B09).
+func moveTask(ctx context.Context, q *store.Queries, projectID, taskID, statusID pgtype.UUID, category store.StatusCategory) error {
+	pos, err := topOf(ctx, q, statusID)
+	if err != nil {
+		return err
+	}
+	if _, err := q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: taskID, ProjectID: projectID, StatusID: statusID}); err != nil {
+		return err
+	}
+	if category != store.StatusCategoryDone {
+		return nil
+	}
+	return q.EnqueuePush(ctx, taskID) // github_enqueue: no-op unless linked
+}
+
 // topOf: columns read newest first (OSF-101), so synced tasks go on top.
 func topOf(ctx context.Context, q *store.Queries, statusID pgtype.UUID) (string, error) {
 	return q.TopTaskPosition(ctx, statusID)
@@ -728,8 +748,10 @@ func friendly(err error) string {
 
 // ApplyPullRequest links a PR to every task whose key (OSF-42) is in its
 // title or branch, in every project that has the repo. A merged PR moves
-// the task to the first done column (a person merged it: that's the "done"
-// a claim never sets), which closes a linked issue through the outbox.
+// the task on (a person merged it: a claim never does): with close_on =
+// merge to the first done column, which closes a linked issue; otherwise to
+// the on_merge column (Merged), and the issue stays open until the task
+// reaches a done column (board.md ADR-B09).
 func (s *Syncer) ApplyPullRequest(ctx context.Context, repoID int64, pr github.PullRequest) error {
 	refs := ghsync.TaskRefs(pr.Title, pr.Head.Ref)
 	if len(refs) == 0 {
@@ -774,22 +796,13 @@ func (s *Syncer) ApplyPullRequest(ctx context.Context, repoID int64, pr github.P
 				if state != "merged" || t.Category == store.StatusCategoryDone {
 					return nil
 				}
-				done, err := q.FirstStatusFor(ctx, store.FirstStatusForParams{ProjectID: p.ID, Closed: true})
+				target, err := q.MergeTarget(ctx, t.ID)
 				if errors.Is(err, pgx.ErrNoRows) {
-					return nil // no done column
+					return nil // no done / on_merge column, or already past it
 				} else if err != nil {
 					return err
 				}
-				pos, err := topOf(ctx, q, done)
-				if err != nil {
-					return err
-				}
-				if _, err := q.MoveTask(ctx, store.MoveTaskParams{Position: pos, ID: t.ID, ProjectID: p.ID, StatusID: done}); err != nil {
-					return err
-				}
-				// inProject marks writes as sync writes (no outbox echo); this
-				// move is the board's own, so a linked issue must be closed.
-				return q.EnqueuePush(ctx, t.ID) // github_enqueue: no-op unless linked
+				return moveTask(ctx, q, p.ID, t.ID, target.ID, target.Category)
 			})
 			if err != nil && !errors.Is(err, ErrNotFound) {
 				return err

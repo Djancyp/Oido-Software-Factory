@@ -83,10 +83,10 @@ func TestBoardFlow(t *testing.T) {
 
 	var b boardResp
 	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
-	if b.Project.Key != "OSF" || len(b.Statuses) != 6 || len(b.Tasks) != 0 {
+	if b.Project.Key != "OSF" || len(b.Statuses) != 9 || len(b.Tasks) != 0 {
 		t.Fatalf("seeded board: %+v", b)
 	}
-	todo, doing, done := b.Statuses[0], b.Statuses[3], b.Statuses[5]
+	todo, doing, done := b.Statuses[0], b.Statuses[3], b.Statuses[8] // 8: Released
 	var bb boardResp
 	must(do(bob, "GET", BP+"/board", ""), 200, "bob board", &bb)
 	bobStatus := bb.Statuses[0].ID
@@ -562,7 +562,7 @@ func TestBoardBulk(t *testing.T) {
 	var b, ob boardResp
 	must("GET", P+"/board", "", 200, &b)
 	must("GET", OP+"/board", "", 200, &ob)
-	todo, done := b.Statuses[0].ID, b.Statuses[5].ID
+	todo, done := b.Statuses[0].ID, b.Statuses[8].ID
 
 	create := func(base, status string) string {
 		t.Helper()
@@ -779,7 +779,7 @@ func TestBoardSubtasks(t *testing.T) {
 	P, BP := "/projects/"+proj.ID, "/projects/"+bobProj.ID
 	var b boardResp
 	must(do(alice, "GET", P+"/board", ""), 200, "board", &b)
-	todo, done := b.Statuses[0], b.Statuses[5]
+	todo, done := b.Statuses[0], b.Statuses[8]
 	var bb boardResp
 	must(do(bob, "GET", BP+"/board", ""), 200, "bob board", &bb)
 	bobStatus := bb.Statuses[0].ID

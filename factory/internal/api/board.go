@@ -198,6 +198,7 @@ type statusBody struct {
 	WipLimit   opt[int32]                `json:"wip_limit"`
 	TriageHint opt[string]               `json:"triage_hint"` // PATCH only; "" / null clears
 	AgentRole  opt[store.AgentRole]      `json:"agent_role"`  // refine | code | null; todo columns only
+	OnMerge    opt[bool]                 `json:"on_merge"`    // PATCH only; active columns only, one per project
 }
 
 // apply merges b onto st and validates the result.
@@ -222,6 +223,11 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 	} else if b.Category.set && st.Category != store.StatusCategoryTodo {
 		st.AgentRole = store.NullAgentRole{} // a column that stops being "not started" stops feeding agents
 	}
+	if b.OnMerge.set {
+		st.OnMerge = b.OnMerge.or(false)
+	} else if b.Category.set && st.Category != store.StatusCategoryActive {
+		st.OnMerge = false // a column that stops being in flight stops receiving merges
+	}
 	switch {
 	case !runeLen(st.Name, 1, 50):
 		return "name must be 1-50 characters"
@@ -235,6 +241,8 @@ func (b statusBody) apply(st *store.BoardStatus) string {
 		return "agent_role must be refine, code or null"
 	case st.AgentRole.Valid && st.Category != store.StatusCategoryTodo:
 		return "agent_role needs a not-started (todo) column"
+	case st.OnMerge && st.Category != store.StatusCategoryActive:
+		return "on_merge needs an in-progress (active) column"
 	}
 	return ""
 }
@@ -248,8 +256,8 @@ func (s *Server) createStatus(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	if b.TriageHint.set || b.AgentRole.set {
-		http.Error(w, "set triage_hint and agent_role with PATCH", http.StatusBadRequest)
+	if b.TriageHint.set || b.AgentRole.set || b.OnMerge.set {
+		http.Error(w, "set triage_hint, agent_role and on_merge with PATCH", http.StatusBadRequest)
 		return
 	}
 	st := store.BoardStatus{}
@@ -313,8 +321,13 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if st.OnMerge { // the flag moves here: one on_merge column per project
+			if err = q.ClearOnMerge(r.Context(), store.ClearOnMergeParams{ProjectID: pid, ID: sid}); err != nil {
+				return err
+			}
+		}
 		st, err = q.UpdateStatus(r.Context(), store.UpdateStatusParams{
-			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, AgentRole: st.AgentRole,
+			ID: sid, ProjectID: pid, Name: st.Name, Color: st.Color, Category: st.Category, WipLimit: st.WipLimit, AgentRole: st.AgentRole, OnMerge: st.OnMerge,
 		})
 		if err == nil && st.Category != oldCategory {
 			err = q.SyncCompleted(r.Context(), store.SyncCompletedParams{Category: st.Category, StatusID: sid})
@@ -322,7 +335,11 @@ func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		return record(r, q, pid, noTask, "status.update", map[string]any{"status_id": sid, "name": st.Name, "fields": setFields(b)})
+		meta := map[string]any{"status_id": sid, "name": st.Name, "fields": setFields(b)}
+		if b.OnMerge.set {
+			meta["on_merge"] = st.OnMerge
+		}
+		return record(r, q, pid, noTask, "status.update", meta)
 	})
 	if s.boardErr(w, r, err, "status name already used") || badRequest(w, invalid) {
 		return

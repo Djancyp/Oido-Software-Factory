@@ -14,8 +14,15 @@ ClickUp's surface is large; it ships in phases. Each phase is usable on its own.
 **Phase 1 — Board MVP**
 - Statuses per project: create, rename, recolor, reorder, delete (tasks must move first), each with a
   category `todo | active | done` (ClickUp's "Not started / Active / Done"). New project → seeded
-  `To do`, `Refine` (agent role refine), `Ready for agents` (agent role code), `In progress`, `Review`, `Done`
-  (OSF-92; existing projects keep their columns).
+  `To do`, `Refine` (agent role refine), `Ready for agents` (agent role code), `In progress`, `Review`,
+  `Merged` (active, `on_merge`), `On staging` (active), `QA passed` (active), `Released` (done), with
+  `close_on = deploy` (OSF-127, ADR-B09; before that a single `Done`, OSF-92). Existing projects keep
+  their columns and `close_on = merge`.
+- Release lifecycle (OSF-127, ADR-B09): merged ≠ deployed ≠ QA'd. A status may carry `on_merge`
+  (active columns only, at most one per project): where a merged PR moves its task when the project's
+  `close_on` is `deploy` or `manual`. With `close_on = merge`, or no `on_merge` column, a merged PR
+  moves the task to the first done column as before. A linked GitHub issue closes only when its task
+  enters a done column, whatever moved it.
 - Optional WIP limit per status (shown as `3/5`, column turns warning colour when over; not enforced).
 - Collapse a column (per-user UI state, localStorage).
 - Tasks: title, markdown description, priority (`urgent | high | normal | low | none`), start date,
@@ -104,7 +111,8 @@ sequenceDiagram
 | GET | `/projects/{id}/board` | `{statuses[], tags[], tasks[], task_counts, task_pages, …}` — tasks without description, ordered by status, position; each task carries `parent_id`, `subtask_total`, `subtask_done` (archived subtasks excluded). `tasks` holds the first page of every status (`?limit=`, default 25, max 50; ADR-B08); `task_counts[status_id] = {total}`, `task_pages[status_id] = {next_cursor, has_more}` for every status. `?archived=1` includes archived. |
 | GET | `/projects/{id}/tasks` | One status' next page: `?status_id=` (required), `cursor`, `limit` (default 25, max 50), `archived=1` → `{tasks, next_cursor, has_more}`, same task rows as `/board`. Missing/bad `status_id`, `limit` or `cursor`, or a cursor from another status or archive mode → 400; a status of another project → 404. |
 | POST | `/projects/{id}/statuses` | `{name, color, category, wip_limit?}` → 201 |
-| PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit |
+| PATCH | `/projects/{id}/statuses/{sid}` | rename / recolor / category / wip_limit / triage_hint / agent_role / `on_merge` (bool; active columns only, else 400; setting it moves the flag off any other column; a column leaving `active` drops it). Audited as `status.update` (with `on_merge` when set) |
+| PATCH | `/projects/{id}` | `{name?, close_on?}` (owner; at least one). `close_on`: `merge \| deploy \| manual`, anything else → 400; foreign project → 404. Audited as `project.rename` / `project.close_on {old, new}` (ADR-B09) |
 | POST | `/projects/{id}/statuses/{sid}/move` | `{after_id}` (null = first); server finds the next neighbour |
 | DELETE | `/projects/{id}/statuses/{sid}` | 204; 409 if it still holds tasks or is the last status |
 | POST | `/projects/{id}/tasks` | `{title, status_id, …fields, parent_id?}` → 201, on top of the column (newest first, ADR-B08) |
@@ -351,6 +359,37 @@ CREATE TABLE task_tags (
   needs its own ADR in agent-queue.md if wanted.
 - **Consequences**: + no change to the queue. − an assignee may find an agent already working "their"
   task; the card shows both.
+
+### ADR-B09: Merge is not done — `on_merge` column and `close_on` (OSF-127)
+- **Context**: A merged PR moved its task to the first done column and so closed the linked GitHub
+  issue (agent-queue.md step 5). But merged ≠ deployed ≠ QA'd: the issue closed, and the card left
+  the in-flight columns, before the change reached anyone.
+- **Decision**: Migration 000046. `board_statuses.on_merge` (bool, active columns only by CHECK, at
+  most one per project by a partial unique index) names where a merged PR lands. `projects.close_on`
+  (`merge | deploy | manual`, CHECK, default `merge`) says what closes the issue:
+  - `merge`: as before, a merged PR moves the task to the first done column.
+  - `deploy` / `manual`: a merged PR moves it to the `on_merge` column, unless it already sits there
+    or in a later active column (a second PR doesn't pull a task back from On staging). If the project
+    has no `on_merge` column, the old rule applies. `deploy` is for deploy events moving the task on
+    (a later ticket); until then both behave alike and people move the task on.
+  - The issue closes when, and only when, the task enters a done-category column, whatever moved it:
+    a person or bulk move queues the push through the outbox trigger (github-issues.md ADR-I03,
+    crossing done ⇄ not done); the sync worker's own moves (`syncer.moveTask`, which runs as a sync
+    write the trigger ignores) queue it themselves, and only for a done target. The push is a 3-way
+    merge against the last agreed snapshot, so an issue already closed is not closed again: queuing it
+    twice is harmless.
+  New projects are seeded `… Review, Merged (on_merge), On staging, QA passed, Released (done)` with
+  `close_on = deploy`; existing projects keep their columns and `close_on = merge`, so nothing changes
+  for them. `PATCH /projects/{id}` takes `close_on`; `PATCH …/statuses/{sid}` takes `on_merge`
+  (setting it clears it on the other column, so the API never trips the unique index).
+- **Alternatives**: *A `merged` task flag instead of a column* — invisible on the board, and the queue
+  and stats already read columns. *Close on the last active column* — guesses at intent; done is the
+  one category everyone already reads as finished. *Make `close_on` per repo* — one board, one rule
+  until a project needs two.
+- **Consequences**: + the board shows where a change really is; the issue tracks release, not merge.
+  − a PR body with `Closes #N` still makes GitHub close the issue on merge, and the sync then moves the
+  task to done (GitHub wins on issue state, ADR-I03); keep closing keywords out of PR bodies in
+  `deploy` projects. − until deploy webhooks exist, someone must move tasks past Merged by hand.
 
 ## Risks
 

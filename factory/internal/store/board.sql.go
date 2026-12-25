@@ -180,6 +180,22 @@ func (q *Queries) CountBoardTasks(ctx context.Context, arg CountBoardTasksParams
 	return items, nil
 }
 
+const clearOnMerge = `-- name: ClearOnMerge :exec
+UPDATE board_statuses SET on_merge = false WHERE project_id = $1 AND id <> $2 AND on_merge
+`
+
+type ClearOnMergeParams struct {
+	ProjectID pgtype.UUID `json:"project_id"`
+	ID        pgtype.UUID `json:"id"`
+}
+
+// At most one on_merge column per project (partial unique index): setting
+// the flag on one column first clears it on the others.
+func (q *Queries) ClearOnMerge(ctx context.Context, arg ClearOnMergeParams) error {
+	_, err := q.db.Exec(ctx, clearOnMerge, arg.ProjectID, arg.ID)
+	return err
+}
+
 const countStatuses = `-- name: CountStatuses :one
 SELECT count(*) FROM board_statuses WHERE project_id = $1
 `
@@ -194,7 +210,7 @@ func (q *Queries) CountStatuses(ctx context.Context, projectID pgtype.UUID) (int
 const createStatus = `-- name: CreateStatus :one
 INSERT INTO board_statuses (project_id, name, color, category, wip_limit, position)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role
+RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge
 `
 
 type CreateStatusParams struct {
@@ -226,6 +242,7 @@ func (q *Queries) CreateStatus(ctx context.Context, arg CreateStatusParams) (Boa
 		&i.Position,
 		&i.TriageHint,
 		&i.AgentRole,
+		&i.OnMerge,
 	)
 	return i, err
 }
@@ -437,7 +454,7 @@ func (q *Queries) GetAgentTokenOwner(ctx context.Context, arg GetAgentTokenOwner
 }
 
 const getStatus = `-- name: GetStatus :one
-SELECT id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role FROM board_statuses WHERE id = $1 AND project_id = $2
+SELECT id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge FROM board_statuses WHERE id = $1 AND project_id = $2
 `
 
 type GetStatusParams struct {
@@ -458,6 +475,7 @@ func (q *Queries) GetStatus(ctx context.Context, arg GetStatusParams) (BoardStat
 		&i.Position,
 		&i.TriageHint,
 		&i.AgentRole,
+		&i.OnMerge,
 	)
 	return i, err
 }
@@ -791,7 +809,7 @@ func (q *Queries) ListStatusTaskPage(ctx context.Context, arg ListStatusTaskPage
 
 const listStatuses = `-- name: ListStatuses :many
 
-SELECT s.id, s.project_id, s.name, s.color, s.category, s.wip_limit, s.position, s.triage_hint, s.agent_role FROM board_statuses s
+SELECT s.id, s.project_id, s.name, s.color, s.category, s.wip_limit, s.position, s.triage_hint, s.agent_role, s.on_merge FROM board_statuses s
 JOIN projects p ON p.id = s.project_id
 WHERE s.project_id = $1 AND p.id IN (SELECT project_id FROM project_members WHERE user_id = $2)
 ORDER BY s.position
@@ -822,6 +840,7 @@ func (q *Queries) ListStatuses(ctx context.Context, arg ListStatusesParams) ([]B
 			&i.Position,
 			&i.TriageHint,
 			&i.AgentRole,
+			&i.OnMerge,
 		); err != nil {
 			return nil, err
 		}
@@ -1018,7 +1037,7 @@ func (q *Queries) LockProject(ctx context.Context, arg LockProjectParams) (LockP
 }
 
 const moveStatus = `-- name: MoveStatus :one
-UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role
+UPDATE board_statuses SET position = $3 WHERE id = $1 AND project_id = $2 RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge
 `
 
 type MoveStatusParams struct {
@@ -1040,6 +1059,7 @@ func (q *Queries) MoveStatus(ctx context.Context, arg MoveStatusParams) (BoardSt
 		&i.Position,
 		&i.TriageHint,
 		&i.AgentRole,
+		&i.OnMerge,
 	)
 	return i, err
 }
@@ -1273,9 +1293,9 @@ func (q *Queries) TaskPosition(ctx context.Context, arg TaskPositionParams) (str
 }
 
 const updateStatus = `-- name: UpdateStatus :one
-UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7
+UPDATE board_statuses SET name = $3, color = $4, category = $5, wip_limit = $6, agent_role = $7, on_merge = $8
 WHERE id = $1 AND project_id = $2
-RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role
+RETURNING id, project_id, name, color, category, wip_limit, position, triage_hint, agent_role, on_merge
 `
 
 type UpdateStatusParams struct {
@@ -1286,6 +1306,7 @@ type UpdateStatusParams struct {
 	Category  StatusCategory `json:"category"`
 	WipLimit  pgtype.Int4    `json:"wip_limit"`
 	AgentRole NullAgentRole  `json:"agent_role"`
+	OnMerge   bool           `json:"on_merge"`
 }
 
 func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (BoardStatus, error) {
@@ -1297,6 +1318,7 @@ func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (Boa
 		arg.Category,
 		arg.WipLimit,
 		arg.AgentRole,
+		arg.OnMerge,
 	)
 	var i BoardStatus
 	err := row.Scan(
@@ -1309,6 +1331,7 @@ func (q *Queries) UpdateStatus(ctx context.Context, arg UpdateStatusParams) (Boa
 		&i.Position,
 		&i.TriageHint,
 		&i.AgentRole,
+		&i.OnMerge,
 	)
 	return i, err
 }

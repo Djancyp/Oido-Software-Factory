@@ -419,8 +419,11 @@ tasks not claimed).
      (`ghsync.BlockedBy`, `syncer.syncBlockers`).
    - Pull requests: the gateway now forwards `pull_request` webhooks; factory binds `pull_request.*`.
      A key (`OSF-42`) in the PR title or branch links the PR to that task in every project with the
-     repo (`task_pull_requests`, migration 000010; older events dropped). Merged → task to the first
-     done column, which closes a linked issue through the outbox. Claim responses suggest a branch
+     repo (`task_pull_requests`, migration 000010; older events dropped). Merged → with the project's
+     `close_on = merge` the task goes to the first done column; with `deploy` or `manual` it goes to
+     the `on_merge` column (seeded `Merged`, active) and stays out of done (board.md ADR-B09). A linked
+     issue closes, through the outbox and exactly once, only when the task enters a done column,
+     whoever moved it (the merge, a person, a bulk move). Claim responses suggest a branch
      (`osf-42-fix-login`), so an agent's PR links itself.
    - A missed webhook must not leave a task in Review: open PRs are re-read from GitHub every 15 min
      (`checked_at`, migration 000036; 20 per minute, rate-limit aware) through the same

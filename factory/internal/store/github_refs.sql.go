@@ -283,6 +283,40 @@ func (q *Queries) MarkPRChecked(ctx context.Context, arg MarkPRCheckedParams) er
 	return err
 }
 
+const mergeTarget = `-- name: MergeTarget :one
+WITH cur AS (
+    SELECT t.project_id, ts.position, ts.category
+    FROM tasks t JOIN board_statuses ts ON ts.id = t.status_id
+    WHERE t.id = $1
+)
+SELECT s.id, s.category
+FROM cur
+JOIN projects p ON p.id = cur.project_id
+JOIN board_statuses s ON s.project_id = cur.project_id
+WHERE cur.category <> 'done'
+  AND CASE WHEN p.close_on <> 'merge' AND EXISTS (SELECT 1 FROM board_statuses o WHERE o.project_id = p.id AND o.on_merge)
+      THEN s.on_merge AND NOT (cur.category = 'active' AND cur.position >= s.position)
+      ELSE s.category = 'done' END
+ORDER BY s.position
+LIMIT 1
+`
+
+type MergeTargetRow struct {
+	ID       pgtype.UUID    `json:"id"`
+	Category StatusCategory `json:"category"`
+}
+
+// Where a merged PR moves its task (OSF-127, board.md ADR-B09). close_on =
+// 'merge', or no on_merge column: the first done column. Otherwise the
+// on_merge column, unless the task already sits in it or in a later active
+// column (On staging, QA passed). No row: nothing to move.
+func (q *Queries) MergeTarget(ctx context.Context, taskID pgtype.UUID) (MergeTargetRow, error) {
+	row := q.db.QueryRow(ctx, mergeTarget, taskID)
+	var i MergeTargetRow
+	err := row.Scan(&i.ID, &i.Category)
+	return i, err
+}
+
 const openPRsDueForReconcile = `-- name: OpenPRsDueForReconcile :many
 SELECT tp.github_repo_id, tp.number, max(pr.installation_id)::bigint AS installation_id
 FROM task_pull_requests tp

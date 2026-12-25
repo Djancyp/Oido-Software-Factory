@@ -49,6 +49,7 @@ func TestRefs(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool.Exec(ctx, "INSERT INTO project_repos (project_id, installation_id, github_repo_id, issues_sync) VALUES ($1, $2, $3, true)", p.ID, inst, repoID)
+	pool.Exec(ctx, "UPDATE projects SET close_on = 'merge' WHERE id = $1", p.ID) // merge → done (TestReleaseLifecycle covers deploy)
 	gh := &fakeGitHub{repoID: repoID, issues: map[int]*github.Issue{}, labels: map[string]string{}, clock: time.Now().Add(-time.Hour)}
 	srv := httptest.NewServer(http.HandlerFunc(gh.handler))
 	defer srv.Close()
@@ -164,6 +165,7 @@ func TestReconcilePRs(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool.Exec(ctx, "INSERT INTO project_repos (project_id, installation_id, github_repo_id, issues_sync) VALUES ($1, $2, $3, true)", p.ID, inst, repoID)
+	pool.Exec(ctx, "UPDATE projects SET close_on = 'merge' WHERE id = $1", p.ID) // merge → done
 
 	// the fake serves GET .../pulls/{n} from prs (open, merged, 403 or 404 by n) and counts the reads
 	gh := &fakeGitHub{repoID: repoID, issues: map[int]*github.Issue{}, labels: map[string]string{}, clock: time.Now().Add(-time.Hour)}
