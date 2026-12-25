@@ -95,8 +95,8 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 	// (filled before it started) and does a non-blocking send on freed, so it
 	// never waits on the loop. The in-loop Wait (--max) returns right after,
 	// so the WaitGroup is never reused by an Add after a Wait.
-	var wg sync.WaitGroup // nosemgrep: trailofbits.go.waitgroup-wait-inside-loop
-	defer wg.Wait()       // nosemgrep: trailofbits.go.waitgroup-wait-inside-loop
+	var wg sync.WaitGroup // nosemgrep: trailofbits.go.waitgroup-wait-inside-loop.waitgroup-wait-inside-loop
+	defer wg.Wait()       // nosemgrep: trailofbits.go.waitgroup-wait-inside-loop.waitgroup-wait-inside-loop
 	started, paused := 0, false
 	checkPause := func() bool {
 		if p := isPaused(); p != paused {
@@ -141,7 +141,7 @@ func runDaemon(ctx context.Context, c *client, o runOpts) error {
 			}()
 		}
 		if o.max > 0 && started >= o.max {
-			wg.Wait() // nosemgrep: trailofbits.go.waitgroup-wait-inside-loop -- returns right after; workers never wait on the loop
+			wg.Wait() // nosemgrep: trailofbits.go.waitgroup-wait-inside-loop.waitgroup-wait-inside-loop -- returns right after; workers never wait on the loop
 			log.Printf("osf run: %d tickets started, --max reached", started)
 			return nil
 		}
