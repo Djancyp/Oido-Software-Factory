@@ -152,6 +152,9 @@ func (s *Server) AgentRoutes() http.Handler {
 	mux.Handle("PATCH /agent/tasks/{key}", s.requireAgent(s.updateAgentTask))
 	mux.Handle("POST /agent/tasks/{key}/archive", s.requireAgent(s.archiveAgentTask))
 	mux.Handle("GET /agent/claims/{tid}/attachments/content", s.requireAgent(s.claimedAttachment))
+	mux.Handle("GET /agent/worktrees", s.requireAgent(s.listWorktrees)) // worktree.go
+	mux.Handle("POST /agent/worktrees", s.requireAgent(s.postWorktree))
+	mux.Handle("DELETE /agent/worktrees/{key}", s.requireAgent(s.deleteWorktree))
 	// no token yet: how one is obtained (login.go)
 	mux.HandleFunc("POST /agent/login", s.startLogin)
 	mux.HandleFunc("POST /agent/login/poll", s.pollLogin)
@@ -309,6 +312,10 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			TaskID: t.ID, ProjectID: ag.ProjectID, TokenID: ag.ID, StatusID: to, FromStatus: t.StatusID, Role: role, Client: client, LeaseSecs: LeaseDuration.Seconds(),
 		})
 		if err != nil {
+			return err
+		}
+		// this token's kept worktree of the task is in use again, no longer an orphan
+		if _, err := q.DeleteAgentWorktree(ctx, store.DeleteAgentWorktreeParams{TokenID: ag.ID, TaskID: t.ID}); err != nil {
 			return err
 		}
 		p, err := q.ProjectKeyByID(ctx, ag.ProjectID)
@@ -856,7 +863,8 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Note *string `json:"note"` // progress: what the agent is doing now
+		Note     *string         `json:"note"`     // progress: what the agent is doing now
+		Worktree json.RawMessage `json:"worktree"` // osf run: the claim's worktree (worktree.go); old daemons send none
 	}
 	if r.ContentLength != 0 && !decode(w, r, &b) {
 		return
@@ -869,13 +877,17 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		note.Valid = true
 	}
+	wt, msg := parseWorktree(b.Worktree)
+	if badRequest(w, msg) {
+		return
+	}
 	claimID, ok := claimParam(w, r)
 	if !ok {
 		return
 	}
 	var lease pgtype.Timestamptz
 	err := s.tx(r.Context(), func(q *store.Queries) error {
-		c, err := q.RenewClaim(r.Context(), store.RenewClaimParams{LeaseSecs: LeaseDuration.Seconds(), Note: note, TaskID: tid, TokenID: agentOf(r.Context()).ID, ClaimID: claimID})
+		c, err := q.RenewClaim(r.Context(), store.RenewClaimParams{LeaseSecs: LeaseDuration.Seconds(), Note: note, Worktree: wt, TaskID: tid, TokenID: agentOf(r.Context()).ID, ClaimID: claimID})
 		if err != nil {
 			return err
 		}

@@ -146,7 +146,12 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 	claims := map[string]any{} // task id → {agent, user, lease_until}
 	for _, c := range claimRows {
 		claims[c.TaskID.String()] = map[string]any{"agent": c.Agent, "user": c.UserName, "role": c.Role, "lease_until": c.LeaseUntil,
-			"claimed_at": c.ClaimedAt, "client": c.Client, "note": c.Note.String, "note_at": c.NoteAt}
+			"claimed_at": c.ClaimedAt, "client": c.Client, "note": c.Note.String, "note_at": c.NoteAt,
+			"worktree": c.Worktree} // osf run's report, null if none (agent-runner.md, Worktree report)
+	}
+	orphans, err := s.Q.ListProjectWorktrees(ctx, id) // worktrees kept after a failure
+	if s.boardErr(w, r, err, "") {
+		return
 	}
 	prRows, err := s.Q.ListProjectPRs(ctx, id)
 	if s.boardErr(w, r, err, "") {
@@ -195,6 +200,7 @@ func (s *Server) getBoard(w http.ResponseWriter, r *http.Request) {
 		"deps":        orEmpty(deps),
 		"ready":       ready,
 		"claims":      claims,
+		"worktrees":   orEmpty(orphans), // orphaned: [{task_id, key, path, branch, ahead, dirty, reason, reported_at, agent, user_name}]
 		"prs":         prs,
 		"deploys":     deploys, // task id → [{environment, state, at}]
 		"checklist":   checklist,

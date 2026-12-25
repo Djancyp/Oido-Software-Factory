@@ -20,6 +20,10 @@ var unaudited = map[string]string{
 	"POST /agent-logins/{code}/deny": "no project to record against; changes nothing but the pending login",
 	"POST /notifications/{id}/read":  "personal notification read state; it is not a project action",
 	"POST /notifications/read-all":   "personal notification read state; it is not a project action",
+	// like a heartbeat's worktree field: a report of the developer's machine,
+	// re-sent at every osf run start; it changes no task (agent-runner.md)
+	"POST /agent/worktrees":         "osf run's report of a kept worktree; a view of the developer's machine, not a project action",
+	"DELETE /agent/worktrees/{key}": "osf run's report that a kept worktree is gone; a view of the developer's machine, not a project action",
 }
 
 var recorders = map[string]bool{"record": true, "recordedRows": true, "enqueueRecorded": true, "event": true, "Record": true} // Record: audit.Record, called directly (mintToken)

@@ -516,7 +516,7 @@ func (s *mcpServer) call(name string, raw json.RawMessage) (string, error) {
 		if strings.TrimSpace(note) == "" {
 			return "", errors.New("note is required")
 		}
-		err := s.c.heartbeat(ctx, *cur, oneLine(note))
+		err := s.c.heartbeat(ctx, *cur, oneLine(note), nil)
 		if isStatus(err, 410) {
 			s.drop()
 		}

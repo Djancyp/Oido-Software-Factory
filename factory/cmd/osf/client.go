@@ -335,11 +335,18 @@ func (cl claim) path(suffix string) string {
 	return fmt.Sprintf("/agent/claims/%s%s?claim=%d", cl.Task.ID, suffix, cl.ClaimID)
 }
 
-// heartbeat renews the lease; note (optional) is what the agent is doing now.
-func (c *client) heartbeat(ctx context.Context, cl claim, note string) error {
-	var body any
+// heartbeat renews the lease; note (optional) is what the agent is doing
+// now, wt (optional, osf run) the state of the claim's worktree.
+func (c *client) heartbeat(ctx context.Context, cl claim, note string, wt *worktreeReport) error {
+	body := map[string]any{}
 	if note != "" {
-		body = map[string]string{"note": note}
+		body["note"] = note
+	}
+	if wt != nil {
+		body["worktree"] = wt
+	}
+	if len(body) == 0 {
+		return c.do(ctx, cl.path("/heartbeat"), nil, &struct{}{})
 	}
 	return c.do(ctx, cl.path("/heartbeat"), body, &struct{}{})
 }

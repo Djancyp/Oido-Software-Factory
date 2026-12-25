@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -343,20 +344,36 @@ func work(ctx context.Context, c *client, o runOpts, cl claim, root string) {
 	// claim (410) ends held with that error as its cause and stops the agent
 	held, drop := context.WithCancelCause(ctx)
 	hbDone := make(chan struct{})
+	var where atomic.Pointer[[2]string] // worktree, PR base ref; set once it exists
+	state := func(ctx context.Context) *worktreeReport {
+		w := where.Load()
+		if w == nil {
+			return nil
+		}
+		r, err := readWorktree(ctx, w[0], w[1])
+		if err != nil {
+			say("worktree report: %v", err)
+		}
+		return r
+	}
 	go func() {
 		defer close(hbDone)
-		if err := keepAlive(held, c, cl, func(err error) { say("heartbeat: %v", err) }); err != nil {
+		if err := keepAliveWith(held, c, cl, func(err error) { say("heartbeat: %v", err) }, state); err != nil {
 			drop(err)
 		}
 	}()
 	defer func() { drop(nil); <-hbDone }()
 
-	wt, base, err := worktree(ctx, root, cl)
+	wt, base, target, err := worktree(ctx, root, cl)
 	if err != nil {
 		say("worktree: %v", err)
 		release(c, o, cl, "failed", "osf run couldn't make a worktree: "+err.Error(), nil, nil)
 		return
 	}
+	where.Store(&[2]string{wt, target})
+	// report the fresh worktree now, not a heartbeat interval later; a lost
+	// claim (410) is the heartbeat loop's to notice
+	c.heartbeat(held, cl, "", state(held))
 	fetch := "not downloaded"
 	if paths := downloadAttachments(ctx, c, cl, say); len(paths) > 0 {
 		fetch = "downloaded to " + strings.Join(paths, ", ")
@@ -431,7 +448,7 @@ func handBack(ctx context.Context, c *client, wt, base string, cl claim, res map
 	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 	if cl.Role == "code" {
-		if res, err = codeHandBack(hctx, wt, base, cl, res, func(ctx context.Context) error { return c.heartbeat(ctx, cl, "") }); err != nil {
+		if res, err = codeHandBack(hctx, wt, base, cl, res, func(ctx context.Context) error { return c.heartbeat(ctx, cl, "", nil) }); err != nil {
 			return nil, "", err
 		}
 	}
@@ -583,6 +600,8 @@ func cleanWorktrees(ctx context.Context, c *client, roots []string) {
 		log.Printf("worktree cleanup skipped: %v", err)
 		return
 	}
+	var kept []orphanWorktree // reported to the factory as orphaned (worktree_report.go)
+	var removed []string
 	for _, r := range roots {
 		dirs, _ := os.ReadDir(filepath.Join(r, ".osf/wt"))
 		for _, d := range dirs {
@@ -596,10 +615,12 @@ func cleanWorktrees(ctx context.Context, c *client, roots []string) {
 				log.Printf("%s: not a git worktree, kept: %s", key, wt)
 				continue
 			}
-			dirty, err1 := gitIn(ctx, wt, "status", "--porcelain")
-			ahead, err2 := gitIn(ctx, wt, "rev-list", "--count", "HEAD", "--not", "--remotes")
-			if err1 != nil || err2 != nil || dirty != "" || ahead != "0" {
+			st, err := readWorktree(ctx, wt, "")
+			if err != nil || st.Dirty || st.Ahead > 0 {
 				log.Printf("%s: unpushed work, kept: %s", key, wt)
+				if err == nil {
+					kept = append(kept, orphanWorktree{Key: key, Path: st.Path, Branch: st.Branch, Ahead: st.Ahead, Dirty: st.Dirty, Reason: "unpushed work, kept"})
+				}
 				continue
 			}
 			if _, err := gitIn(ctx, r, "worktree", "remove", wt); err != nil {
@@ -607,21 +628,24 @@ func cleanWorktrees(ctx context.Context, c *client, roots []string) {
 				continue
 			}
 			log.Printf("%s: removed leftover worktree", key)
+			removed = append(removed, key)
 		}
 	}
+	syncOrphans(ctx, c, roots, kept, removed)
 }
 
 // worktree: {root}/.osf/wt/{key} ("" = the working directory), on the claim's branch for code (reused if a
 // failed run left it, so the work carries on; from origin when the PR came
 // back with feedback), detached at the PR base (prBase) for refine. A new
 // branch starts from the PR base too.
-// base: where the work started, for the commit and touched lists.
-func worktree(ctx context.Context, root string, cl claim) (string, string, error) {
-	wt, err := filepath.Abs(filepath.Join(root, ".osf/wt", cl.Task.Key))
+// base: where the work started, for the commit and touched lists; target:
+// the PR base ref ("" if none), what the worktree report counts against.
+func worktree(ctx context.Context, root string, cl claim) (wt, base, target string, err error) {
+	wt, err = filepath.Abs(filepath.Join(root, ".osf/wt", cl.Task.Key))
 	if err != nil || !filepath.IsLocal(cl.Task.Key) {
-		return "", "", fmt.Errorf("bad ticket key %q", cl.Task.Key)
+		return "", "", "", fmt.Errorf("bad ticket key %q", cl.Task.Key)
 	}
-	target := prBase(ctx, root, cl)
+	target = prBase(ctx, root, cl)
 	def := target
 	if def == "" {
 		def = "HEAD"
@@ -639,7 +663,7 @@ func worktree(ctx context.Context, root string, cl claim) (string, string, error
 			args = []string{"-b", cl.Branch, wt, def}
 		}
 		if _, err := gitIn(ctx, root, append([]string{"worktree", "add", "--quiet"}, args...)...); err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 	} else if cl.Role == "code" {
 		// A kept worktree may be detached (a refine run left it, or a
@@ -651,11 +675,11 @@ func worktree(ctx context.Context, root string, cl claim) (string, string, error
 				args = []string{"switch", "--quiet", cl.Branch}
 			}
 			if _, err := gitIn(ctx, wt, args...); err != nil {
-				return "", "", err
+				return "", "", "", err
 			}
 		}
 	}
-	return wt, mergeBase(ctx, wt, target), nil
+	return wt, mergeBase(ctx, wt, target), target, nil
 }
 
 func refExists(ctx context.Context, dir, ref string) bool {
