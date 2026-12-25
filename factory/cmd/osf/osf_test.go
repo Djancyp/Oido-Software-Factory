@@ -558,7 +558,7 @@ func TestWorktreeAfterRefine(t *testing.T) {
 
 	var cl claim
 	cl.Role, cl.Task.Key, cl.Branch = "refine", "OSF-1", "osf-1-x"
-	wt, _, err := worktree(ctx, "", cl)
+	wt, _, _, err := worktree(ctx, "", cl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +569,7 @@ func TestWorktreeAfterRefine(t *testing.T) {
 	head := run(wt, "rev-parse", "HEAD")
 
 	cl.Role = "code"
-	if _, _, err := worktree(ctx, "", cl); err != nil {
+	if _, _, _, err := worktree(ctx, "", cl); err != nil {
 		t.Fatal(err)
 	}
 	if b := run(wt, "branch", "--show-current"); b != cl.Branch {

@@ -151,7 +151,7 @@ func run(ctx context.Context, cmd string, args []string) error {
 			return err
 		}
 		if *note != "" {
-			return c.heartbeat(ctx, cl, *note)
+			return c.heartbeat(ctx, cl, *note, nil)
 		}
 		return keepAlive(ctx, c, cl, func(err error) { fmt.Fprintln(os.Stderr, "osf: heartbeat:", err) })
 	case "done":
@@ -326,6 +326,12 @@ func run(ctx context.Context, cmd string, args []string) error {
 // keepAlive heartbeats until ctx ends or the claim is gone (410). Network
 // errors are reported and retried: the lease outlives a few misses.
 func keepAlive(ctx context.Context, c *client, cl claim, report func(error)) error {
+	return keepAliveWith(ctx, c, cl, report, nil)
+}
+
+// keepAliveWith is keepAlive whose heartbeats carry state's worktree report
+// (osf run; state nil or returning nil: none).
+func keepAliveWith(ctx context.Context, c *client, cl claim, report func(error), state func(context.Context) *worktreeReport) error {
 	every := time.Duration(max(cl.HeartbeatSecs, 30)) * time.Second
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -335,7 +341,11 @@ func keepAlive(ctx context.Context, c *client, cl claim, report func(error)) err
 			return nil
 		case <-t.C:
 		}
-		err := c.heartbeat(ctx, cl, "")
+		var wt *worktreeReport
+		if state != nil {
+			wt = state(ctx)
+		}
+		err := c.heartbeat(ctx, cl, "", wt)
 		if isStatus(err, 410) {
 			return fmt.Errorf("lost %s: %w", cl.Task.Key, err)
 		} else if err != nil && ctx.Err() == nil {

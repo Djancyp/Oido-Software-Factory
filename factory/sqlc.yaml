@@ -14,3 +14,8 @@ sql:
         overrides:
           - db_type: jsonb
             go_type: encoding/json.RawMessage
+          # an override applies to NOT NULL columns only; this one to nullable
+          # jsonb (task_claims.worktree), so NULL stays SQL NULL / JSON null
+          - db_type: jsonb
+            go_type: encoding/json.RawMessage
+            nullable: true

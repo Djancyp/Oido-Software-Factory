@@ -283,7 +283,7 @@ func (q *Queries) ExpireTokenClaims(ctx context.Context, tokenID pgtype.UUID) er
 }
 
 const expiredClaim = `-- name: ExpiredClaim :one
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited, claim_id FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited, claim_id, worktree FROM task_claims WHERE task_id = $1 AND lease_until < now() FOR UPDATE
 `
 
 // Re-checked under the project lock: renewed meanwhile → no row.
@@ -304,12 +304,13 @@ func (q *Queries) ExpiredClaim(ctx context.Context, taskID pgtype.UUID) (TaskCla
 		&i.NoteAt,
 		&i.NoteAudited,
 		&i.ClaimID,
+		&i.Worktree,
 	)
 	return i, err
 }
 
 const expiredClaims = `-- name: ExpiredClaims :many
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited, claim_id FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited, claim_id, worktree FROM task_claims WHERE lease_until < now() ORDER BY lease_until LIMIT 100
 `
 
 // Expired claims, oldest first; the reaper locks each project in turn.
@@ -336,6 +337,7 @@ func (q *Queries) ExpiredClaims(ctx context.Context) ([]TaskClaim, error) {
 			&i.NoteAt,
 			&i.NoteAudited,
 			&i.ClaimID,
+			&i.Worktree,
 		); err != nil {
 			return nil, err
 		}
@@ -448,7 +450,7 @@ func (q *Queries) FirstRoleStatus(ctx context.Context, arg FirstRoleStatusParams
 }
 
 const getClaim = `-- name: GetClaim :one
-SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited, claim_id FROM task_claims WHERE task_id = $1 AND token_id = $2
+SELECT task_id, project_id, token_id, status_id, from_status, lease_until, claimed_at, role, client, note, note_at, note_audited, claim_id, worktree FROM task_claims WHERE task_id = $1 AND token_id = $2
   AND ($3::bigint IS NULL OR claim_id = $3)
 `
 
@@ -477,6 +479,7 @@ func (q *Queries) GetClaim(ctx context.Context, arg GetClaimParams) (TaskClaim, 
 		&i.NoteAt,
 		&i.NoteAudited,
 		&i.ClaimID,
+		&i.Worktree,
 	)
 	return i, err
 }
@@ -560,7 +563,7 @@ func (q *Queries) ListAgentTokens(ctx context.Context, arg ListAgentTokensParams
 const listClaims = `-- name: ListClaims :many
 
 SELECT c.task_id, c.lease_until, c.role, k.name AS agent, u.name AS user_name,
-       c.claimed_at, c.client, c.note, c.note_at FROM task_claims c
+       c.claimed_at, c.client, c.note, c.note_at, c.worktree FROM task_claims c
 JOIN agent_tokens k ON k.id = c.token_id
 JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1
@@ -576,6 +579,7 @@ type ListClaimsRow struct {
 	Client     json.RawMessage    `json:"client"`
 	Note       pgtype.Text        `json:"note"`
 	NoteAt     pgtype.Timestamptz `json:"note_at"`
+	Worktree   json.RawMessage    `json:"worktree"`
 }
 
 // ---------- owner views ----------
@@ -598,6 +602,7 @@ func (q *Queries) ListClaims(ctx context.Context, projectID pgtype.UUID) ([]List
 			&i.Client,
 			&i.Note,
 			&i.NoteAt,
+			&i.Worktree,
 		); err != nil {
 			return nil, err
 		}
@@ -938,24 +943,26 @@ func (q *Queries) QueueFacts(ctx context.Context, projectID pgtype.UUID) ([]Queu
 }
 
 const renewClaim = `-- name: RenewClaim :one
-WITH old AS (SELECT note, note_audited FROM task_claims WHERE task_id = $3 FOR UPDATE)
+WITH old AS (SELECT note, note_audited FROM task_claims WHERE task_id = $4 FOR UPDATE)
 UPDATE task_claims c SET lease_until = now() + make_interval(secs => $1::float8),
   note = COALESCE($2, c.note),
   note_at = CASE WHEN $2 IS NULL THEN c.note_at ELSE now() END,
   note_audited = CASE WHEN $2 IS NOT NULL AND $2 IS DISTINCT FROM old.note
-    AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END
+    AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END,
+  worktree = COALESCE($3::jsonb, c.worktree)
 FROM old
-WHERE c.task_id = $3 AND c.token_id = $4 AND c.lease_until >= now()
-  AND ($5::bigint IS NULL OR c.claim_id = $5)
+WHERE c.task_id = $4 AND c.token_id = $5 AND c.lease_until >= now()
+  AND ($6::bigint IS NULL OR c.claim_id = $6)
 RETURNING c.lease_until, c.project_id, (c.note_audited IS NOT DISTINCT FROM now())::bool AS audit
 `
 
 type RenewClaimParams struct {
-	LeaseSecs float64     `json:"lease_secs"`
-	Note      pgtype.Text `json:"note"`
-	TaskID    pgtype.UUID `json:"task_id"`
-	TokenID   pgtype.UUID `json:"token_id"`
-	ClaimID   pgtype.Int8 `json:"claim_id"`
+	LeaseSecs float64         `json:"lease_secs"`
+	Note      pgtype.Text     `json:"note"`
+	Worktree  json.RawMessage `json:"worktree"`
+	TaskID    pgtype.UUID     `json:"task_id"`
+	TokenID   pgtype.UUID     `json:"token_id"`
+	ClaimID   pgtype.Int8     `json:"claim_id"`
 }
 
 type RenewClaimRow struct {
@@ -967,10 +974,12 @@ type RenewClaimRow struct {
 // A note (NULL = none sent) replaces the claim's progress note. audit is
 // true when this note should also go to the audit trail: it changed and the
 // last audited one is a minute old, so a chatty agent can't flood the log.
+// A worktree report (NULL = none sent) replaces the claim's last one.
 func (q *Queries) RenewClaim(ctx context.Context, arg RenewClaimParams) (RenewClaimRow, error) {
 	row := q.db.QueryRow(ctx, renewClaim,
 		arg.LeaseSecs,
 		arg.Note,
+		arg.Worktree,
 		arg.TaskID,
 		arg.TokenID,
 		arg.ClaimID,

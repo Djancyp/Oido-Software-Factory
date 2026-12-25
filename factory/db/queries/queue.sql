@@ -140,13 +140,15 @@ ORDER BY c.lease_until;
 -- A note (NULL = none sent) replaces the claim's progress note. audit is
 -- true when this note should also go to the audit trail: it changed and the
 -- last audited one is a minute old, so a chatty agent can't flood the log.
+-- A worktree report (NULL = none sent) replaces the claim's last one.
 -- name: RenewClaim :one
 WITH old AS (SELECT note, note_audited FROM task_claims WHERE task_id = sqlc.arg(task_id) FOR UPDATE)
 UPDATE task_claims c SET lease_until = now() + make_interval(secs => sqlc.arg(lease_secs)::float8),
   note = COALESCE(sqlc.narg(note), c.note),
   note_at = CASE WHEN sqlc.narg(note) IS NULL THEN c.note_at ELSE now() END,
   note_audited = CASE WHEN sqlc.narg(note) IS NOT NULL AND sqlc.narg(note) IS DISTINCT FROM old.note
-    AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END
+    AND (old.note_audited IS NULL OR old.note_audited < now() - interval '1 minute') THEN now() ELSE c.note_audited END,
+  worktree = COALESCE(sqlc.narg(worktree)::jsonb, c.worktree)
 FROM old
 WHERE c.task_id = sqlc.arg(task_id) AND c.token_id = sqlc.arg(token_id) AND c.lease_until >= now()
   AND (sqlc.narg(claim_id)::bigint IS NULL OR c.claim_id = sqlc.narg(claim_id))
@@ -212,7 +214,7 @@ UPDATE tasks SET actionable = false, updated_at = now() WHERE id = $1;
 
 -- name: ListClaims :many
 SELECT c.task_id, c.lease_until, c.role, k.name AS agent, u.name AS user_name,
-       c.claimed_at, c.client, c.note, c.note_at FROM task_claims c
+       c.claimed_at, c.client, c.note, c.note_at, c.worktree FROM task_claims c
 JOIN agent_tokens k ON k.id = c.token_id
 JOIN users u ON u.id = k.user_id
 WHERE c.project_id = $1;

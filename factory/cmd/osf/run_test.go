@@ -679,6 +679,8 @@ exit 1
 				"branch": strings.ToLower(task["key"].(string)) + "-x", "task": task})
 		case r.URL.Path == "/agent/claims": // startup worktree cleanup
 			w.Write([]byte(`{"claims":[]}`))
+		case r.URL.Path == "/agent/worktrees": // and its orphan report
+			w.Write([]byte(`{"worktrees":[]}`))
 		case len(parts) == 5 && parts[4] == "heartbeat":
 			w.Write([]byte("{}"))
 		case len(parts) == 5 && parts[4] == "complete":
@@ -858,16 +860,40 @@ func TestCleanWorktrees(t *testing.T) {
 		t.Fatalf("log: %s", logs.String())
 	}
 
+	reported := map[string]orphanWorktree{} // POST /agent/worktrees
+	var dropped []string                    // DELETE /agent/worktrees/{key}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/agent/claims" || r.Method != "GET" {
+		switch {
+		case r.URL.Path == "/agent/claims" && r.Method == "GET":
+			fmt.Fprint(w, `{"claims":[{"task_id":"x","key":"HELD","lease_until":"2099-01-01T00:00:00Z"}]}`)
+		case r.URL.Path == "/agent/worktrees" && r.Method == "POST":
+			var o orphanWorktree
+			json.NewDecoder(r.Body).Decode(&o)
+			reported[o.Key] = o
+			w.WriteHeader(204)
+		case r.URL.Path == "/agent/worktrees" && r.Method == "GET":
+			// an earlier report of a worktree deleted by hand, and one of another machine
+			json.NewEncoder(w).Encode(map[string]any{"worktrees": []orphanWorktree{
+				{Key: "BYHAND", Path: filepath.Join(repo, ".osf/wt/BYHAND")}, {Key: "ELSEWHERE", Path: "/other/repo/.osf/wt/ELSEWHERE"}}})
+		case strings.HasPrefix(r.URL.Path, "/agent/worktrees/") && r.Method == "DELETE":
+			dropped = append(dropped, strings.TrimPrefix(r.URL.Path, "/agent/worktrees/"))
+			w.WriteHeader(204)
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		fmt.Fprint(w, `{"claims":[{"task_id":"x","key":"HELD","lease_until":"2099-01-01T00:00:00Z"}]}`)
 	}))
 	defer srv.Close()
 	logs.Reset()
 	cleanWorktrees(ctx, newClient(config{URL: srv.URL, Token: "osf_x"}), []string{repo})
+	// kept worktrees are reported once each as orphaned; removed and gone ones are dropped
+	if d, a := reported["DIRTY"], reported["AHEAD"]; len(reported) != 2 ||
+		!d.Dirty || d.Ahead != 0 || d.Branch != "br-DIRTY" || d.Path != filepath.Join(repo, ".osf/wt/DIRTY") || d.Reason != "unpushed work, kept" ||
+		a.Dirty || a.Ahead != 1 || a.Branch != "br-AHEAD" {
+		t.Errorf("orphans reported: %+v", reported)
+	}
+	if slices.Sort(dropped); !slices.Equal(dropped, []string{"BYHAND", "CLEAN"}) {
+		t.Errorf("orphans dropped: %v, want BYHAND and CLEAN", dropped)
+	}
 	if exists("CLEAN") || !strings.Contains(logs.String(), "CLEAN: removed leftover worktree") {
 		t.Errorf("clean leftover kept; log: %s", logs.String())
 	}

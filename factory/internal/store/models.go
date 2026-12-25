@@ -363,6 +363,18 @@ type AgentToken struct {
 	TasksWrite bool               `json:"tasks_write"`
 }
 
+type AgentWorktree struct {
+	TokenID    pgtype.UUID        `json:"token_id"`
+	TaskID     pgtype.UUID        `json:"task_id"`
+	ProjectID  pgtype.UUID        `json:"project_id"`
+	Path       string             `json:"path"`
+	Branch     string             `json:"branch"`
+	Ahead      int32              `json:"ahead"`
+	Dirty      bool               `json:"dirty"`
+	Reason     string             `json:"reason"`
+	ReportedAt pgtype.Timestamptz `json:"reported_at"`
+}
+
 type AuditEvent struct {
 	ID        int64              `json:"id"`
 	ProjectID pgtype.UUID        `json:"project_id"`
@@ -630,6 +642,7 @@ type TaskClaim struct {
 	NoteAt      pgtype.Timestamptz `json:"note_at"`
 	NoteAudited pgtype.Timestamptz `json:"note_audited"`
 	ClaimID     pgtype.Int8        `json:"claim_id"`
+	Worktree    json.RawMessage    `json:"worktree"`
 }
 
 type TaskComment struct {

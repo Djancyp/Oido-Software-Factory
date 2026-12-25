@@ -118,6 +118,39 @@ refine and code tickets, by rank, several at once, each in its own git worktree 
 - **Logs.** `.osf/logs/{KEY}.log`: the agent's stream-json transcript plus osf's own lines; one
   status line per event on stderr.
 
+## Worktree report
+
+Status: **Built** (2026-12-25, OSF-131). Code: `factory/cmd/osf/worktree_report.go`,
+`factory/internal/api/worktree.go`; tests `TestReadWorktree`, `TestCleanWorktrees`,
+`TestParseWorktree`, `TestPostWorktreeValidation`, `TestWorktreeReport`.
+
+The data source of the Work view. The factory never reads repos (ADR-P02), so it can't see
+`.osf/wt/{KEY}` on a developer's machine: `osf run` reports it, with plain git, names and counts only.
+File names and contents are never sent (`git status --porcelain` is only checked for being empty).
+
+- **On every heartbeat** of a claim `osf run` works (and once right after the worktree is made), the
+  body carries `worktree: {path, branch, head_sha, ahead, behind, dirty, updated_at}`:
+  `git --no-optional-locks status --porcelain` (non-empty = dirty; no index lock, the agent may be
+  committing), `git branch --show-current` (`""` = detached), `git rev-parse HEAD` and
+  `git rev-list --left-right --count {base}...HEAD` against the claim's PR base ref (`origin/main`,
+  or the project's base branch). The path is capped at 500 runes (its end kept), the branch at 255.
+  A failed read sends the heartbeat without the field.
+- **The factory** validates it (unknown fields → 400, over 2 KB → 400, path 1-500 and branch ≤ 255
+  characters on one line, `head_sha` hex, counts 0-1 000 000, `updated_at` RFC 3339) and stores it
+  in `task_claims.worktree` (JSONB); a heartbeat without it keeps the last one. It goes with the
+  claim row (complete, release, expiry, a move on the board). The field is optional: `osf
+  heartbeat`, MCP and older daemons send none. The board shows it as `claims[task].worktree`. A
+  report that only changes `updated_at` doesn't notify open boards (like the lease, migration 48).
+- **Orphans.** At start, each leftover worktree `osf run` keeps with unpushed work
+  (`{KEY}: unpushed work, kept: <path>`) is posted to `POST /agent/worktrees` `{key, path, branch,
+  ahead, dirty, reason}` (2 KB body cap, strict fields; ahead here counts commits on no remote
+  branch). One row per token and task (`agent_worktrees`): a repeat at the next start refreshes it.
+  It is removed by `DELETE /agent/worktrees/{key}` when the daemon removes that worktree, when an
+  earlier report under one of its checkouts is no longer on disk (`GET /agent/worktrees` lists the
+  token's own; another machine's paths are left alone), and when the same token claims the task again
+  (it then works in that worktree). The board lists them as `worktrees` (orphaned, with agent and user).
+  Best effort: a failed report is logged and never stops the run.
+
 ## Agent contract
 
 The prompt is the unattended instructions, then the ticket fenced as data (as in the MCP brief).
